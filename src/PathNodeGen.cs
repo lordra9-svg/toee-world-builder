@@ -1050,6 +1050,8 @@ namespace ToEE_World_Builder
                 // Cache the per-sector blocked tile maps for the duration of the generation run
                 m_blockedTileCache = new Hashtable();
 
+                try
+                {
                 // Generate automated path nodes
                 for (int x = pWnd.r_FX; x <= pWnd.r_TX; x += pWnd.r_Step)
                     for (int y = pWnd.r_FY; y <= pWnd.r_TY; y += pWnd.r_Step)
@@ -1184,6 +1186,11 @@ namespace ToEE_World_Builder
                         }
                     }
                 MessageBox.Show("Automated generation complete.\n\nBlocked tiles ignored: " + blocked_so_far.ToString()+"\nNodes laid on subgrid: " + pnd_on_subgrid.ToString());
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show("Automated generation did not finish because a sector file could not be read.\n\n" + ex.Message + "\n\nPartial path nodes may remain; review the node list before saving.", "Automated generation incomplete", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
             }
 
         }
@@ -1247,31 +1254,51 @@ namespace ToEE_World_Builder
             return blocked;
         }
 
-        // Reads a sector file once and returns one flag per tile (true when the tile is blocked)
+        // Reads a sector file once and returns one flag per tile (true when the tile is blocked).
+        // Truncated files fall back to marking the missing tail blocked; other I/O failures propagate.
         private static bool[] LoadBlockedTileMap(string sectfile)
         {
             bool[] blocked_tiles = new bool[4096];
             int tile_index = 0;
+            bool truncated = false;
 
             try
             {
-                using (BinaryReader r_sec = new BinaryReader(new FileStream(sectfile, FileMode.Open)))
+                using (BinaryReader r_sec = new BinaryReader(new FileStream(sectfile, FileMode.Open, FileAccess.Read, FileShare.Read)))
                 {
-                    uint num_lights = r_sec.ReadUInt32();
-                    for (int i = 0; i < num_lights; i++)
-                        LightEditorEx.LoadLightFromSEC(r_sec);
-
-                    for (; tile_index < 4096; tile_index++)
+                    long file_length = r_sec.BaseStream.Length;
+                    if (file_length < 4)
                     {
-                        blocked_tiles[tile_index] = r_sec.ReadUInt64() > 32;
-                        r_sec.ReadUInt64(); // skip the second half of the 16-byte tile record
+                        truncated = true;
+                    }
+                    else
+                    {
+                        uint num_lights = r_sec.ReadUInt32();
+                        for (int i = 0; i < num_lights; i++)
+                            LightEditorEx.LoadLightFromSEC(r_sec);
+
+                        for (; tile_index < 4096; tile_index++)
+                        {
+                            if (r_sec.BaseStream.Position + 16 > file_length)
+                            {
+                                truncated = true;
+                                break;
+                            }
+                            blocked_tiles[tile_index] = r_sec.ReadUInt64() > 32;
+                            r_sec.ReadUInt64(); // skip the second half of the 16-byte tile record
+                        }
                     }
                 }
             }
-            catch (Exception)
+            catch (EndOfStreamException)
             {
-                // Treat tiles beyond a truncated/corrupt tail as blocked so existing
-                // usable tiles can still be processed without aborting the run.
+                // A truncated/corrupt tail is treated as blocked so existing usable
+                // tiles can still be processed; operational read failures propagate.
+                truncated = true;
+            }
+
+            if (truncated)
+            {
                 for (; tile_index < 4096; tile_index++)
                     blocked_tiles[tile_index] = true;
             }

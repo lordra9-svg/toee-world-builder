@@ -20575,6 +20575,7 @@ namespace ToEE_World_Builder
 		#region Sector Editor
 
 		private string SecFile = "";
+		private bool SECTOR_EDIT_LOCKED = false;
 		private byte WallFlag4 = 0;
 		private byte WallFlag5 = 0;
 		private byte WallFlag6 = 0;
@@ -20639,6 +20640,7 @@ namespace ToEE_World_Builder
 
 				// Load the sector file
 				SecFile = "Sectors\\"+o.FileToOpen+".sec";
+				SECTOR_EDIT_LOCKED = false;
 				tabSectorEd.Enabled = true;
 				btnSaveSec.Enabled = true;
 				btnDelLights.Enabled = true;
@@ -20930,7 +20932,11 @@ namespace ToEE_World_Builder
 					{
 						// Do not leave the previous sector's bitmap in place or allow it to be saved
 						SVB_Bitmap = "";
+						SECTOR_EDIT_LOCKED = true;
 						btnSaveSec.Enabled = false;
+						btnDelLights.Enabled = false;
+						btnDelObjects.Enabled = false;
+						btnResetTiles.Enabled = false;
 						tabSectorEd.Enabled = false;
 						MessageBox.Show("The SVB file is truncated or corrupt and cannot be loaded. The sector is read-only until another sector is opened.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
 						return;
@@ -20961,7 +20967,11 @@ namespace ToEE_World_Builder
 					}
 					catch (Exception)
 					{
+						SECTOR_EDIT_LOCKED = true;
 						btnSaveSec.Enabled = false;
+						btnDelLights.Enabled = false;
+						btnDelObjects.Enabled = false;
+						btnResetTiles.Enabled = false;
 						tabSectorEd.Enabled = false;
 						MessageBox.Show("The HSD file is corrupt and cannot be loaded. The sector is read-only until another sector is opened.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
 						return;
@@ -20969,7 +20979,11 @@ namespace ToEE_World_Builder
 
 					if (HSD_Data.Length < 36864)
 					{
+						SECTOR_EDIT_LOCKED = true;
 						btnSaveSec.Enabled = false;
+						btnDelLights.Enabled = false;
+						btnDelObjects.Enabled = false;
+						btnResetTiles.Enabled = false;
 						tabSectorEd.Enabled = false;
 						MessageBox.Show("The HSD file is truncated and cannot be loaded. The sector is read-only until another sector is opened.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
 						return;
@@ -21040,6 +21054,7 @@ namespace ToEE_World_Builder
 
 				// Create a new sector file data
 				SecFile = "Sectors\\"+cn.FileToOpen+".sec";
+				SECTOR_EDIT_LOCKED = false;
 				tabSectorEd.Enabled = true;
 				btnSaveSec.Enabled = true;
 				btnDelLights.Enabled = true;
@@ -22381,6 +22396,12 @@ namespace ToEE_World_Builder
 			if (SysMsg.SM_SAN_ENABLED)
 			{
 				MessageBox.Show("Sector analyzer/painter is already running!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+				return;
+			}
+
+			if (SECTOR_EDIT_LOCKED)
+			{
+				MessageBox.Show("The sector could not be loaded completely (SVB or HSD data is invalid or missing), so the Sector Analyzer/Painter is unavailable for this sector.", "Sector is read-only", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 				return;
 			}
 
