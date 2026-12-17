@@ -20910,18 +20910,31 @@ namespace ToEE_World_Builder
 
 				// Load the SVB file, if it exists
 				string SVBFile = "Sectors\\"+Path.GetFileNameWithoutExtension(SecFile)+".svb";
+				SVB_Bitmap = "ENOSVB";
 
 				if (File.Exists(SVBFile))
 				{
-					System.Text.StringBuilder SVB_Builder = new System.Text.StringBuilder(2304 * 64);
-
-					using (BinaryReader r_svb = new BinaryReader(new FileStream(SVBFile, FileMode.Open)))
+					try
 					{
-						for (int i=0; i<2304; i++)
-							SVB_Builder.Append(Helper.GEN_UInt64_To_Bitmap(r_svb.ReadUInt64()));
-					}
+						System.Text.StringBuilder SVB_Builder = new System.Text.StringBuilder(2304 * 64);
 
-					SVB_Bitmap = SVB_Builder.ToString();
+						using (BinaryReader r_svb = new BinaryReader(new FileStream(SVBFile, FileMode.Open)))
+						{
+							for (int i=0; i<2304; i++)
+								SVB_Builder.Append(Helper.GEN_UInt64_To_Bitmap(r_svb.ReadUInt64()));
+						}
+
+						SVB_Bitmap = SVB_Builder.ToString();
+					}
+					catch (Exception)
+					{
+						// Do not leave the previous sector's bitmap in place or allow it to be saved
+						SVB_Bitmap = "";
+						btnSaveSec.Enabled = false;
+						tabSectorEd.Enabled = false;
+						MessageBox.Show("The SVB file is truncated or corrupt and cannot be loaded. The sector is read-only until another sector is opened.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+						return;
+					}
 				}
 				else
 				{
@@ -20931,30 +20944,38 @@ namespace ToEE_World_Builder
 
 				// Load the HSD file, if it exists
 				string HSDFile = "Sectors\\hsd"+Path.GetFileNameWithoutExtension(SecFile)+".hsd";
+				Helper.HSD_Tiles = Helper.HSD_NewArray();
 				
 				if (File.Exists(HSDFile))
 				{
 					byte[] HSD_Data;
 
-					using (BinaryReader r_hsd = new BinaryReader(new FileStream(HSDFile, FileMode.Open)))
+					try
 					{
-						r_hsd.ReadInt32(); // version tag, skipping it
+						using (BinaryReader r_hsd = new BinaryReader(new FileStream(HSDFile, FileMode.Open)))
+						{
+							r_hsd.ReadInt32(); // version tag, skipping it
 
-						HSD_Data = r_hsd.ReadBytes(36864);
+							HSD_Data = r_hsd.ReadBytes(36864);
+						}
+					}
+					catch (Exception)
+					{
+						btnSaveSec.Enabled = false;
+						tabSectorEd.Enabled = false;
+						MessageBox.Show("The HSD file is corrupt and cannot be loaded. The sector is read-only until another sector is opened.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+						return;
 					}
 
 					if (HSD_Data.Length < 36864)
 					{
-						MessageBox.Show("The HSD file is truncated and cannot be loaded.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+						btnSaveSec.Enabled = false;
+						tabSectorEd.Enabled = false;
+						MessageBox.Show("The HSD file is truncated and cannot be loaded. The sector is read-only until another sector is opened.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
 						return;
 					}
 
 					Array.Copy(HSD_Data, Helper.HSD_Tiles, 36864);
-				}
-				else
-				{
-					// Clean up the previous HSD info
-					Helper.HSD_Tiles = Helper.HSD_NewArray();
 				}
 
 				btnLoadTile_Click(null, null); // Load the first tile

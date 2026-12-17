@@ -1190,7 +1190,7 @@ namespace ToEE_World_Builder
 
         private static bool GetBlockedXY(ref int blocked_so_far, ref int pnd_on_subgrid, ref bool exists, int x, int y)
         {
-            if (x < 0 || y < 0 || x > 4095 || y > 4095)
+            if (x < 0 || y < 0 || x > 16383 || y > 4095)
             {
                 exists = false;
                 return true;
@@ -1251,18 +1251,29 @@ namespace ToEE_World_Builder
         private static bool[] LoadBlockedTileMap(string sectfile)
         {
             bool[] blocked_tiles = new bool[4096];
+            int tile_index = 0;
 
-            using (BinaryReader r_sec = new BinaryReader(new FileStream(sectfile, FileMode.Open)))
+            try
             {
-                uint num_lights = r_sec.ReadUInt32();
-                for (int i = 0; i < num_lights; i++)
-                    LightEditorEx.LoadLightFromSEC(r_sec);
-
-                for (int i = 0; i < 4096; i++)
+                using (BinaryReader r_sec = new BinaryReader(new FileStream(sectfile, FileMode.Open)))
                 {
-                    blocked_tiles[i] = r_sec.ReadUInt64() > 32;
-                    r_sec.ReadUInt64(); // skip the second half of the 16-byte tile record
+                    uint num_lights = r_sec.ReadUInt32();
+                    for (int i = 0; i < num_lights; i++)
+                        LightEditorEx.LoadLightFromSEC(r_sec);
+
+                    for (; tile_index < 4096; tile_index++)
+                    {
+                        blocked_tiles[tile_index] = r_sec.ReadUInt64() > 32;
+                        r_sec.ReadUInt64(); // skip the second half of the 16-byte tile record
+                    }
                 }
+            }
+            catch (Exception)
+            {
+                // Treat tiles beyond a truncated/corrupt tail as blocked so existing
+                // usable tiles can still be processed without aborting the run.
+                for (; tile_index < 4096; tile_index++)
+                    blocked_tiles[tile_index] = true;
             }
 
             return blocked_tiles;
