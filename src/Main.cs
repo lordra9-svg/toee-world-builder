@@ -17257,7 +17257,8 @@ namespace ToEE_World_Builder
             }
 
             pChestInv.Checked = false;
-            SaveMOB();
+            if (!SaveMOB())
+                pChestInv.Checked = true;
         }
 
 		private void btnChestInvGUID_Click(object sender, System.EventArgs e)
@@ -17592,7 +17593,8 @@ namespace ToEE_World_Builder
             }
 
             pNpcInv.Checked = false;
-            SaveMOB();
+            if (!SaveMOB())
+                pNpcInv.Checked = true;
         }
         // - NPC Inventory functions -
 
