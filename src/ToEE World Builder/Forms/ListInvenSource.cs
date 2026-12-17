@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.IO;
 using System.Windows.Forms;
+using WorldBuilder.Helpers;
 
 namespace WorldBuilder.Forms
 {
@@ -16,7 +17,7 @@ namespace WorldBuilder.Forms
 
 		private void btnOK_Click(object sender, EventArgs e)
 		{
-			var r = new Random();
+			var r = Helper.NewRandom();
 
 			// process ITEMS here
 			// format: ITEM_PROTO_ID,MONEY_AMOUNT
@@ -35,8 +36,11 @@ namespace WorldBuilder.Forms
 				if (item0.IndexOf('(') == -1)
 				{
 					// not a set
-					string param1 = item0.Split(',')[0];
-					string param2 = item0.Split(',')[1];
+					string[] parts = item0.Split(',');
+					if (parts.Length < 2)
+						continue;
+					string param1 = parts[0];
+					string param2 = parts[1];
 
 					if (param1 == "buy_list_num")
 						continue;
@@ -53,8 +57,10 @@ namespace WorldBuilder.Forms
 						else
 						{
 							// Random amount
-							int low = int.Parse(param2.Split('-')[0]);
-							int high = int.Parse(param2.Split('-')[1]);
+							int low, high;
+							string[] range = param2.Split('-');
+							if (range.Length < 2 || !int.TryParse(range[0], out low) || !int.TryParse(range[1], out high) || low > high)
+								continue;
 							AMOUNT = r.Next(low, high + 1).ToString();
 						}
 					}
@@ -67,8 +73,10 @@ namespace WorldBuilder.Forms
 						else
 						{
 							// Random amount
-							int low = int.Parse(param2.Split('-')[0]);
-							int high = int.Parse(param2.Split('-')[1]);
+							int low, high;
+							string[] range = param2.Split('-');
+							if (range.Length < 2 || !int.TryParse(range[0], out low) || !int.TryParse(range[1], out high) || low > high)
+								continue;
 							AMOUNT = r.Next(low, high + 1).ToString();
 						}
 					}
@@ -81,8 +89,10 @@ namespace WorldBuilder.Forms
 						else
 						{
 							// Random amount
-							int low = int.Parse(param2.Split('-')[0]);
-							int high = int.Parse(param2.Split('-')[1]);
+							int low, high;
+							string[] range = param2.Split('-');
+							if (range.Length < 2 || !int.TryParse(range[0], out low) || !int.TryParse(range[1], out high) || low > high)
+								continue;
 							AMOUNT = r.Next(low, high + 1).ToString();
 						}
 					}
@@ -95,17 +105,22 @@ namespace WorldBuilder.Forms
 						else
 						{
 							// Random amount
-							int low = int.Parse(param2.Split('-')[0]);
-							int high = int.Parse(param2.Split('-')[1]);
+							int low, high;
+							string[] range = param2.Split('-');
+							if (range.Length < 2 || !int.TryParse(range[0], out low) || !int.TryParse(range[1], out high) || low > high)
+								continue;
 							AMOUNT = r.Next(low, high + 1).ToString();
 						}
 					}
 					else
 					{
 						// standard item, param1 = chance
+						int chance;
+						if (!int.TryParse(param1, out chance))
+							continue;
 						int ChanceValue = r.Next(0, 100);
 
-						if (ChanceValue < int.Parse(param1))
+						if (ChanceValue < chance)
 							PROTO_ID = param2;
 						else
 							continue;
@@ -115,7 +130,9 @@ namespace WorldBuilder.Forms
 				{
 					string set = item0.Split('(', ')')[1].Trim();
 					string[] i_set = set.Split(',');
-					int i_item_to_choose = r.Next(0, i_set.Length + 1);
+					if (i_set.Length == 0)
+						continue;
+					int i_item_to_choose = r.Next(0, i_set.Length);
 					PROTO_ID = i_set[i_item_to_choose];
 				}
 				ITEMS.Add(PROTO_ID + "," + AMOUNT);
@@ -124,17 +141,21 @@ namespace WorldBuilder.Forms
 
 		private void ListInvenSource_Load(object sender, EventArgs e)
 		{
-			var sr = new StreamReader(Path.GetDirectoryName(Application.ExecutablePath) + "\\InvenSource.mes");
-			string str = "";
+			string path = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "InvenSource.mes");
+			if (!File.Exists(path))
+				return;
 
-			while ((str = sr.ReadLine()) != null)
+			using (var sr = new StreamReader(path))
 			{
-				if (str.Trim().Length > 1)
-					if ((str[0] == '{') && (str[str.Length - 1] == '}'))
-						lstInvSrc.Items.Add(str);
-			}
+				string str = "";
 
-			sr.Close();
+				while ((str = sr.ReadLine()) != null)
+				{
+					if (str.Trim().Length > 1)
+						if ((str[0] == '{') && (str[str.Length - 1] == '}'))
+							lstInvSrc.Items.Add(str);
+				}
+			}
 		}
 	}
 }

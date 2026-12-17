@@ -117,7 +117,11 @@ namespace WorldBuilder.Forms
 			DisplayNode(node);
 			lstLinks.Items.Clear();
 			foreach (uint goal in nodeCollection.GetSortedGoalsFor(node.Id))
-				lstLinks.Items.Add(nodeCollection[goal]);
+			{
+				PathNode goalNode;
+				if (nodeCollection.TryGet(goal, out goalNode))
+					lstLinks.Items.Add(goalNode);
+			}
 		}
 
 		private void OnJumpToNodeClick(object sender, EventArgs e)
@@ -261,7 +265,7 @@ namespace WorldBuilder.Forms
 		private void OnAutogeneratePathClick(object sender, EventArgs e)
 		{
 			var autoGenDlg = new PathNodeAutoGen();
-			if (autoGenDlg.ShowDialog() != DialogResult.OK || autoGenDlg.Step == -1) return;
+			if (autoGenDlg.ShowDialog() != DialogResult.OK || autoGenDlg.Step <= 0) return;
 
 			EnableInterface(false);
 			lstNodes.Items.Clear();
@@ -302,15 +306,18 @@ namespace WorldBuilder.Forms
 			switch (logPart[0])
 			{
 				case "PNDLOC": // location -> created path node
-					if (btnAddNode.Enabled)
+					if (logPart.Length >= 3)
 					{
-						NodeX.Text = logPart[1];
-						NodeY.Text = logPart[2];
-						OnAddNodeClick(null, null);
+						if (btnAddNode.Enabled)
+						{
+							NodeX.Text = logPart[1];
+							NodeY.Text = logPart[2];
+							OnAddNodeClick(null, null);
+						}
+						else
+							MessageBox.Show("Please create a path node file first! (e.g. click 'New' or 'Open')",
+											"Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
 					}
-					else
-						MessageBox.Show("Please create a path node file first! (e.g. click 'New' or 'Open')",
-										"Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
 					try { File.Delete(MobHelper.InteropPath); } catch {}
 					return;
 			}

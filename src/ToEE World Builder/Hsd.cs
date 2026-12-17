@@ -4,7 +4,7 @@ namespace WorldBuilder
 {
 	public class Hsd
 	{
-		public readonly byte[] Tiles = new byte[0x0900];
+		public readonly byte[] Tiles = new byte[0x9000];
 
 		public bool IsModified { get { return Tiles.Any(t => t != 0x00); } }
 
@@ -18,6 +18,8 @@ namespace WorldBuilder
 
 		public void SetTile(int tilePtr, bool source, byte negativeHeight = 0x24)
 		{
+			if (tilePtr < 0 || tilePtr >= Tiles.Length)
+				return;
 			Tiles[tilePtr] = source ? negativeHeight : (byte)0x00;
 		}
 	}

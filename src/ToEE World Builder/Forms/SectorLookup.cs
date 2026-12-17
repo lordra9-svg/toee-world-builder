@@ -15,7 +15,10 @@ namespace WorldBuilder.Forms
 		{
 			try
 			{
-				Sec1.Text = SecHelper.GetSectorCorrespondence(int.Parse(ObjX.Text), int.Parse(ObjY.Text)).ToString() + ".sec";
+				int x, y;
+				if (!int.TryParse(ObjX.Text.Trim(), out x) || !int.TryParse(ObjY.Text.Trim(), out y))
+					throw new FormatException();
+				Sec1.Text = SecHelper.GetSectorCorrespondence(x, y).ToString() + ".sec";
 			}
 			catch (Exception)
 			{
@@ -29,18 +32,22 @@ namespace WorldBuilder.Forms
 			try
 			{
 				lstSecs.Items.Clear();
-				int _fromX = int.Parse(fromX.Text);
-				int _fromY = int.Parse(fromY.Text);
-				int _toX = int.Parse(toX.Text);
-				int _toY = int.Parse(toY.Text);
-				byte SX, SY;
-				string secname = "";
+				int _fromX, _fromY, _toX, _toY;
+				if (!int.TryParse(fromX.Text.Trim(), out _fromX) || !int.TryParse(fromY.Text.Trim(), out _fromY) ||
+					!int.TryParse(toX.Text.Trim(), out _toX) || !int.TryParse(toY.Text.Trim(), out _toY))
+					throw new FormatException();
 
+				if (_fromX > _toX || _fromY > _toY || _fromX < 0 || _fromY < 0 ||
+					_toX > 0x3FFF || _toY > 0x0FFF ||
+					(long)(_toX - _fromX + 1) * (_toY - _fromY + 1) > 65536)
+					throw new ArgumentOutOfRangeException();
+
+				byte SX, SY;
 				for (int X = _fromX; X <= _toX; X++)
 				{
 					for (int Y = _fromY; Y <= _toY; Y++)
 					{
-						secname = SecHelper.GetSectorCorrespondence(X, Y).ToString();
+						string secname = SecHelper.GetSectorCorrespondence(X, Y).ToString();
 						SecHelper.GetXY(secname, out SX, out SY);
 						var sectorId = string.Format("{0}.sec (Sector coords: X={1}, Y={2})", secname, SX, SY);
 						if (!(lstSecs.Items.Contains(sectorId)))
@@ -50,6 +57,7 @@ namespace WorldBuilder.Forms
 			}
 			catch (Exception)
 			{
+				lstSecs.Items.Clear();
 				lstSecs.Items.Add("UNDECIDED");
 				MessageBox.Show("Can't parse the X, Y parameters! Please check their validity!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 			}

@@ -15,7 +15,6 @@ namespace WorldBuilder.Helpers
 
 		public static void GenerateGuid(out string s_GUID, out byte[] GUID)
 		{
-			var r = new Random();
 			var generator = new byte[16];
 			GUID = new byte[24];
 
@@ -29,7 +28,7 @@ namespace WorldBuilder.Helpers
 			GUID[6] = 0x00;
 			GUID[7] = 0x00;
 
-			r.NextBytes(generator);
+			Helper.FillRandomBytes(generator);
 
 			GUID[11] = generator[0];
 			GUID[10] = generator[1];
@@ -225,65 +224,38 @@ namespace WorldBuilder.Helpers
 
 		public static string CreateBitmap(MobType MobType)
 		{
-			string Bitmap = "";
 			int Num_Blocks = GetNumberofBitmapBlocks(MobType);
-
-			for (int i = 0; i < Num_Blocks*32; i++)
-				Bitmap += "0";
-
-			return Bitmap;
+			return new string('0', Num_Blocks * 32);
 		}
 
 		public static string CreateBitmap(int NumberOfBlocks)
 		{
-			string Bitmap = "";
-
-			for (int i = 0; i < NumberOfBlocks*32; i++)
-				Bitmap += "0";
-
-			return Bitmap;
+			return new string('0', NumberOfBlocks * 32);
 		}
 
 		public static string BytesToBitmap(ArrayList bytes)
 		{
-			string BMP = "";
-
-			foreach (object b in bytes)
-			{
-				string _BMP = "";
-				string _BMP2 = "";
-
-				_BMP = Convert.ToString(Byte.Parse(b.ToString()), 2).PadLeft(8, '0');
-
-				for (int i = 7; i >= 0; i--)
-					_BMP2 += _BMP[i];
-
-				BMP += _BMP2;
-			}
-
-			return BMP;
+			byte[] bytes_array = new byte[bytes.Count];
+			for (int i = 0; i < bytes.Count; i++)
+				bytes_array[i] = Byte.Parse(bytes[i].ToString());
+			return BytesToBitmap(bytes_array);
 		}
 
 		public static string BytesToBitmap(byte[] bytes)
 		{
-			string BMP = "";
-			foreach (byte b in bytes)
+			char[] BMP = new char[bytes.Length * 8];
+			for (int j = 0; j < bytes.Length; j++)
 			{
-				string _BMP = Convert.ToString(b, 2).PadLeft(8, '0');
-				string _BMP2 = "";
-
-				for (int i = 7; i >= 0; i--)
-					_BMP2 += _BMP[i];
-
-				BMP += _BMP2;
+				byte b = bytes[j];
+				for (int i = 0; i < 8; i++)
+					BMP[j * 8 + i] = ((b >> i) & 1) != 0 ? '1' : '0';
 			}
-
-			return BMP;
+			return new string(BMP);
 		}
 
 		public static TriState GetPropertyState(string Bitmap, int Property_ID)
 		{
-			if (Property_ID > Bitmap.Length - 1)
+			if (Bitmap == null || Property_ID < 0 || Property_ID >= Bitmap.Length)
 				return TriState.NotValid;
 
 			if (Bitmap[Property_ID] == '1')
@@ -297,7 +269,7 @@ namespace WorldBuilder.Helpers
 		/// </param>
 		public static string SetProperty(string Bitmap, int Property_ID)
 		{
-			if (Property_ID > Bitmap.Length - 1)
+			if (Bitmap == null || Property_ID < 0 || Property_ID >= Bitmap.Length)
 				return "NOT_VALID";
 
 			Bitmap = Bitmap.Substring(0, Property_ID) + "1" + Bitmap.Substring(Property_ID + 1);
@@ -307,7 +279,7 @@ namespace WorldBuilder.Helpers
 
 		public static string ClearProperty(string Bitmap, int Property_ID)
 		{
-			if (Property_ID > Bitmap.Length - 1)
+			if (Bitmap == null || Property_ID < 0 || Property_ID >= Bitmap.Length)
 				return "NOT_VALID";
 
 			Bitmap = Bitmap.Substring(0, Property_ID) + "0" + Bitmap.Substring(Property_ID + 1);
@@ -331,7 +303,7 @@ namespace WorldBuilder.Helpers
 		public static byte[] GenerateObjId(byte[] header)
 		{
 			byte[] header_with_objid = header;
-			var r = new Random();
+			var r = Helper.NewRandom();
 			int objid_mod_1 = r.Next(0x00010101, 0x00FFFFFF);
 			int objid_mod_2 = r.Next(0x00010101, 0x00FFFFFF);
 			var objid_mod_pre = (short) r.Next(Int16.MinValue, Int16.MaxValue);
@@ -387,47 +359,81 @@ namespace WorldBuilder.Helpers
 		/// </summary>
 		public static uint GenerateSarc(bool s_mode)
 		{
-			if (s_mode)
-			{
-				// we have to generate the SARC data
-
-				uint sa_mem_index = 0;
-				string sa_str = "";
-				string[] sa_str_arr = null;
-
-				var sr = new StreamReader("ToEE World Builder.sar");
-				while ((sa_str = sr.ReadLine()) != "[END INTERNAL PATCH]")
-				{
-					if (sa_str.Trim() == "")
-						continue;
-
-					if (sa_str.Substring(0, 2) == "//") // comment
-						continue;
-
-					sa_str_arr = sa_str.Split('=');
-					sa_mem_index = uint.Parse(sa_str_arr[1]);
-				}
-				sr.Close();
-
-				// modify and write back
-				uint sa_mem_indexA = sa_mem_index + (uint) (new Random().Next(5, 8));
-				if (sa_mem_indexA > 0x1BFF) sa_mem_indexA = 0x1661;
-
-				var sw = new StreamWriter("ToEE World Builder.sar");
-				sw.WriteLine("// FOR THE SAKE OF YOUR OWN SANITY, DO **NOT** MODIFY THIS FILE!!!");
-				sw.WriteLine("// MODIFYING THIS FILE CAN CAUSE FATAL ERRORS WHILE SAVING BACK MOBILE OBJECTS !");
-				sw.WriteLine("");
-				sw.WriteLine("SARC=" + sa_mem_indexA.ToString());
-				sw.WriteLine("[END INTERNAL PATCH]");
-				sw.Close();
-
-				return sa_mem_index;
-			}
-			else
+			if (!s_mode)
 			{
 				// no need to generate SARC, return a 32-bit zero
 				return 0;
 			}
+
+			const string sarc_path = "ToEE World Builder.sar";
+			if (!File.Exists(sarc_path))
+				return 0;
+
+			// Read the current SARC index, tolerating malformed lines.
+			uint sa_mem_index = 0;
+			bool found = false;
+
+			using (var sr = new StreamReader(sarc_path))
+			{
+				string sa_str;
+				while ((sa_str = sr.ReadLine()) != null && sa_str != "[END INTERNAL PATCH]")
+				{
+					sa_str = sa_str.Trim();
+					if (sa_str.Length == 0 || sa_str.StartsWith("//"))
+						continue;
+
+					string[] sa_str_arr = sa_str.Split('=');
+					if (sa_str_arr.Length < 2)
+						continue;
+
+					uint parsed;
+					if (uint.TryParse(sa_str_arr[1].Trim(), out parsed))
+					{
+						sa_mem_index = parsed;
+						found = true;
+					}
+				}
+			}
+
+			if (!found)
+				return 0;
+
+			// modify and write back atomically
+			uint sa_mem_indexA = sa_mem_index + (uint) Helper.NewRandom().Next(5, 8);
+			if (sa_mem_indexA > 0x1BFF) sa_mem_indexA = 0x1661;
+
+			string temp_path = sarc_path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+			try
+			{
+				using (var sw = new StreamWriter(temp_path))
+				{
+					sw.WriteLine("// FOR THE SAKE OF YOUR OWN SANITY, DO **NOT** MODIFY THIS FILE!!!");
+					sw.WriteLine("// MODIFYING THIS FILE CAN CAUSE FATAL ERRORS WHILE SAVING BACK MOBILE OBJECTS !");
+					sw.WriteLine("");
+					sw.WriteLine("SARC=" + sa_mem_indexA.ToString());
+					sw.WriteLine("[END INTERNAL PATCH]");
+					sw.Flush();
+				}
+
+				if (File.Exists(sarc_path))
+					File.Replace(temp_path, sarc_path, null);
+				else
+					File.Move(temp_path, sarc_path);
+			}
+			catch (Exception)
+			{
+				try
+				{
+					if (File.Exists(temp_path))
+						File.Delete(temp_path);
+				}
+				catch (Exception)
+				{
+				}
+				throw;
+			}
+
+			return sa_mem_index;
 		}
 	}
 }

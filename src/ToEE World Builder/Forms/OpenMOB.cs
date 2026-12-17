@@ -18,39 +18,46 @@ namespace WorldBuilder.Forms
 
 		private void OpenMOB_Load(object sender, EventArgs e)
 		{
-			if (!Directory.Exists(Path.GetDirectoryName(Application.ExecutablePath) + "\\Mobiles"))
+			string mobilesPath = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "Mobiles");
+			if (!Directory.Exists(mobilesPath))
 			{
 				MessageBox.Show("Critical Error 003: installation of ToEE World Editor may be corrupt. Please reinstall.",
 								"Critical Error",
 								MessageBoxButtons.OK,
 								MessageBoxIcon.Error);
 				Close();
+				return;
 			}
 
-			string[] mobs = Directory.GetFiles(Path.GetDirectoryName(Application.ExecutablePath) + "\\Mobiles", "*.mob");
+			string[] mobs = Directory.GetFiles(mobilesPath, "*.mob");
 
 			foreach (string mob in mobs)
 			{
 				try
 				{
-					var br = new BinaryReader(new FileStream(mob, FileMode.Open));
-					br.BaseStream.Seek(0x06, SeekOrigin.Begin);
-					uint compat = br.ReadUInt32();
-					br.BaseStream.Seek(0x0C, SeekOrigin.Begin);
-					short proto_id = br.ReadInt16();
-					br.BaseStream.Seek(0x34, SeekOrigin.Begin);
-					uint type = br.ReadUInt32();
-					br.BaseStream.Seek(0x3A, SeekOrigin.Begin);
-					long BlocksToSkip = MobHelper.GetNumberofBitmapBlocks((MobType) type);
-					br.BaseStream.Seek(BlocksToSkip*4 + 1, SeekOrigin.Current);
-					uint x_coord = br.ReadUInt32();
-					uint y_coord = br.ReadUInt32();
-					br.Close();
+					string protoName;
+					using (var br = new BinaryReader(new FileStream(mob, FileMode.Open, FileAccess.Read, FileShare.Read)))
+					{
+						br.BaseStream.Seek(0x06, SeekOrigin.Begin);
+						uint compat = br.ReadUInt32();
+						br.BaseStream.Seek(0x0C, SeekOrigin.Begin);
+						short proto_id = br.ReadInt16();
+						br.BaseStream.Seek(0x34, SeekOrigin.Begin);
+						uint type = br.ReadUInt32();
+						br.BaseStream.Seek(0x3A, SeekOrigin.Begin);
+						long BlocksToSkip = MobHelper.GetNumberofBitmapBlocks((MobType) type);
+						br.BaseStream.Seek(BlocksToSkip * 4 + 1, SeekOrigin.Current);
+						uint x_coord = br.ReadUInt32();
+						uint y_coord = br.ReadUInt32();
 
-					string COMPATIBLE = "(MOB OBJECT)";
-					var value = string.Format("{0}\t{1}\t" + "(X={2}; Y={3})\t\t{4}\t({5})", Path.GetFileNameWithoutExtension(mob), COMPATIBLE, x_coord, y_coord, MobHelper.ProtoById[proto_id], proto_id);
-					MOB_LIST.Items.Add(value);
-					mobListMemory.Add(value);
+						if (!MobHelper.ProtoById.TryGetValue(proto_id, out protoName))
+							protoName = "(UNKNOWN)";
+
+						string COMPATIBLE = "(MOB OBJECT)";
+						var value = string.Format("{0}\t{1}\t" + "(X={2}; Y={3})\t\t{4}\t({5})", Path.GetFileNameWithoutExtension(mob), COMPATIBLE, x_coord, y_coord, protoName, proto_id);
+						MOB_LIST.Items.Add(value);
+						mobListMemory.Add(value);
+					}
 				}
 				catch (Exception)
 				{
@@ -73,7 +80,7 @@ namespace WorldBuilder.Forms
 
 		private void MOB_LIST_SelectedIndexChanged(object sender, EventArgs e)
 		{
-			if (MOB_LIST.SelectedIndex == -1 /* DEPRECATED: || (MOB_LIST.Items[MOB_LIST.SelectedIndex].ToString().IndexOf("(INCOMPATIBLE)") != -1 && !chkForce.Checked) */)
+			if (MOB_LIST.SelectedIndex == -1)
 			{
 				btnOpen.Enabled = false;
 				btnDeleteMOB.Enabled = false;
@@ -87,13 +94,16 @@ namespace WorldBuilder.Forms
 
 		private void btnOpen_Click(object sender, EventArgs e)
 		{
+			if (MOB_LIST.SelectedIndex == -1)
+				return;
+
 			MobHelper.LastOpenedMob = MOB_LIST.Items[MOB_LIST.SelectedIndex].ToString();
 			FileToOpen = MOB_LIST.Items[MOB_LIST.SelectedIndex].ToString().Split('\t')[0];
 		}
 
 		private void chkForce_CheckedChanged(object sender, EventArgs e)
 		{
-			btnOpen.Enabled = true;
+			btnOpen.Enabled = MOB_LIST.SelectedIndex != -1;
 		}
 
 		private void btnDeleteMOB_Click(object sender, EventArgs e)
@@ -106,9 +116,24 @@ namespace WorldBuilder.Forms
 								MessageBoxIcon.Question) == DialogResult.No)
 				return;
 
-			string FileToDel = Path.GetDirectoryName(Application.ExecutablePath) + "\\Mobiles\\" + MOB_LIST.Items[MOB_LIST.SelectedIndex].ToString().Split('\t')[0] + ".mob";
+			string mobName = MOB_LIST.Items[MOB_LIST.SelectedIndex].ToString().Split('\t')[0];
+			if (!Helper.IsSafeFileName(mobName))
+				return;
+
+			string FileToDel = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "Mobiles", mobName + ".mob");
 			MOB_LIST.Items.Remove(MOB_LIST.Items[MOB_LIST.SelectedIndex]);
 			File.Delete(FileToDel);
+		}
+
+		private bool MatchesSearch(string mob_entry)
+		{
+			string[] fields = mob_entry.Split('\t');
+			string mobGUIDField = fields.Length > 0 ? fields[0] : "";
+			string mobDescriptionField = fields.Length > 4 ? fields[4] : "";
+			string mobProtoField = fields.Length > 5 ? fields[5] : "";
+			return mobGUIDField.ToLower().Contains(mobGUIDSearch.Text.ToLower()) &&
+				   mobProtoField.ToLower().Contains(mobProtoSearch.Text.ToLower()) &&
+				   mobDescriptionField.ToLower().Contains(mobDescriptionSearch.Text.ToLower());
 		}
 
 		private void mobProtoSearch_TextChanged(object sender, EventArgs e)
@@ -117,10 +142,7 @@ namespace WorldBuilder.Forms
 			for (int i = 0; i < mobListMemory.Count; i++)
 			{
 				string mob_entry = mobListMemory[i].ToString();
-				string mobGUIDField = mob_entry.Split('\t')[0];
-				string mobProtoField = mob_entry.Split('\t')[5];
-				string mobDescriptionField = mob_entry.Split('\t')[4];
-				if (mobGUIDField.ToLower().Contains(mobGUIDSearch.Text.ToLower()) && mobProtoField.ToLower().Contains(mobProtoSearch.Text.ToLower()) && mobDescriptionField.ToLower().Contains(mobDescriptionSearch.Text.ToLower()))
+				if (MatchesSearch(mob_entry))
 					MOB_LIST.Items.Add(mob_entry);
 			}
 		}
@@ -131,10 +153,7 @@ namespace WorldBuilder.Forms
 			for (int i = 0; i < mobListMemory.Count; i++)
 			{
 				string mob_entry = mobListMemory[i].ToString();
-				string mobGUIDField = mob_entry.Split('\t')[0];
-				string mobProtoField = mob_entry.Split('\t')[5];
-				string mobDescriptionField = mob_entry.Split('\t')[4];
-				if (mobGUIDField.ToLower().Contains(mobGUIDSearch.Text.ToLower()) && mobProtoField.ToLower().Contains(mobProtoSearch.Text.ToLower()) && mobDescriptionField.ToLower().Contains(mobDescriptionSearch.Text.ToLower()))
+				if (MatchesSearch(mob_entry))
 					MOB_LIST.Items.Add(mob_entry);
 			}
 		}
@@ -145,10 +164,7 @@ namespace WorldBuilder.Forms
 			for (int i = 0; i < mobListMemory.Count; i++)
 			{
 				string mob_entry = mobListMemory[i].ToString();
-				string mobGUIDField = mob_entry.Split('\t')[0];
-				string mobProtoField = mob_entry.Split('\t')[5];
-				string mobDescriptionField = mob_entry.Split('\t')[4];
-				if (mobGUIDField.ToLower().Contains(mobGUIDSearch.Text.ToLower()) && mobProtoField.ToLower().Contains(mobProtoSearch.Text.ToLower()) && mobDescriptionField.ToLower().Contains(mobDescriptionSearch.Text.ToLower()))
+				if (MatchesSearch(mob_entry))
 					MOB_LIST.Items.Add(mob_entry);
 			}
 		}

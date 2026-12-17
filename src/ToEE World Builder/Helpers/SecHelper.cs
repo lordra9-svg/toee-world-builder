@@ -14,8 +14,8 @@ namespace WorldBuilder.Helpers
 
 		public static uint GetSecNameFromXY(int secX, int secY)
 		{
-			if (secX > 0x3f) throw new ArgumentOutOfRangeException("secX", "SecX should be in range [0..0x3f]");
-			if (secY > 0xff) throw new ArgumentOutOfRangeException("secY", "SecY should be in range [0..0xFF]");
+			if (secX < 0 || secX > 0x3f) throw new ArgumentOutOfRangeException("secX", "SecX should be in range [0..0x3f]");
+			if (secY < 0 || secY > 0xff) throw new ArgumentOutOfRangeException("secY", "SecY should be in range [0..0xFF]");
 
 			int x = secX << 26;
 			int y = secY;
@@ -24,8 +24,8 @@ namespace WorldBuilder.Helpers
 
 		public static uint GetSectorCorrespondence(int worldX, int worldY)
 		{
-			if (worldX > 0x3FFF) throw new ArgumentOutOfRangeException("worldX", "World Y should be in range [0..0x3FFF]");
-			if (worldY > 0x0FFF) throw new ArgumentOutOfRangeException("worldY", "World X should be in range [0..0x0FFF]");
+			if (worldX < 0 || worldX > 0x3FFF) throw new ArgumentOutOfRangeException("worldX", "World X should be in range [0..0x3FFF]");
+			if (worldY < 0 || worldY > 0x0FFF) throw new ArgumentOutOfRangeException("worldY", "World Y should be in range [0..0x0FFF]");
 
 			int secX = (int)((worldY << 20) & 0xfc000000); // (worldY/64)*4 and then << 24;
 			int secY = worldX >> 6; // worldX/64;
@@ -49,7 +49,9 @@ namespace WorldBuilder.Helpers
 
 		public static void GetXY(string sectorName, out byte x, out byte y)
 		{
-			var sector = uint.Parse(sectorName);
+			uint sector;
+			if (!uint.TryParse(sectorName, out sector))
+				throw new ArgumentException("Sector name is not a valid unsigned integer.", "sectorName");
 			x = (byte)(sector >> 26);
 			y = (byte)(sector);
 		}
@@ -60,7 +62,9 @@ namespace WorldBuilder.Helpers
 		public static void GetMinMax(string sectorName, out int minX, out int maxX, out int minY, out int maxY)
 		{
 			//todo: fix minX/minY & maxX/maxY?
-			uint sectorId = uint.Parse(sectorName);
+			uint sectorId;
+			if (!uint.TryParse(sectorName, out sectorId))
+				throw new ArgumentException("Sector name is not a valid unsigned integer.", "sectorName");
 			int secX = (int)((sectorId & 0xfc000000) >> 20);
 			int secY = (int)((sectorId & 0xff) << 6);
 
@@ -74,15 +78,17 @@ namespace WorldBuilder.Helpers
 		{
 			// Modifies sector data variables
 			SectorLights = new List<LightExHelper.LightEx>();
+			SectorLightsOld = new List<LightHelper.LightInfo>();
 			SectorTiles = new List<byte[]>();
 			SectorObjects = new List<byte> {0x00, 0x00, 0x00, 0x00};
 			SectorLightsChunk = new List<byte[]>();
 
-			var tiledata = new byte[16];
-			tiledata[0] = 0x02;
-
 			for (int i = 0; i < 0x1000; i++)
-				SectorTiles.Add(tiledata); //todo: filling with 4096 references to the same array? why bother?
+			{
+				var tiledata = new byte[16];
+				tiledata[0] = 0x02;
+				SectorTiles.Add(tiledata);
+			}
 		}
 
 		public static void WriteUnknownEmptyAreas(BinaryWriter writer)

@@ -18,38 +18,45 @@ namespace WorldBuilder.Forms
 
 		private void OpenMOB_Load(object sender, EventArgs e)
 		{
-			if (!Directory.Exists(Path.GetDirectoryName(Application.ExecutablePath) + "\\Mobiles"))
+			string mobilesPath = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "Mobiles");
+			if (!Directory.Exists(mobilesPath))
 			{
 				MessageBox.Show("Critical Error 003: installation of ToEE World Editor may be corrupt. Please reinstall.",
 								"Critical Error",
 								MessageBoxButtons.OK,
 								MessageBoxIcon.Error);
 				Close();
+				return;
 			}
 
-			string[] mobs = Directory.GetFiles(Path.GetDirectoryName(Application.ExecutablePath) + "\\Mobiles", "*.mob");
+			string[] mobs = Directory.GetFiles(mobilesPath, "*.mob");
 
 			foreach (string mob in mobs)
 			{
 				try
 				{
-					var br = new BinaryReader(new FileStream(mob, FileMode.Open));
-					br.BaseStream.Seek(0x06, SeekOrigin.Begin);
-					uint compat = br.ReadUInt32();
-					br.BaseStream.Seek(0x0C, SeekOrigin.Begin);
-					short proto_id = br.ReadInt16();
-					br.BaseStream.Seek(0x34, SeekOrigin.Begin);
-					uint type = br.ReadUInt32();
-					br.BaseStream.Seek(0x3A, SeekOrigin.Begin);
-					long BlocksToSkip = MobHelper.GetNumberofBitmapBlocks((MobType) type);
-					br.BaseStream.Seek(BlocksToSkip*4 + 1, SeekOrigin.Current);
-					uint x_coord = br.ReadUInt32();
-					uint y_coord = br.ReadUInt32();
+					string protoName = "(UNKNOWN)";
+					using (var br = new BinaryReader(new FileStream(mob, FileMode.Open, FileAccess.Read, FileShare.Read)))
+					{
+						br.BaseStream.Seek(0x06, SeekOrigin.Begin);
+						uint compat = br.ReadUInt32();
+						br.BaseStream.Seek(0x0C, SeekOrigin.Begin);
+						short proto_id = br.ReadInt16();
+						br.BaseStream.Seek(0x34, SeekOrigin.Begin);
+						uint type = br.ReadUInt32();
+						br.BaseStream.Seek(0x3A, SeekOrigin.Begin);
+						long BlocksToSkip = MobHelper.GetNumberofBitmapBlocks((MobType) type);
+						br.BaseStream.Seek(BlocksToSkip * 4 + 1, SeekOrigin.Current);
+						uint x_coord = br.ReadUInt32();
+						uint y_coord = br.ReadUInt32();
 
-					br.Close();
+						string proto;
+						if (MobHelper.ProtoById.TryGetValue(proto_id, out proto))
+							protoName = proto;
 
-					string COMPATIBLE = "(MOB OBJECT)";
-					MOB_LIST.Items.Add(string.Format("{0}\t{1}\t" + "(X={2}; Y={3})\t\t{4}", Path.GetFileNameWithoutExtension(mob), COMPATIBLE, x_coord, y_coord, MobHelper.ProtoById[proto_id]));
+						string COMPATIBLE = "(MOB OBJECT)";
+						MOB_LIST.Items.Add(string.Format("{0}\t{1}\t" + "(X={2}; Y={3})\t\t{4}", Path.GetFileNameWithoutExtension(mob), COMPATIBLE, x_coord, y_coord, protoName));
+					}
 				}
 				catch (Exception)
 				{
@@ -62,19 +69,40 @@ namespace WorldBuilder.Forms
 		private void MOB_LIST_SelectedIndexChanged(object sender, EventArgs e)
 		{
 			if (MOB_LIST.SelectedIndex == -1)
+			{
 				btnOpen.Enabled = false;
-			else
-				btnOpen.Enabled = true;
+				return;
+			}
+
+			btnOpen.Enabled = true;
 
 			// Load up the GUID (important for linking)
-			var br = new BinaryReader(new FileStream("Mobiles\\" + MOB_LIST.Items[MOB_LIST.SelectedIndex].ToString().Split('\t')[0] + ".mob", FileMode.Open));
-			br.BaseStream.Seek(0x1C, SeekOrigin.Begin);
-			LinkGUID = br.ReadBytes(24);
-			br.Close();
+			try
+			{
+				string mobName = MOB_LIST.Items[MOB_LIST.SelectedIndex].ToString().Split('\t')[0];
+				if (!Helper.IsSafeFileName(mobName))
+					return;
+
+				string mobPath = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "Mobiles", mobName + ".mob");
+				using (var br = new BinaryReader(new FileStream(mobPath, FileMode.Open, FileAccess.Read, FileShare.Read)))
+				{
+					br.BaseStream.Seek(0x1C, SeekOrigin.Begin);
+					LinkGUID = br.ReadBytes(24);
+					if (LinkGUID.Length < 24)
+						LinkGUID = new byte[24];
+				}
+			}
+			catch (Exception)
+			{
+				LinkGUID = new byte[24];
+			}
 		}
 
 		private void btnOpen_Click(object sender, EventArgs e)
 		{
+			if (MOB_LIST.SelectedIndex == -1)
+				return;
+
 			GUID = MOB_LIST.Items[MOB_LIST.SelectedIndex].ToString().Split('\t')[0];
 			FullString = MOB_LIST.Items[MOB_LIST.SelectedIndex].ToString();
 		}
