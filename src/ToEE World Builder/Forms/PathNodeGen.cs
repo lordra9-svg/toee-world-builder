@@ -272,13 +272,23 @@ namespace WorldBuilder.Forms
 			lstLinks.Items.Clear();
 			progressTimer.Start();
 			progressBar1.Visible = true;
-			nodeCollection = PathNodeCollection.AutoGenerate(autoGenDlg.FromX, autoGenDlg.ToX, autoGenDlg.FromY, autoGenDlg.ToY, autoGenDlg.Step, vicinity, OnAutoGenProgress);
-			progressTimer.Reset();
-			progressBar1.Visible = false;
-			foreach (PathNode node in nodeCollection.SortedValues)
-				lstNodes.Items.Add(node);
-			EnableInterface(true);
-			MessageBox.Show("Automated generation complete."); //todo: there were some numbers here
+			try
+			{
+				nodeCollection = PathNodeCollection.AutoGenerate(autoGenDlg.FromX, autoGenDlg.ToX, autoGenDlg.FromY, autoGenDlg.ToY, autoGenDlg.Step, vicinity, OnAutoGenProgress);
+				foreach (PathNode node in nodeCollection.SortedValues)
+					lstNodes.Items.Add(node);
+				MessageBox.Show("Automated generation complete."); //todo: there were some numbers here
+			}
+			catch (Exception ex)
+			{
+				MessageBox.Show("Automated generation did not finish because a sector file could not be read.\n\n" + ex.Message + "\n\nReview the generated nodes before saving.", "Automated generation incomplete", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+			}
+			finally
+			{
+				progressTimer.Reset();
+				progressBar1.Visible = false;
+				EnableInterface(true);
+			}
 		}
 
 		private void OnAutoGenProgress(double progress)

@@ -8270,6 +8270,7 @@ namespace WorldBuilder.Forms
 		private bool SEC_CALLBACK;
 		private string SVB_Bitmap = "ENOSVB";
 		private string SecFile = "";
+		private bool SECTOR_EDIT_LOCKED = false;
 		private byte WallFlag4;
 		private byte WallFlag5;
 		private byte WallFlag6;
@@ -8775,6 +8776,7 @@ namespace WorldBuilder.Forms
 
 				// Load the sector file
 				SecFile = Path.Combine("Sectors", o.FileToOpen + ".sec");
+				SECTOR_EDIT_LOCKED = false;
 				tabSectorEd.Enabled = true;
 				btnSaveSec.Enabled = true;
 				btnDelLights.Enabled = true;
@@ -9005,7 +9007,11 @@ namespace WorldBuilder.Forms
 					{
 						// Do not leave the previous sector's bitmap in place or allow it to be saved
 						SVB_Bitmap = "";
+						SECTOR_EDIT_LOCKED = true;
 						btnSaveSec.Enabled = false;
+						btnDelLights.Enabled = false;
+						btnDelObjects.Enabled = false;
+						btnResetTiles.Enabled = false;
 						tabSectorEd.Enabled = false;
 						MessageBox.Show("The SVB file is truncated or corrupt and cannot be loaded. The sector is read-only until another sector is opened.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
 						return;
@@ -9039,7 +9045,11 @@ namespace WorldBuilder.Forms
 					catch (Exception)
 					{
 						hsd = new Hsd();
+						SECTOR_EDIT_LOCKED = true;
 						btnSaveSec.Enabled = false;
+						btnDelLights.Enabled = false;
+						btnDelObjects.Enabled = false;
+						btnResetTiles.Enabled = false;
 						tabSectorEd.Enabled = false;
 						MessageBox.Show("The HSD file is truncated or corrupt and cannot be loaded. The sector is read-only until another sector is opened.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
 						return;
@@ -9109,6 +9119,7 @@ namespace WorldBuilder.Forms
 
 				// Create a new sector file data
 				SecFile = Path.Combine("Sectors", cn.FileToOpen + ".sec");
+				SECTOR_EDIT_LOCKED = false;
 				SecHelper.SectorLights.Clear();
 				SecHelper.SectorLightsOld.Clear();
 				SecHelper.SectorLightsChunk.Clear();
@@ -10474,6 +10485,12 @@ namespace WorldBuilder.Forms
 			if (SysMsg.SM_SAN_ENABLED)
 			{
 				MessageBox.Show("Sector analyzer/painter is already running!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+				return;
+			}
+
+			if (SECTOR_EDIT_LOCKED)
+			{
+				MessageBox.Show("The sector could not be loaded completely (SVB or HSD data is invalid or missing), so the Sector Analyzer/Painter is unavailable for this sector.", "Sector is read-only", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 				return;
 			}
 

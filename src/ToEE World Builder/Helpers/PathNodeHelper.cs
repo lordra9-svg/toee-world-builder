@@ -71,42 +71,56 @@ namespace WorldBuilder.Helpers
 			return blocked;
 		}
 
-		// Reads a sector file once and returns one flag per tile (true when the tile is blocked)
+		// Reads a sector file once and returns one flag per tile (true when the tile is blocked).
+		// Truncated files fall back to marking the missing tail blocked; other I/O failures propagate.
 		private static bool[] LoadBlockedTileMap(string sectfile)
 		{
 			bool[] blocked = new bool[4096];
 			int tile_index = 0;
+			bool truncated = false;
 
 			try
 			{
 				using (var stream = new FileStream(sectfile, FileMode.Open, FileAccess.Read, FileShare.Read))
 				using (var reader = new BinaryReader(stream))
 				{
-					if (stream.Length < 4)
-						throw new EndOfStreamException();
-
-					uint lightsCount = reader.ReadUInt32();
-					for (uint i = 0; i < lightsCount; i++)
-						LightEditorEx.LoadLightFromSEC(reader);
-
-					for (; tile_index < 4096; tile_index++)
+					long fileLength = stream.Length;
+					if (fileLength < 4)
 					{
-						if (stream.Position + 16 > stream.Length)
-							break;
+						truncated = true;
+					}
+					else
+					{
+						uint lightsCount = reader.ReadUInt32();
+						for (uint i = 0; i < lightsCount; i++)
+							LightEditorEx.LoadLightFromSEC(reader);
 
-						blocked[tile_index] = reader.ReadUInt64() > 32;
-						reader.ReadUInt64();
+						for (; tile_index < 4096; tile_index++)
+						{
+							if (stream.Position + 16 > fileLength)
+							{
+								truncated = true;
+								break;
+							}
+
+							blocked[tile_index] = reader.ReadUInt64() > 32;
+							reader.ReadUInt64();
+						}
 					}
 				}
 			}
-			catch (Exception)
+			catch (EndOfStreamException)
 			{
-				// Treat tiles beyond a truncated/corrupt tail as blocked so existing
-				// usable tiles can still be processed without aborting the run.
+				// Treat tiles beyond a truncated/corrupt tail as blocked; operational
+				// read failures propagate so callers can report an incomplete run.
+				truncated = true;
 			}
 
-			for (; tile_index < 4096; tile_index++)
-				blocked[tile_index] = true;
+			if (truncated)
+			{
+				for (; tile_index < 4096; tile_index++)
+					blocked[tile_index] = true;
+			}
 
 			return blocked;
 		}
