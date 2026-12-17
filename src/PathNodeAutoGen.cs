@@ -57,6 +57,7 @@ namespace ToEE_World_Builder
             {
                 MessageBox.Show("The stepping and starting coordinates must be valid non-negative values!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 r_Step = -1;
+                this.DialogResult = DialogResult.None;
                 return;
             }
         }

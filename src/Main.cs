@@ -17084,26 +17084,41 @@ namespace ToEE_World_Builder
 
 		private void btnRemoveChestInv_Click(object sender, System.EventArgs e)
 		{
-			if (vChestInv.SelectedIndex == -1)
-				return;
+			RemoveChestInvItem(true);
+		}
 
-			if (pChestInvDel.Checked && (sender!=null))
+		// Removes the selected container item and saves the parent. The child .mob is
+		// deleted only after the parent save succeeds, so a failed save cannot leave
+		// the parent pointing at a deleted child.
+		private bool RemoveChestInvItem(bool confirm)
+		{
+			if (vChestInv.SelectedIndex == -1)
+				return true;
+
+			if (pChestInvDel.Checked && confirm)
 			{
 				if (MessageBox.Show("Are you sure you want to remove this object from the inventory?\n\nWARNING: This will also delete the associated mobile object file!", "Please confirm removing", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.No)
-					return;
+					return false;
 			}
 
-			if (pChestInvDel.Checked)
-			{
-				string MOB_OBJECT = vChestInv.Items[vChestInv.SelectedIndex].ToString().Split('\t')[4];
-				if (Helper.IsSafeFileName(MOB_OBJECT) && File.Exists("Mobiles\\"+MOB_OBJECT+".mob"))
-					File.Delete("Mobiles\\"+MOB_OBJECT+".mob");
-			}
+			int index = vChestInv.SelectedIndex;
+			object item = vChestInv.Items[index];
+			string MOB_OBJECT = item.ToString().Split('\t')[4];
 
-			vChestInv.Items.Remove(vChestInv.Items[vChestInv.SelectedIndex]);
+			vChestInv.Items.RemoveAt(index);
 
 			// R1.2: Save the container
-			SaveMOB();
+			if (!SaveMOB())
+			{
+				vChestInv.Items.Insert(index, item);
+				vChestInv.SelectedIndex = index;
+				return false;
+			}
+
+			if (pChestInvDel.Checked && Helper.IsSafeFileName(MOB_OBJECT) && File.Exists("Mobiles\\"+MOB_OBJECT+".mob"))
+				File.Delete("Mobiles\\"+MOB_OBJECT+".mob");
+
+			return true;
 		}
 
 		private void btnAddChestInv2_Click(object sender, System.EventArgs e)
@@ -17121,15 +17136,20 @@ namespace ToEE_World_Builder
 
 		private void btnAddChestInv_Click(object sender, System.EventArgs e)
 		{
+			AddChestInvFromProto();
+		}
+
+		private bool AddChestInvFromProto()
+		{
 			// Add a new item from proto
 			if (ChestInvProtos.SelectedIndex == -1)
-				return;
+				return false;
 
 			string objtype = Proto_Types[ChestInvProtos.SelectedItem].ToString();
 			if (objtype == "obj_t_portal" || objtype == "obj_t_container" || objtype == "obj_t_scenery" || objtype == "obj_t_projectile")
 			{
 				MessageBox.Show("The object of this type can't be added to a container!","Error",MessageBoxButtons.OK,MessageBoxIcon.Error);
-				return;
+				return false;
 			}
 
 			bool IS_MONEY = false;
@@ -17205,7 +17225,23 @@ namespace ToEE_World_Builder
 			vChestInv.Items.Add(ProtoName);
 
 			// R1.2: Save the container mobile object itself
-			SaveMOB();
+			if (!SaveMOB())
+			{
+				vChestInv.Items.RemoveAt(vChestInv.Items.Count - 1);
+
+				try
+				{
+					if (File.Exists("Mobiles\\"+ITEM_GUID+".mob"))
+						File.Delete("Mobiles\\"+ITEM_GUID+".mob");
+				}
+				catch (Exception)
+				{
+				}
+
+				return false;
+			}
+
+			return true;
 		}
 
         private void vCleanChestInv_Click(object sender, EventArgs e)
@@ -17216,7 +17252,8 @@ namespace ToEE_World_Builder
             while (vChestInv.Items.Count != 0)
             {
                 vChestInv.SelectedIndex = 0;
-                btnRemoveChestInv_Click(null, null);
+                if (!RemoveChestInvItem(false))
+                    return;
             }
 
             pChestInv.Checked = false;
@@ -17382,26 +17419,40 @@ namespace ToEE_World_Builder
 
 		private void btnRemoveNpcInv_Click(object sender, System.EventArgs e)
 		{
-			if (vNpcInv.SelectedIndex == -1)
-				return;
+			RemoveNpcInvItem(true);
+		}
 
-			if (pNpcInvDel.Checked && (sender != null))
+		// Removes the selected NPC item and saves the parent. The child .mob is
+		// deleted only after the parent save succeeds.
+		private bool RemoveNpcInvItem(bool confirm)
+		{
+			if (vNpcInv.SelectedIndex == -1)
+				return true;
+
+			if (pNpcInvDel.Checked && confirm)
 			{
 				if (MessageBox.Show("Are you sure you want to remove this object from the inventory?\n\nWARNING: This will also delete the associated mobile object file!", "Please confirm removing", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.No)
-					return;
+					return false;
 			}
 
-			if (pNpcInvDel.Checked)
-			{
-				string MOB_OBJECT = vNpcInv.Items[vNpcInv.SelectedIndex].ToString().Split('\t')[4];
-				if (Helper.IsSafeFileName(MOB_OBJECT) && File.Exists("Mobiles\\"+MOB_OBJECT+".mob"))
-					File.Delete("Mobiles\\"+MOB_OBJECT+".mob");
-			}
+			int index = vNpcInv.SelectedIndex;
+			object item = vNpcInv.Items[index];
+			string MOB_OBJECT = item.ToString().Split('\t')[4];
 
-			vNpcInv.Items.Remove(vNpcInv.Items[vNpcInv.SelectedIndex]);	
+			vNpcInv.Items.RemoveAt(index);
 
 			// R1.2: Save the MOB
-			SaveMOB();
+			if (!SaveMOB())
+			{
+				vNpcInv.Items.Insert(index, item);
+				vNpcInv.SelectedIndex = index;
+				return false;
+			}
+
+			if (pNpcInvDel.Checked && Helper.IsSafeFileName(MOB_OBJECT) && File.Exists("Mobiles\\"+MOB_OBJECT+".mob"))
+				File.Delete("Mobiles\\"+MOB_OBJECT+".mob");
+
+			return true;
 		}
 
 		private void btnAddNpcInv2_Click(object sender, System.EventArgs e)
@@ -17419,15 +17470,20 @@ namespace ToEE_World_Builder
 
 		private void btnAddNpcInv_Click(object sender, System.EventArgs e)
 		{
+			AddNpcInvFromProto();
+		}
+
+		private bool AddNpcInvFromProto()
+		{
 			// Add a new item from proto
 			if (NpcInvProtos.SelectedIndex == -1)
-				return;
+				return false;
 
 			string objtype = Proto_Types[NpcInvProtos.SelectedItem].ToString();
 			if (objtype == "obj_t_portal" || objtype == "obj_t_container" || objtype == "obj_t_scenery" || objtype == "obj_t_projectile")
 			{
 				MessageBox.Show("The object of this type can't be added to a NPC inventory!","Error",MessageBoxButtons.OK,MessageBoxIcon.Error);
-				return;
+				return false;
 			}
 
 			bool IS_MONEY = false;
@@ -17501,9 +17557,25 @@ namespace ToEE_World_Builder
 			// - Generate a mobile object for the given item -
 
 			vNpcInv.Items.Add(ProtoName);	
-	
+
 			// R1.2: Save MOB
-			SaveMOB();
+			if (!SaveMOB())
+			{
+				vNpcInv.Items.RemoveAt(vNpcInv.Items.Count - 1);
+
+				try
+				{
+					if (File.Exists("Mobiles\\"+ITEM_GUID+".mob"))
+						File.Delete("Mobiles\\"+ITEM_GUID+".mob");
+				}
+				catch (Exception)
+				{
+				}
+
+				return false;
+			}
+
+			return true;
 		}
 
 
@@ -17515,7 +17587,8 @@ namespace ToEE_World_Builder
             while (vNpcInv.Items.Count != 0)
             {
                 vNpcInv.SelectedIndex = 0;
-                btnRemoveNpcInv_Click(null, null);
+                if (!RemoveNpcInvItem(false))
+                    return;
             }
 
             pNpcInv.Checked = false;
@@ -17926,7 +17999,8 @@ namespace ToEE_World_Builder
                     if (amount != "-1")
                         tNpcMoneyAmt.Text = amount;
 
-                    btnAddNpcInv_Click(sender, e);
+                    if (!AddNpcInvFromProto())
+                        break;
                     Thread.Sleep(100);
                 }
             }
@@ -17960,7 +18034,8 @@ namespace ToEE_World_Builder
                     if (amount != "-1")
                         tChestMoneyAmt.Text = amount;
 
-                    btnAddChestInv_Click(sender, e);
+                    if (!AddChestInvFromProto())
+                        break;
                     Thread.Sleep(100);
                 }
             }
@@ -20636,6 +20711,31 @@ namespace ToEE_World_Builder
 		private string SVB_Bitmap = "ENOSVB";
 		// - SVB Stuff -
 
+		// Clears the sector editor state after a rejected load so Save cannot
+		// write an empty or previous sector over the file that failed to load.
+		private void InvalidateSectorEditor()
+		{
+			SecFile = "";
+			tabSectorEd.Enabled = false;
+			btnSaveSec.Enabled = false;
+			btnDelLights.Enabled = false;
+			btnDelObjects.Enabled = false;
+			btnResetTiles.Enabled = false;
+			Helper.SectorLights.Clear();
+			Helper.SectorLightsChunk.Clear();
+			Helper.SectorTiles.Clear();
+			Helper.SectorObjects.Clear();
+			SVB_Bitmap = "ENOSVB";
+			Helper.HSD_Tiles = Helper.HSD_NewArray();
+			tCurSector.Text = "<NO SECTOR LOADED>";
+			LightID.Minimum = 0;
+			LightID.Maximum = 0;
+			LightID.Value = 0;
+			SetLightEdInterfaceState(0, new Helper.LightInfo());
+			SEC_CALLBACK = false;
+			AUTO_CALLBACK = false;
+		}
+
 		private void btnOpenSec_Click(object sender, System.EventArgs e)
 		{
 			if (SysMsg.SM_SAN_ENABLED)
@@ -20720,6 +20820,7 @@ namespace ToEE_World_Builder
 				if (r_sec.BaseStream.Length < 4)
 				{
 					r_sec.Close();
+					InvalidateSectorEditor();
 					MessageBox.Show("The sector file is too short to be valid and cannot be loaded.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
 					return;
 				}
@@ -20759,6 +20860,7 @@ namespace ToEE_World_Builder
 					if (!marker_found)
 					{
 						r_sec.Close();
+						InvalidateSectorEditor();
 						MessageBox.Show("The sector file is truncated or corrupt (tile data marker not found) and cannot be loaded.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
 						return;
 					}
@@ -20768,6 +20870,7 @@ namespace ToEE_World_Builder
 					if (real_pos < 0)
 					{
 						r_sec.Close();
+						InvalidateSectorEditor();
 						MessageBox.Show("The sector file is truncated or corrupt (invalid light data size) and cannot be loaded.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
 						return;
 					}
@@ -21152,6 +21255,12 @@ namespace ToEE_World_Builder
 
 		private void btnSaveSec_Click(object sender, System.EventArgs e)
 		{
+			if (Helper.SectorTiles.Count != 4096)
+			{
+				MessageBox.Show("No sector is loaded. Open or create a sector before saving.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+				return;
+			}
+
 			if (MessageBox.Show("Are you sure you want to save the current sector file?", "Please confirm operation", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.No)
 				return;
 
@@ -21438,6 +21547,9 @@ namespace ToEE_World_Builder
 		
 		private void btnLoadTile_Click(object sender, System.EventArgs e)
 		{
+			if (Helper.SectorTiles.Count != 4096)
+				return;
+
 			int RealTY = (int)(TY.Value - TY.Minimum);
 			int RealTX = (int)(TX.Value - TX.Minimum);
 			byte[] tile;
