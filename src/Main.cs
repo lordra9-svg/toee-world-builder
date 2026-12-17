@@ -13330,12 +13330,20 @@ namespace ToEE_World_Builder
 
 		// Save a MOB file
 		private string __MOB_OVERRIDE_NAME = "";
-		private void SaveMOB()
+		private bool SaveMOB()
 		{
 			FileStream mob;
 
 			if (__MOB_OVERRIDE_NAME == "")
+			{
+				if (!Helper.IsSafeFileName(MobileName.Text))
+				{
+					MessageBox.Show("The mobile object name contains characters that are not allowed in a file name. The object cannot be saved.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+					return false;
+				}
+
 				mob = new FileStream("Mobiles\\"+MobileName.Text+".mob", FileMode.Create);
+			}
 			else
 			{
 				mob = new FileStream(__MOB_OVERRIDE_NAME, FileMode.Create);
@@ -13384,6 +13392,7 @@ namespace ToEE_World_Builder
 
 			w_mob.Close();
 			mob.Close();
+			return true;
 		}
 
 		private void btnSaveMob_Click(object sender, System.EventArgs e)
@@ -13421,7 +13430,8 @@ namespace ToEE_World_Builder
 
 			try
 			{
-				SaveMOB();
+				if (!SaveMOB())
+					return;
 
 				MessageBox.Show("Mobile object file saved.",
 					"Done",
@@ -13431,7 +13441,7 @@ namespace ToEE_World_Builder
 			catch (Exception)
 			{
 				MessageBox.Show("There was an error parsing object properties. Saving failed. Please check all your properties (whether they are set correctly and whether they are valid for your object type, e.g. you can't define NPC flags for a door)\n\nIt is a known issue that sometimes setting an invalid flag and then turning it off causes this error, too. In that case you may want to reload the mobile object file. Sorry for the inconvenience.","Error",MessageBoxButtons.OK,MessageBoxIcon.Warning);
-				if (File.Exists("Mobiles\\"+MobileName.Text+".mob"))
+				if (Helper.IsSafeFileName(MobileName.Text) && File.Exists("Mobiles\\"+MobileName.Text+".mob"))
 					File.Delete("Mobiles\\"+MobileName.Text+".mob");
 			}
 		}
@@ -17053,7 +17063,7 @@ namespace ToEE_World_Builder
 			if (pChestInvDel.Checked)
 			{
 				string MOB_OBJECT = vChestInv.Items[vChestInv.SelectedIndex].ToString().Split('\t')[4];
-				if (File.Exists("Mobiles\\"+MOB_OBJECT+".mob"))
+				if (Helper.IsSafeFileName(MOB_OBJECT) && File.Exists("Mobiles\\"+MOB_OBJECT+".mob"))
 					File.Delete("Mobiles\\"+MOB_OBJECT+".mob");
 			}
 
@@ -17351,7 +17361,7 @@ namespace ToEE_World_Builder
 			if (pNpcInvDel.Checked)
 			{
 				string MOB_OBJECT = vNpcInv.Items[vNpcInv.SelectedIndex].ToString().Split('\t')[4];
-				if (File.Exists("Mobiles\\"+MOB_OBJECT+".mob"))
+				if (Helper.IsSafeFileName(MOB_OBJECT) && File.Exists("Mobiles\\"+MOB_OBJECT+".mob"))
 					File.Delete("Mobiles\\"+MOB_OBJECT+".mob");
 			}
 
@@ -18953,7 +18963,7 @@ namespace ToEE_World_Builder
 			string[] file_items = lstDialogs.Items[lstDialogs.SelectedIndex].ToString().Split('\t');
 			string filename = file_items[0] + file_items[1] + ".dlg";
 
-			System.Diagnostics.Process.Start(tDialogEd.Text, tDialogs.Text+"\\"+filename);
+			System.Diagnostics.Process.Start(tDialogEd.Text, "\"" + tDialogs.Text + "\\" + filename + "\"");
 		}
 
 		#endregion
@@ -18995,7 +19005,7 @@ namespace ToEE_World_Builder
 			string[] file_items = lstScripts.Items[lstScripts.SelectedIndex].ToString().Split('\t');
 			string filename = "py" + file_items[0] + file_items[1] + ".py";
 
-			System.Diagnostics.Process.Start(tScriptEd.Text, tScripts.Text+"\\"+filename);	
+			System.Diagnostics.Process.Start(tScriptEd.Text, "\"" + tScripts.Text + "\\" + filename + "\"");	
 		}
 
 		private void btnDelScript_Click(object sender, System.EventArgs e)
@@ -20673,6 +20683,13 @@ namespace ToEE_World_Builder
 				Helper.SectorTiles.Clear();
 
 				// Load lights
+				if (r_sec.BaseStream.Length < 4)
+				{
+					r_sec.Close();
+					MessageBox.Show("The sector file is too short to be valid and cannot be loaded.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+					return;
+				}
+
 				uint LightCount = r_sec.ReadUInt32(); // the # of lights
 				
 				Helper.LightInfo light = new Helper.LightInfo();
@@ -20689,14 +20706,37 @@ namespace ToEE_World_Builder
 					r_sec.BaseStream.Seek(0, SeekOrigin.Begin);
 					long p_StreamA = 0;
 
-					while ((r_sec.ReadUInt64() != 0xAA000400000001))
+					bool marker_found = false;
+					long p_FileLength = r_sec.BaseStream.Length;
+
+					while (p_StreamA + 8 <= p_FileLength)
 					{
+						if (r_sec.ReadUInt64() == 0xAA000400000001)
+						{
+							marker_found = true;
+							break;
+						}
+
 						p_StreamA++;
 						real_pos = r_sec.BaseStream.Position;
 						r_sec.BaseStream.Seek(p_StreamA, SeekOrigin.Begin);
 					}
+
+					if (!marker_found)
+					{
+						r_sec.Close();
+						MessageBox.Show("The sector file is truncated or corrupt (tile data marker not found) and cannot be loaded.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+						return;
+					}
                     
 					real_pos -= 65547; // compensate for tiles and light count
+
+					if (real_pos < 0)
+					{
+						r_sec.Close();
+						MessageBox.Show("The sector file is truncated or corrupt (invalid light data size) and cannot be loaded.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+						return;
+					}
 					r_sec.BaseStream.Seek(p_Stream, SeekOrigin.Begin);
 
 					if (real_pos != approx_pos)
