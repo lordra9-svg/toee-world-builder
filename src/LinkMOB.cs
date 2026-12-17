@@ -173,7 +173,10 @@ namespace ToEE_World_Builder
 		private void MOB_LIST_SelectedIndexChanged(object sender, System.EventArgs e)
 		{
 			if (MOB_LIST.SelectedIndex == -1)
+			{
 				btnOpen.Enabled = false;
+				return;
+			}
 			else
 				btnOpen.Enabled = true;
 

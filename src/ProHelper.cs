@@ -305,7 +305,7 @@ namespace ToEE_World_Builder
 				string proto_patch_name = "";
 				string[] proto_patch_name_arr = null;
 
-				while ((proto_patch_name = sr.ReadLine()) != "[END PROTO FIELD PATCH]")
+				while ((proto_patch_name = sr.ReadLine()) != null && proto_patch_name != "[END PROTO FIELD PATCH]")
 				{
 					if (proto_patch_name.Trim() == "")
 						continue;
@@ -314,7 +314,12 @@ namespace ToEE_World_Builder
 						continue;
 
 					proto_patch_name_arr = proto_patch_name.Split('=');
-					ar[int.Parse(proto_patch_name_arr[0])] = proto_patch_name_arr[1].PadRight(29, ' ')+"|\t";
+					int patch_idx;
+					if (proto_patch_name_arr.Length < 2 || !int.TryParse(proto_patch_name_arr[0], out patch_idx))
+						continue;
+					if (patch_idx < 0 || patch_idx >= ar.Count)
+						continue;
+					ar[patch_idx] = proto_patch_name_arr[1].PadRight(29, ' ')+"|\t";
 				}
 
 				sr.Close();
@@ -1435,7 +1440,9 @@ namespace ToEE_World_Builder
 				
 				while ((str=sr.ReadLine())!=null)
 				{
-					ar.Add(str.Split('\t')[1].Trim());
+					string[] feat = str.Split('\t');
+					if (feat.Length >= 2)
+						ar.Add(feat[1].Trim());
 				}
 
 				sr.Close();

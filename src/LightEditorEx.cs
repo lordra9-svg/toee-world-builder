@@ -676,8 +676,8 @@ namespace ToEE_World_Builder
             if (colorDlg.ShowDialog() == DialogResult.OK)
             {
                 PriRed.Text = colorDlg.Color.R.ToString();
-                PriBlue.Text = colorDlg.Color.G.ToString();
-                PriGreen.Text = colorDlg.Color.B.ToString();
+                PriGreen.Text = colorDlg.Color.G.ToString();
+                PriBlue.Text = colorDlg.Color.B.ToString();
             }
         }
 
@@ -686,8 +686,8 @@ namespace ToEE_World_Builder
             if (colorDlg.ShowDialog() == DialogResult.OK)
             {
                 SecRed.Text = colorDlg.Color.R.ToString();
-                SecBlue.Text = colorDlg.Color.G.ToString();
-                SecGreen.Text = colorDlg.Color.B.ToString();
+                SecGreen.Text = colorDlg.Color.G.ToString();
+                SecBlue.Text = colorDlg.Color.B.ToString();
             }
         }
 

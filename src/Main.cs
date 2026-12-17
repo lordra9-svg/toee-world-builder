@@ -12660,6 +12660,10 @@ namespace ToEE_World_Builder
 		[STAThread]
 		static void Main() 
 	    {
+            // Resolve all relative data paths (protos.tab, Sectors\, Mobiles\, ...)
+            // against the install directory regardless of how the app was launched.
+            Directory.SetCurrentDirectory(Path.GetDirectoryName(Application.ExecutablePath));
+
             Application.EnableVisualStyles();
 			Application.Run(new Worlded());
 		}
@@ -12751,7 +12755,7 @@ namespace ToEE_World_Builder
 				wPar3.Text = sr.ReadLine();
 				wPar4.Text = sr.ReadLine();
 
-				while ((str=sr.ReadLine())!="[END INTERNAL PATCH]")
+				while ((str=sr.ReadLine())!=null && str!="[END INTERNAL PATCH]")
 					w_Opcodes.Items.Add(str);
 
 				sr.Close();
@@ -12765,8 +12769,9 @@ namespace ToEE_World_Builder
 				tScriptEd.Text = cfg.ReadLine();
 				tDialogs.Text = cfg.ReadLine();
 				tScripts.Text = cfg.ReadLine();
-				cfgDelEmpty.Checked = bool.Parse(cfg.ReadLine());
-				chkObjIDGen.Checked = bool.Parse(cfg.ReadLine());
+				bool cfgBool;
+				cfgDelEmpty.Checked = bool.TryParse(cfg.ReadLine(), out cfgBool) && cfgBool;
+				chkObjIDGen.Checked = bool.TryParse(cfg.ReadLine(), out cfgBool) && cfgBool;
                 try
                 {
                     tWBBridge.Text = cfg.ReadLine();
@@ -12858,7 +12863,7 @@ namespace ToEE_World_Builder
 			{
 				StreamReader sr = new StreamReader("ToEE World Builder.aim");
 				string st = "";
-				while ((st=sr.ReadLine())!="[END ADDIN LIST]")
+				while ((st=sr.ReadLine())!=null && st!="[END ADDIN LIST]")
 				{
 					if (st.Trim()=="")
 						continue;
@@ -12866,6 +12871,8 @@ namespace ToEE_World_Builder
 						continue;
 
 					string[] aim_data = st.Split('=');
+					if (aim_data.Length < 2)
+						continue;
 					mnuAddins.MenuItems.Add(aim_data[0], new EventHandler(CallAddin));
 				}
 				sr.Close();
@@ -12974,7 +12981,7 @@ namespace ToEE_World_Builder
 
 			StreamReader sr = new StreamReader("ToEE World Builder.aim");
 			string st = "";
-			while ((st=sr.ReadLine())!="[END ADDIN LIST]")
+			while ((st=sr.ReadLine())!=null && st!="[END ADDIN LIST]")
 			{
 				if (st.Trim()=="")
 					continue;
@@ -12982,7 +12989,7 @@ namespace ToEE_World_Builder
 					continue;
 
 				string[] aim_data = st.Split('=');
-				if (aim_data[0] == aim_name)
+				if (aim_data.Length >= 2 && aim_data[0] == aim_name)
 					proc_to_exec = aim_data[1];
 			}
 			sr.Close();
@@ -13332,7 +13339,7 @@ namespace ToEE_World_Builder
 		private string __MOB_OVERRIDE_NAME = "";
 		private bool SaveMOB()
 		{
-			FileStream mob;
+			string target;
 
 			if (__MOB_OVERRIDE_NAME == "")
 			{
@@ -13342,57 +13349,85 @@ namespace ToEE_World_Builder
 					return false;
 				}
 
-				mob = new FileStream("Mobiles\\"+MobileName.Text+".mob", FileMode.Create);
+				target = "Mobiles\\"+MobileName.Text+".mob";
 			}
 			else
 			{
-				mob = new FileStream(__MOB_OVERRIDE_NAME, FileMode.Create);
+				target = __MOB_OVERRIDE_NAME;
 				__MOB_OVERRIDE_NAME = "";
 			}
 
-			TestFloats();
-
-			BinaryWriter w_mob = new BinaryWriter(mob);
-
-			Int16 proto = Int16.Parse(Prototype.Text.Split('#')[1]);
-
-			// Do we have to embed in a sector? If so, use type 0x00 GUID,
-			// otherwise use type 0x02 GUID
-			if (Helper.EmbedMode)
-			{
-				MOB_GUID_BYTES[0]=0x00;
-				Helper.EmbedMode = false;
-			}
-			else
-			{
-				MOB_GUID_BYTES[0]=0x02;
-			}
+			string temp_target = target + "." + Guid.NewGuid().ToString("N") + ".tmp";
 
 			try
 			{
-				w_mob.Write(Helper.MOB_ReturnHeader(proto, true, /*chkObjIDGen.Checked*/ true));
-				w_mob.Write(MOB_GUID_BYTES);
-				w_mob.Write((Int32)Helper.GEN_GetMobileType(MobType.Text));
-				w_mob.Write((Int16)Helper.MOB_GetNumberOfProperties(MOB_BITMAP));
-		
-				ArrayList BitmapBytes = Helper.MOB_BitmapToBytes(MOB_BITMAP);
+				TestFloats();
 
-				foreach (object block in BitmapBytes)
-					w_mob.Write((byte)block);
+				Int16 proto = Int16.Parse(Prototype.Text.Split('#')[1]);
 
-				// Save all the properties
-				SaveMOB_Properties(w_mob);
+				// Do we have to embed in a sector? If so, use type 0x00 GUID,
+				// otherwise use type 0x02 GUID
+				if (Helper.EmbedMode)
+				{
+					MOB_GUID_BYTES[0]=0x00;
+					Helper.EmbedMode = false;
+				}
+				else
+				{
+					MOB_GUID_BYTES[0]=0x02;
+				}
+
+				// Serialize the whole object in memory first so that an error in any
+				// property cannot truncate or corrupt the existing .mob file.
+				byte[] mob_data;
+				using (MemoryStream mem = new MemoryStream())
+				{
+					using (BinaryWriter w_mob = new BinaryWriter(mem))
+					{
+						w_mob.Write(Helper.MOB_ReturnHeader(proto, true, /*chkObjIDGen.Checked*/ true));
+						w_mob.Write(MOB_GUID_BYTES);
+						w_mob.Write((Int32)Helper.GEN_GetMobileType(MobType.Text));
+						w_mob.Write((Int16)Helper.MOB_GetNumberOfProperties(MOB_BITMAP));
+
+						ArrayList BitmapBytes = Helper.MOB_BitmapToBytes(MOB_BITMAP);
+						foreach (object block in BitmapBytes)
+							w_mob.Write((byte)block);
+
+						// Save all the properties
+						SaveMOB_Properties(w_mob);
+						w_mob.Flush();
+					}
+					mob_data = mem.ToArray();
+				}
+
+				using (FileStream mob = new FileStream(temp_target, FileMode.CreateNew))
+				{
+					mob.Write(mob_data, 0, mob_data.Length);
+				}
+
+				if (File.Exists(target))
+					File.Replace(temp_target, target, null);
+				else
+					File.Move(temp_target, target);
+
+				return true;
 			}
 			catch (Exception)
 			{
-				w_mob.Close();
-				mob.Close();
-				throw new Exception("MOBSavingFailed");
-			}
+				Helper.EmbedMode = false;
 
-			w_mob.Close();
-			mob.Close();
-			return true;
+				try
+				{
+					if (File.Exists(temp_target))
+						File.Delete(temp_target);
+				}
+				catch (Exception)
+				{
+				}
+
+				MessageBox.Show("There was an error parsing or writing the object properties. Saving failed and the existing mobile object file was left unchanged. Please check all your properties (whether they are set correctly and whether they are valid for your object type, e.g. you can't define NPC flags for a door)\n\nIt is a known issue that sometimes setting an invalid flag and then turning it off causes this error, too. In that case you may want to reload the mobile object file.","Error",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+				return false;
+			}
 		}
 
 		private void btnSaveMob_Click(object sender, System.EventArgs e)
@@ -13440,9 +13475,7 @@ namespace ToEE_World_Builder
 			}
 			catch (Exception)
 			{
-				MessageBox.Show("There was an error parsing object properties. Saving failed. Please check all your properties (whether they are set correctly and whether they are valid for your object type, e.g. you can't define NPC flags for a door)\n\nIt is a known issue that sometimes setting an invalid flag and then turning it off causes this error, too. In that case you may want to reload the mobile object file. Sorry for the inconvenience.","Error",MessageBoxButtons.OK,MessageBoxIcon.Warning);
-				if (Helper.IsSafeFileName(MobileName.Text) && File.Exists("Mobiles\\"+MobileName.Text+".mob"))
-					File.Delete("Mobiles\\"+MobileName.Text+".mob");
+				MessageBox.Show("Saving failed. The existing mobile object file was left unchanged.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 			}
 		}
 
@@ -17249,7 +17282,7 @@ namespace ToEE_World_Builder
 		private void pMoneyQuantity_CheckedChanged(object sender, System.EventArgs e)
 		{
 			vMoneyQuantity.Enabled = pMoneyQuantity.Checked;
-			MOB_BITMAP = Helper.MOB_ModifyProperty(MOB_BITMAP, 230, vHeight.Enabled);
+			MOB_BITMAP = Helper.MOB_ModifyProperty(MOB_BITMAP, 230, pMoneyQuantity.Checked);
 		}
 
 		private void pTeleport_CheckedChanged(object sender, System.EventArgs e)
@@ -17746,7 +17779,8 @@ namespace ToEE_World_Builder
 				string tempobj = Path.GetDirectoryName(Application.ExecutablePath)+"\\temp.obj";
 				__MOB_OVERRIDE_NAME = tempobj;
 				Helper.EmbedMode = true; // R1.3: Embed mode to set guid type 0x00
-				SaveMOB();
+				if (!SaveMOB())
+					return;
 				
 				// Phase 2: Find out the total number of objects in the sector file
 				uint CURRENT_NUM_OF_OBJS;

@@ -899,7 +899,7 @@ namespace ToEE_World_Builder
         {
             byte[] HSD = new byte[36864];
 
-            for (int i = 0; i < HSD.GetUpperBound(0); i++)
+            for (int i = 0; i < HSD.Length; i++)
                 HSD[i] = 0x00; // initialize
 
             return HSD;
@@ -907,7 +907,7 @@ namespace ToEE_World_Builder
 
         public static bool HSD_CheckIsSaveNecessary()
         {
-            for (int i = 0; i < HSD_Tiles.GetUpperBound(0); i++)
+            for (int i = 0; i < HSD_Tiles.Length; i++)
             {
                 if (HSD_Tiles[i] != 0x00) // it's necessary to save
                     return true;

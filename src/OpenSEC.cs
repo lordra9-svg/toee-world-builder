@@ -148,10 +148,15 @@ namespace ToEE_World_Builder
 
 			foreach (string sec in secs)
 			{
-				Helper.SEC_GetXY(Path.GetFileNameWithoutExtension(sec), ref X, ref Y);
-				Helper.Sec_GetMinMax(Path.GetFileNameWithoutExtension(sec), ref mY, ref MY, ref mX, ref MX);
+				string sec_name = Path.GetFileNameWithoutExtension(sec);
+				int sec_id;
+				if (!int.TryParse(sec_name, out sec_id))
+					continue;
 
-				SEC_LIST.Items.Add(Path.GetFileNameWithoutExtension(sec).PadRight(20,' ')+"\t"+"(SX = "+X+"; SY = "+Y+")"+"\t\t"+"Coordinates from ("+mX+"; "+mY+") to ("+MX+"; "+MY+")");
+				Helper.SEC_GetXY(sec_name, ref X, ref Y);
+				Helper.Sec_GetMinMax(sec_name, ref mY, ref MY, ref mX, ref MX);
+
+				SEC_LIST.Items.Add(sec_name.PadRight(20,' ')+"\t"+"(SX = "+X+"; SY = "+Y+")"+"\t\t"+"Coordinates from ("+mX+"; "+mY+") to ("+MX+"; "+MY+")");
 			}
 		}
 

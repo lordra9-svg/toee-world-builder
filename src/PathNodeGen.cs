@@ -1029,7 +1029,7 @@ namespace ToEE_World_Builder
             PathNodeAutoGen pWnd = new PathNodeAutoGen();
             if (pWnd.ShowDialog() == DialogResult.OK)
             {
-                if (pWnd.r_Step == -1)
+                if (pWnd.r_Step <= 0)
                     return;
 
                 // New PND file

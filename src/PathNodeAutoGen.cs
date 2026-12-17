@@ -52,6 +52,13 @@ namespace ToEE_World_Builder
             }
 
             r_Step = int.Parse(txtStepping.Text);
+
+            if (r_Step <= 0 || r_FX < 0 || r_FY < 0)
+            {
+                MessageBox.Show("The stepping and starting coordinates must be valid non-negative values!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                r_Step = -1;
+                return;
+            }
         }
     }
 }
