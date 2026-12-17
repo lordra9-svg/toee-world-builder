@@ -12657,9 +12657,15 @@ namespace ToEE_World_Builder
 		}
 		#endregion
 
+		private static string STARTUP_DIR = "";
+
 		[STAThread]
 		static void Main() 
 	    {
+            // Remember the launch directory so existing relative settings (such as the
+            // ToEE-to-WB Bridge path) keep resolving exactly as before.
+            STARTUP_DIR = Directory.GetCurrentDirectory();
+
             // Resolve all relative data paths (protos.tab, Sectors\, Mobiles\, ...)
             // against the install directory regardless of how the app was launched.
             Directory.SetCurrentDirectory(Path.GetDirectoryName(Application.ExecutablePath));
@@ -12775,16 +12781,15 @@ namespace ToEE_World_Builder
                 try
                 {
                     tWBBridge.Text = cfg.ReadLine();
-                    if (tWBBridge.Text == "")
+                    if (string.IsNullOrEmpty(tWBBridge.Text))
                     {
                         MessageBox.Show("Your configuration file may be outdated. Please check your WB configuration (ENSURE THAT THE PATH TO TOEE-TO-WB BRIDGE IS NOT EMPTY!) and save it again.", "Obsolete configuration format", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                         tWBBridge.Text = "C:\\";
-                        Helper.InteropPath = "C:\\wb200_il.lri";
                     }
-                    if (tWBBridge.Text[tWBBridge.Text.Length-1] == '\\')
-                        Helper.InteropPath = tWBBridge.Text + "wb200_il.lri";
-                    else
-                        Helper.InteropPath = tWBBridge.Text + "\\wb200_il.lri";
+                    string bridgeDir = tWBBridge.Text;
+                    if (!Path.IsPathRooted(bridgeDir) && !string.IsNullOrEmpty(STARTUP_DIR))
+                        bridgeDir = Path.Combine(STARTUP_DIR, bridgeDir);
+                    Helper.InteropPath = Path.Combine(bridgeDir, "wb200_il.lri");
                 }
                 catch (Exception)
                 {
@@ -12792,8 +12797,14 @@ namespace ToEE_World_Builder
                     tWBBridge.Text = "C:\\";
                     Helper.InteropPath = "C:\\wb200_il.lri";
                 }
-                if (File.Exists(Helper.InteropPath))
-                    File.Delete(Helper.InteropPath);
+                try
+                {
+                    if (File.Exists(Helper.InteropPath))
+                        File.Delete(Helper.InteropPath);
+                }
+                catch (Exception)
+                {
+                }
 
 				cfg.Close();
 			}
@@ -13358,6 +13369,7 @@ namespace ToEE_World_Builder
 			}
 
 			string temp_target = target + "." + Guid.NewGuid().ToString("N") + ".tmp";
+			string backup_target = target + "." + Guid.NewGuid().ToString("N") + ".bak";
 
 			try
 			{
@@ -13406,15 +13418,48 @@ namespace ToEE_World_Builder
 				}
 
 				if (File.Exists(target))
-					File.Replace(temp_target, target, null);
+				{
+					// Use a backup name so the original can be restored if ReplaceFile
+					// fails after moving the destination (e.g. ERROR_UNABLE_TO_MOVE_REPLACEMENT).
+					File.Replace(temp_target, target, backup_target);
+					try
+					{
+						if (File.Exists(backup_target))
+							File.Delete(backup_target);
+					}
+					catch (Exception)
+					{
+					}
+				}
 				else
+				{
 					File.Move(temp_target, target);
+				}
 
 				return true;
 			}
 			catch (Exception)
 			{
 				Helper.EmbedMode = false;
+
+				try
+				{
+					if (!File.Exists(target))
+					{
+						if (File.Exists(backup_target))
+							File.Move(backup_target, target);
+						else if (File.Exists(temp_target))
+							File.Move(temp_target, target);
+					}
+					else if (File.Exists(backup_target))
+					{
+						// The replacement is complete; the backup only holds the old copy.
+						File.Delete(backup_target);
+					}
+				}
+				catch (Exception)
+				{
+				}
 
 				try
 				{
@@ -13918,16 +13963,25 @@ namespace ToEE_World_Builder
                             break;
 						case 381:
 							// obj_f_npc_ai_flags64
+							string aiBits = vAI64.Text ?? "";
+							if (aiBits.Length != 64)
+								throw new FormatException("AI Flags 64 must contain exactly 64 bits (only 0's and 1's, no spaces).");
+							for (int aiBit = 0; aiBit < aiBits.Length; aiBit++)
+							{
+								if (aiBits[aiBit] != '0' && aiBits[aiBit] != '1')
+									throw new FormatException("AI Flags 64 must contain exactly 64 bits (only 0's and 1's, no spaces).");
+							}
 							ArrayList ar_tmp;
 							try
 							{
-								ar_tmp = Helper.MOB_BitmapToBytes(vAI64.Text);
+								ar_tmp = Helper.MOB_BitmapToBytes(aiBits);
 							}
-							catch (Exception)
+							catch (Exception ex)
 							{
-								MessageBox.Show("Error: AI Flags 64 were not defined correctly! Please use only 0's and 1's, no spaces and no carriage return symbols!","Error",MessageBoxButtons.OK,MessageBoxIcon.Error);
-								break;
+								throw new FormatException("AI Flags 64 were not defined correctly! Please use only 0's and 1's, no spaces and no carriage return symbols!", ex);
 							}
+							if (ar_tmp.Count != 8)
+								throw new FormatException("AI Flags 64 were not defined correctly! Expected 8 bytes of flags.");
 							w_mob.Write((byte)0x01);
 							foreach(object block in ar_tmp)
 								w_mob.Write((byte)block);
@@ -17139,17 +17193,19 @@ namespace ToEE_World_Builder
 			AddChestInvFromProto();
 		}
 
-		private bool AddChestInvFromProto()
+		private enum InventoryAddResult { Added, Refused, Failed }
+
+		private InventoryAddResult AddChestInvFromProto()
 		{
 			// Add a new item from proto
 			if (ChestInvProtos.SelectedIndex == -1)
-				return false;
+				return InventoryAddResult.Refused;
 
 			string objtype = Proto_Types[ChestInvProtos.SelectedItem].ToString();
 			if (objtype == "obj_t_portal" || objtype == "obj_t_container" || objtype == "obj_t_scenery" || objtype == "obj_t_projectile")
 			{
 				MessageBox.Show("The object of this type can't be added to a container!","Error",MessageBoxButtons.OK,MessageBoxIcon.Error);
-				return false;
+				return InventoryAddResult.Refused;
 			}
 
 			bool IS_MONEY = false;
@@ -17207,13 +17263,11 @@ namespace ToEE_World_Builder
 			w_mob.Write((byte)0x01);
 			w_mob.Write(MOB_GUID_BYTES);
 			// obj_f_item_inv_slot
-			if (!pChestInvSlot.Checked)
+			bool useChestInvSlot = pChestInvSlot.Checked;
+			if (!useChestInvSlot)
 				w_mob.Write((Int32)vChestInv.Items.Count);
 			else
-			{
 				w_mob.Write(Int32.Parse(vChestInvSlot.Text));
-				pChestInvSlot.Checked = false;
-			}
 			// obj_f_money_quantity
 			if (IS_MONEY)
 				w_mob.Write(UInt32.Parse(tChestMoneyAmt.Text));
@@ -17238,10 +17292,12 @@ namespace ToEE_World_Builder
 				{
 				}
 
-				return false;
+				return InventoryAddResult.Failed;
 			}
 
-			return true;
+			if (useChestInvSlot)
+				pChestInvSlot.Checked = false;
+			return InventoryAddResult.Added;
 		}
 
         private void vCleanChestInv_Click(object sender, EventArgs e)
@@ -17474,17 +17530,17 @@ namespace ToEE_World_Builder
 			AddNpcInvFromProto();
 		}
 
-		private bool AddNpcInvFromProto()
+		private InventoryAddResult AddNpcInvFromProto()
 		{
 			// Add a new item from proto
 			if (NpcInvProtos.SelectedIndex == -1)
-				return false;
+				return InventoryAddResult.Refused;
 
 			string objtype = Proto_Types[NpcInvProtos.SelectedItem].ToString();
 			if (objtype == "obj_t_portal" || objtype == "obj_t_container" || objtype == "obj_t_scenery" || objtype == "obj_t_projectile")
 			{
 				MessageBox.Show("The object of this type can't be added to a NPC inventory!","Error",MessageBoxButtons.OK,MessageBoxIcon.Error);
-				return false;
+				return InventoryAddResult.Refused;
 			}
 
 			bool IS_MONEY = false;
@@ -17542,13 +17598,11 @@ namespace ToEE_World_Builder
 			w_mob.Write((byte)0x01);
 			w_mob.Write(MOB_GUID_BYTES);
 			// obj_f_item_inv_slot
-			if (!pNpcInvSlot.Checked)
+			bool useNpcInvSlot = pNpcInvSlot.Checked;
+			if (!useNpcInvSlot)
 				w_mob.Write((Int32)vNpcInv.Items.Count);
 			else
-			{
 				w_mob.Write(Int32.Parse(vNpcInvSlot.Text));
-				pNpcInvSlot.Checked = false;
-			}
 			// obj_f_money_quantity
 			if (IS_MONEY)
 				w_mob.Write(UInt32.Parse(tNpcMoneyAmt.Text));
@@ -17573,10 +17627,12 @@ namespace ToEE_World_Builder
 				{
 				}
 
-				return false;
+				return InventoryAddResult.Failed;
 			}
 
-			return true;
+			if (useNpcInvSlot)
+				pNpcInvSlot.Checked = false;
+			return InventoryAddResult.Added;
 		}
 
 
@@ -18001,8 +18057,11 @@ namespace ToEE_World_Builder
                     if (amount != "-1")
                         tNpcMoneyAmt.Text = amount;
 
-                    if (!AddNpcInvFromProto())
+                    InventoryAddResult npcAddResult = AddNpcInvFromProto();
+                    if (npcAddResult == InventoryAddResult.Failed)
                         break;
+                    if (npcAddResult == InventoryAddResult.Refused)
+                        continue;
                     Thread.Sleep(100);
                 }
             }
@@ -18036,8 +18095,11 @@ namespace ToEE_World_Builder
                     if (amount != "-1")
                         tChestMoneyAmt.Text = amount;
 
-                    if (!AddChestInvFromProto())
+                    InventoryAddResult chestAddResult = AddChestInvFromProto();
+                    if (chestAddResult == InventoryAddResult.Failed)
                         break;
+                    if (chestAddResult == InventoryAddResult.Refused)
+                        continue;
                     Thread.Sleep(100);
                 }
             }
@@ -20811,252 +20873,297 @@ namespace ToEE_World_Builder
 				tCurSector.Text = o.FileToOpen+".sec";
 
 				// Load the file
-				BinaryReader r_sec = new BinaryReader(new FileStream(SecFile, FileMode.Open));
-				
-				// Cleanup
-				Helper.SectorLights.Clear();
-				Helper.SectorLightsChunk.Clear();
-				Helper.SectorTiles.Clear();
-
-				// Load lights
-				if (r_sec.BaseStream.Length < 4)
+				try
 				{
-					r_sec.Close();
-					InvalidateSectorEditor();
-					MessageBox.Show("The sector file is too short to be valid and cannot be loaded.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-					return;
-				}
-
-				uint LightCount = r_sec.ReadUInt32(); // the # of lights
-				
-				Helper.LightInfo light = new Helper.LightInfo();
-				
-				// Check if lights can be loaded	
-				bool CanLoadLights = true;
-				long approx_pos = (long)LightCount * 108;
-				long real_pos = -1;
-
-				if (LightCount > 0)
-				{
-					long p_Stream = r_sec.BaseStream.Position;
-
-					r_sec.BaseStream.Seek(0, SeekOrigin.Begin);
-					long p_StreamA = 0;
-
-					bool marker_found = false;
-					long p_FileLength = r_sec.BaseStream.Length;
-
-					while (p_StreamA + 8 <= p_FileLength)
+					using (BinaryReader r_sec = new BinaryReader(new FileStream(SecFile, FileMode.Open, FileAccess.Read, FileShare.Read)))
 					{
-						if (r_sec.ReadUInt64() == 0xAA000400000001)
+						// Cleanup
+						Helper.SectorLights.Clear();
+						Helper.SectorLightsChunk.Clear();
+						Helper.SectorTiles.Clear();
+						Helper.SectorObjects.Clear();
+
+						long fileLength = r_sec.BaseStream.Length;
+						if (fileLength < 4)
+							throw new Exception("The sector file is too short to be valid.");
+
+						// Load lights
+						uint LightCount = r_sec.ReadUInt32(); // the # of lights
+						Helper.LightInfo light = new Helper.LightInfo();
+
+						// Check if lights can be loaded
+						bool CanLoadLights = true;
+						long approx_pos = (long)LightCount * 108;
+						long real_pos = -1;
+
+						if (LightCount > 0)
 						{
-							marker_found = true;
-							break;
+							long p_Stream = r_sec.BaseStream.Position;
+
+							r_sec.BaseStream.Seek(0, SeekOrigin.Begin);
+							long p_StreamA = 0;
+
+							bool marker_found = false;
+							long p_FileLength = fileLength;
+
+							while (p_StreamA + 8 <= p_FileLength)
+							{
+								if (r_sec.ReadUInt64() == 0xAA000400000001)
+								{
+									marker_found = true;
+									break;
+								}
+
+								p_StreamA++;
+								real_pos = r_sec.BaseStream.Position;
+								r_sec.BaseStream.Seek(p_StreamA, SeekOrigin.Begin);
+							}
+
+							if (!marker_found)
+								throw new Exception("The sector file is truncated or corrupt (tile data marker not found).");
+
+							real_pos -= 65547; // compensate for tiles and light count
+
+							if (real_pos < 0)
+								throw new Exception("The sector file is truncated or corrupt (invalid light data size).");
+
+							r_sec.BaseStream.Seek(p_Stream, SeekOrigin.Begin);
+
+							if (real_pos != approx_pos)
+							{
+								// v1.7.5c: Disabled the old light editor. The code remains for compatibility only.
+								btnLightAdd.Enabled = false;
+								CanLoadLights = false;
+							}
+							else
+							{
+								btnLightAdd.Enabled = true;
+							}
+						}
+						else
+						{
+							real_pos = approx_pos;
 						}
 
-						p_StreamA++;
-						real_pos = r_sec.BaseStream.Position;
-						r_sec.BaseStream.Seek(p_StreamA, SeekOrigin.Begin);
-					}
+						if (CanLoadLights)
+						{
+							if (approx_pos < 0 || 4L + approx_pos > fileLength)
+								throw new Exception("The sector file is truncated (light data).");
 
-					if (!marker_found)
-					{
-						r_sec.Close();
-						InvalidateSectorEditor();
-						MessageBox.Show("The sector file is truncated or corrupt (tile data marker not found) and cannot be loaded.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-						return;
-					}
-                    
-					real_pos -= 65547; // compensate for tiles and light count
+							for (int i = 0; i < LightCount; i++)
+							{
+								Helper.LoadLight(r_sec, ref light);
+								Helper.SectorLights.Add(light);
+								LightID.Maximum++;
+								SetLightEdInterfaceState(1, light); // light is passed on
+							}
+							if (Helper.SectorLights.Count > 0)
+							{
+								SetLightEdInterfaceState(1, new Helper.LightInfo());
+								LightID.Maximum--; // compensate for light #0
+								LightID_ValueChanged(null, null); // load light #0
+							}
+						}
+						else
+						{
+							// Load as one single chunk
+							if (real_pos < 0 || real_pos + 4 > fileLength)
+								throw new Exception("The sector file is truncated (light chunk).");
+							r_sec.BaseStream.Seek(0, SeekOrigin.Begin);
+							byte[] chunk = r_sec.ReadBytes((int)(real_pos + 4));
+							if (chunk.Length != (int)(real_pos + 4))
+								throw new Exception("The sector file is truncated (light chunk).");
+							Helper.SectorLightsChunk.Add(chunk);
+						}
 
-					if (real_pos < 0)
-					{
-						r_sec.Close();
-						InvalidateSectorEditor();
-						MessageBox.Show("The sector file is truncated or corrupt (invalid light data size) and cannot be loaded.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-						return;
-					}
-					r_sec.BaseStream.Seek(p_Stream, SeekOrigin.Begin);
+						// OLDER WAY OF LOADING LIGHTS, TO BE REMOVED
+						// Helper.SectorLights.Add(r_sec.ReadBytes(108));
 
-					if (real_pos != approx_pos)
-					{
-                        // v1.7.5c: Disabled the old light editor. The code remains for compatibility only.
-						//MessageBox.Show("Warning: This sector contains unsupported light data structures. Light editing will be disabled for this sector unless you remove all lights.","Warning",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+						// Validate the fixed-size tile data, the unknown empty area and the
+						// minimum 4-byte object trailer before reading any of them.
+						if (r_sec.BaseStream.Position + (4096L * 16) + 48 + 4 > fileLength)
+							throw new Exception("The sector file is truncated (tile/object data).");
 
-						btnLightAdd.Enabled = false;
-						CanLoadLights = false;
-					}
-					else
-					{
-						btnLightAdd.Enabled = true;
+						// Load tiledata
+						for (int j = 0; j < 4096; j++)
+						{
+							byte[] tile = r_sec.ReadBytes(16);
+							if (tile.Length != 16)
+								throw new Exception("The sector file is truncated (tile data).");
+							Helper.SectorTiles.Add(tile);
+						}
+
+						// Skip past the unknown empty data
+						if (r_sec.ReadBytes(48).Length != 48)
+							throw new Exception("The sector file is truncated (unknown tile data area).");
+
+						// Load the unified block of objects
+						// (objects are loaded as a chunk of bytes, so that the
+						// array can be walked through later by sector object manager)
+						Helper.SectorObjects.Clear();
+						while (r_sec.BaseStream.Position < fileLength)
+						{
+							int objByte = r_sec.ReadByte();
+							if (objByte < 0)
+								throw new Exception("The sector file is truncated (object data).");
+							Helper.SectorObjects.Add((byte)objByte);
+						}
+
+						if (Helper.SectorObjects.Count < 4)
+							throw new Exception("The sector file is truncated (object trailer).");
 					}
 				}
-				else
+				catch (Exception)
 				{
-					real_pos = approx_pos;
+					InvalidateSectorEditor();
+					MessageBox.Show("The sector file is truncated or corrupt and cannot be loaded.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+					return;
 				}
-
-				if (CanLoadLights)
-				{
-					for (int i=0; i<LightCount; i++)
-					{
-						Helper.LoadLight(r_sec, ref light);
-						Helper.SectorLights.Add(light);
-						LightID.Maximum++;
-						SetLightEdInterfaceState(1, light); // light is passed on
-					}
-					if (Helper.SectorLights.Count > 0)
-					{
-						SetLightEdInterfaceState(1, new Helper.LightInfo());
-						LightID.Maximum--; // compensate for light #0
-						LightID_ValueChanged(null, null); // load light #0
-					}
-				}
-				else
-				{
-					// Load as one single chunk
-					r_sec.BaseStream.Seek(0, SeekOrigin.Begin);
-					Helper.SectorLightsChunk.Add(r_sec.ReadBytes((int)(real_pos) + 4));
-				}
-
-					// OLDER WAY OF LOADING LIGHTS, TO BE REMOVED
-					// Helper.SectorLights.Add(r_sec.ReadBytes(108));
-
-				// Load tiledata
-				for (int j=0; j<4096; j++)
-					Helper.SectorTiles.Add(r_sec.ReadBytes(16));
-
-				// Skip past the unknown empty data
-				r_sec.ReadBytes(48);
-
-				// Load the unified block of objects 
-				// (objects are loaded as a chunk of bytes, so that the
-				// array can be walked through later by sector object manager)
-				Helper.SectorObjects.Clear();
-				while (r_sec.BaseStream.Position != r_sec.BaseStream.Length)
-					Helper.SectorObjects.Add(r_sec.ReadByte());
-
-				r_sec.Close();
-
 				// + v1.1: Static object parser +
-				
+
 				static_objlist = new ArrayList();
 				static_objguid = new ArrayList();
 				SetStaticObjInterfaceState(false);
 
-				if (Helper.SectorObjects.Count != 4) /* 0x04 = NO OBJECTS */
+				if (Helper.SectorObjects.Count > 4) /* 0x04 = NO OBJECTS */
 				{
-					// First of all, dump SectorObjects to a temporary OFF file
-					BinaryWriter w_off = new BinaryWriter(new FileStream("temp.off", FileMode.Create));
-					for (int i=0; i<Helper.SectorObjects.Count; i++)
-						w_off.Write((byte)Helper.SectorObjects[i]);
-					w_off.Close();
-
-					// Walk through the object dump to detect object boundaries
-					long p_Stream = 0;
-					bool IS_OBJECT = false;
-					BinaryReader r_off = new BinaryReader(new FileStream("temp.off", FileMode.Open));
-
-					while (r_off.BaseStream.Position != r_off.BaseStream.Length - 60)
+					try
 					{
-						p_Stream = r_off.BaseStream.Position;
-						IS_OBJECT = true;
-
-						if (r_off.ReadByte() != 0x77)
-							IS_OBJECT = false;
-
-						r_off.BaseStream.Seek(p_Stream + 1, SeekOrigin.Begin);
-						if (r_off.ReadByte() != 0x00)
-							IS_OBJECT = false;
-						r_off.BaseStream.Seek(p_Stream + 2, SeekOrigin.Begin);
-						if (r_off.ReadByte() != 0x00)
-							IS_OBJECT = false;
-						r_off.BaseStream.Seek(p_Stream + 3, SeekOrigin.Begin);
-						if (r_off.ReadByte() != 0x00)
-							IS_OBJECT = false;
-						r_off.BaseStream.Seek(p_Stream + 4, SeekOrigin.Begin);
-						if (r_off.ReadByte() != 0x01)
-							IS_OBJECT = false;
-						r_off.BaseStream.Seek(p_Stream + 5, SeekOrigin.Begin);
-						if (r_off.ReadByte() != 0x00)
-							IS_OBJECT = false;
-						r_off.BaseStream.Seek(p_Stream + 28, SeekOrigin.Begin);
-						if (r_off.ReadByte() != 0x00)
-							IS_OBJECT = false;
-						r_off.BaseStream.Seek(p_Stream + 29, SeekOrigin.Begin);
-						if (r_off.ReadByte() != 0x00)
-							IS_OBJECT = false;
-						r_off.BaseStream.Seek(p_Stream + 30, SeekOrigin.Begin);
-						if (r_off.ReadByte() != 0x00)
-							IS_OBJECT = false;
-						r_off.BaseStream.Seek(p_Stream + 31, SeekOrigin.Begin);
-						if (r_off.ReadByte() != 0x00)
-							IS_OBJECT = false;
-						r_off.BaseStream.Seek(p_Stream + 32, SeekOrigin.Begin);
-						if (r_off.ReadByte() != 0x00)
-							IS_OBJECT = false;
-						r_off.BaseStream.Seek(p_Stream + 33, SeekOrigin.Begin);
-						if (r_off.ReadByte() != 0x00)
-							IS_OBJECT = false;
-						r_off.BaseStream.Seek(p_Stream + 34, SeekOrigin.Begin);
-						if (r_off.ReadByte() != 0x00)
-							IS_OBJECT = false;
-						r_off.BaseStream.Seek(p_Stream + 35, SeekOrigin.Begin);
-						if (r_off.ReadByte() != 0x00)
-							IS_OBJECT = false;
-
-						// If it's a new object boundary, add the pointer to
-						// that object to the objlist
-						if (IS_OBJECT)
-							static_objlist.Add(p_Stream);
-
-						p_Stream++;
-						r_off.BaseStream.Seek(p_Stream, SeekOrigin.Begin);
-					}
-
-					// Add the last object's terminal location and close up
-					static_objlist.Add(r_off.BaseStream.Length - 4);
-					r_off.Close();
-
-					// Read the static object properties and add them to the list
-					// Note that the last object pointer is terminal, and thus
-					// must not be used.
-					BinaryReader readobj = new BinaryReader(new FileStream("temp.off", FileMode.Open));
-					for(int itm = 0; itm<static_objlist.Count - 1; itm++)
-					{
-						// Acquire a pointer and read all the needed data
-						readobj.BaseStream.Seek((long)static_objlist[itm] + 0x0C, SeekOrigin.Begin);
-						Int16 proto_id = readobj.ReadInt16();
-						readobj.BaseStream.Seek((long)static_objlist[itm] + 0x34, SeekOrigin.Begin);
-						UInt32 type = readobj.ReadUInt32();
-						readobj.BaseStream.Seek((long)static_objlist[itm] + 0x3A, SeekOrigin.Begin);
-						long BlocksToSkip = Helper.MOB_GetNumberofBitmapBlocks((MobTypes)type);
-						readobj.BaseStream.Seek(BlocksToSkip * 4 + 1, SeekOrigin.Current);
-						UInt32 x_coord = readobj.ReadUInt32();
-						UInt32 y_coord = readobj.ReadUInt32();
-						// + GUID +
-						readobj.BaseStream.Seek((long)static_objlist[itm] + 0x1C, SeekOrigin.Begin);
-						string proto_guid = Helper.GEN_ConvertBytesToStringGUID(readobj.ReadBytes(24));
-						// - GUID -
-						string proto_name = "";
-						try
+						// First of all, dump SectorObjects to a temporary OFF file
+						using (BinaryWriter w_off = new BinaryWriter(new FileStream("temp.off", FileMode.Create)))
 						{
-							proto_name = Helper.Proto_By_ID[proto_id.ToString()].ToString();
-						}
-						catch (Exception)
-						{
-							// can't yet be added
-							MessageBox.Show("The object embedded in this sector file has a proto ID that has been added recently (or that doesn't exist in PROTOS.TAB). Therefore, if the prototype was added recently, the PROTOS.TAB must be reloaded for this object to be parsed correctly. Please restart ToEE World Builder if you want the object name to be properly displayed.","Warning",MessageBoxButtons.OK,MessageBoxIcon.Warning);
-							proto_name = "(NOT PARSABLE)";
+							for (int i = 0; i < Helper.SectorObjects.Count; i++)
+								w_off.Write((byte)Helper.SectorObjects[i]);
 						}
 
-						static_objguid.Add(proto_guid);
-						SecObjList.Items.Add(itm.ToString()+":\t("+x_coord.ToString()+","+y_coord.ToString()+")\t\t\t"+proto_name);
-					}
-					readobj.Close();
+						// Walk through the object dump to detect object boundaries
+						long p_Stream = 0;
+						bool IS_OBJECT = false;
+						using (BinaryReader r_off = new BinaryReader(new FileStream("temp.off", FileMode.Open, FileAccess.Read, FileShare.Read)))
+						{
+							while (r_off.BaseStream.Position + 60 <= r_off.BaseStream.Length)
+							{
+								p_Stream = r_off.BaseStream.Position;
+								IS_OBJECT = true;
 
-					// Delete the temporary OFF file
-					File.Delete("temp.off");
+								if (r_off.ReadByte() != 0x77)
+									IS_OBJECT = false;
+
+								r_off.BaseStream.Seek(p_Stream + 1, SeekOrigin.Begin);
+								if (r_off.ReadByte() != 0x00)
+									IS_OBJECT = false;
+								r_off.BaseStream.Seek(p_Stream + 2, SeekOrigin.Begin);
+								if (r_off.ReadByte() != 0x00)
+									IS_OBJECT = false;
+								r_off.BaseStream.Seek(p_Stream + 3, SeekOrigin.Begin);
+								if (r_off.ReadByte() != 0x00)
+									IS_OBJECT = false;
+								r_off.BaseStream.Seek(p_Stream + 4, SeekOrigin.Begin);
+								if (r_off.ReadByte() != 0x01)
+									IS_OBJECT = false;
+								r_off.BaseStream.Seek(p_Stream + 5, SeekOrigin.Begin);
+								if (r_off.ReadByte() != 0x00)
+									IS_OBJECT = false;
+								r_off.BaseStream.Seek(p_Stream + 28, SeekOrigin.Begin);
+								if (r_off.ReadByte() != 0x00)
+									IS_OBJECT = false;
+								r_off.BaseStream.Seek(p_Stream + 29, SeekOrigin.Begin);
+								if (r_off.ReadByte() != 0x00)
+									IS_OBJECT = false;
+								r_off.BaseStream.Seek(p_Stream + 30, SeekOrigin.Begin);
+								if (r_off.ReadByte() != 0x00)
+									IS_OBJECT = false;
+								r_off.BaseStream.Seek(p_Stream + 31, SeekOrigin.Begin);
+								if (r_off.ReadByte() != 0x00)
+									IS_OBJECT = false;
+								r_off.BaseStream.Seek(p_Stream + 32, SeekOrigin.Begin);
+								if (r_off.ReadByte() != 0x00)
+									IS_OBJECT = false;
+								r_off.BaseStream.Seek(p_Stream + 33, SeekOrigin.Begin);
+								if (r_off.ReadByte() != 0x00)
+									IS_OBJECT = false;
+								r_off.BaseStream.Seek(p_Stream + 34, SeekOrigin.Begin);
+								if (r_off.ReadByte() != 0x00)
+									IS_OBJECT = false;
+								r_off.BaseStream.Seek(p_Stream + 35, SeekOrigin.Begin);
+								if (r_off.ReadByte() != 0x00)
+									IS_OBJECT = false;
+
+								// If it's a new object boundary, add the pointer to
+								// that object to the objlist
+								if (IS_OBJECT)
+									static_objlist.Add(p_Stream);
+
+								p_Stream++;
+								r_off.BaseStream.Seek(p_Stream, SeekOrigin.Begin);
+							}
+
+							// Add the last object's terminal location and close up
+							if (r_off.BaseStream.Length >= 4)
+								static_objlist.Add(r_off.BaseStream.Length - 4);
+						}
+
+						// Read the static object properties and add them to the list
+						// Note that the last object pointer is terminal, and thus
+						// must not be used.
+						if (static_objlist.Count >= 2)
+						{
+							using (BinaryReader readobj = new BinaryReader(new FileStream("temp.off", FileMode.Open, FileAccess.Read, FileShare.Read)))
+							{
+								for (int itm = 0; itm < static_objlist.Count - 1; itm++)
+								{
+									if ((long)static_objlist[itm] < 0 || (long)static_objlist[itm] + 60 > readobj.BaseStream.Length ||
+										(long)static_objlist[itm + 1] <= (long)static_objlist[itm])
+										continue;
+
+									// Acquire a pointer and read all the needed data
+									readobj.BaseStream.Seek((long)static_objlist[itm] + 0x0C, SeekOrigin.Begin);
+									Int16 proto_id = readobj.ReadInt16();
+									readobj.BaseStream.Seek((long)static_objlist[itm] + 0x34, SeekOrigin.Begin);
+									UInt32 type = readobj.ReadUInt32();
+									readobj.BaseStream.Seek((long)static_objlist[itm] + 0x3A, SeekOrigin.Begin);
+									long BlocksToSkip = Helper.MOB_GetNumberofBitmapBlocks((MobTypes)type);
+									if (BlocksToSkip < 0)
+										continue;
+									readobj.BaseStream.Seek(BlocksToSkip * 4 + 1, SeekOrigin.Current);
+									if (readobj.BaseStream.Position + 8 > readobj.BaseStream.Length)
+										continue;
+									UInt32 x_coord = readobj.ReadUInt32();
+									UInt32 y_coord = readobj.ReadUInt32();
+									// + GUID +
+									readobj.BaseStream.Seek((long)static_objlist[itm] + 0x1C, SeekOrigin.Begin);
+									string proto_guid = Helper.GEN_ConvertBytesToStringGUID(readobj.ReadBytes(24));
+									// - GUID -
+									string proto_name = "";
+									try
+									{
+										proto_name = Helper.Proto_By_ID[proto_id.ToString()].ToString();
+									}
+									catch (Exception)
+									{
+										// can't yet be added
+										MessageBox.Show("The object embedded in this sector file has a proto ID that has been added recently (or that doesn't exist in PROTOS.TAB). Therefore, if the prototype was added recently, the PROTOS.TAB must be reloaded for this object to be parsed correctly. Please restart ToEE World Builder if you want the object name to be properly displayed.","Warning",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+										proto_name = "(NOT PARSABLE)";
+									}
+
+									static_objguid.Add(proto_guid);
+									SecObjList.Items.Add(itm.ToString()+":\t("+x_coord.ToString()+","+y_coord.ToString()+")\t\t\t"+proto_name);
+								}
+							}
+						}
+					}
+					catch (Exception)
+					{
+						static_objlist = new ArrayList();
+						static_objguid = new ArrayList();
+						SecObjList.Items.Clear();
+						SetStaticObjInterfaceState(false);
+						MessageBox.Show("The static object data in this sector file is corrupt and could not be parsed.", "Warning", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+					}
+					finally
+					{
+						try { if (File.Exists("temp.off")) File.Delete("temp.off"); } catch (Exception) { }
+					}
 				}
 
 				// - v1.1: Static object parser -
@@ -21263,6 +21370,30 @@ namespace ToEE_World_Builder
 				return;
 			}
 
+			for (int vi = 0; vi < 4096; vi++)
+			{
+				byte[] tdata = Helper.SectorTiles[vi] as byte[];
+				if (tdata == null || tdata.Length < 16)
+				{
+					MessageBox.Show("The sector tile data is invalid. Saving failed.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+					return;
+				}
+			}
+			if (Helper.SectorLightsChunk.Count > 0)
+			{
+				byte[] lchunk = Helper.SectorLightsChunk[0] as byte[];
+				if (lchunk == null || lchunk.Length < 4)
+				{
+					MessageBox.Show("The sector light data is invalid. Saving failed.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+					return;
+				}
+			}
+			if (Helper.SectorObjects.Count < 4)
+			{
+				MessageBox.Show("The sector object data is invalid. Saving failed.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+				return;
+			}
+
 			if (MessageBox.Show("Are you sure you want to save the current sector file?", "Please confirm operation", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.No)
 				return;
 
@@ -21403,17 +21534,21 @@ namespace ToEE_World_Builder
 
 		private void btnResetTiles_Click(object sender, System.EventArgs e)
 		{
+			if (Helper.SectorTiles.Count != 4096)
+			{
+				MessageBox.Show("No sector is loaded. Open or create a sector first.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+				return;
+			}
+
 			if (MessageBox.Show("Warning: this operation will reset all tiles to the Fully Passable state!\nAre you sure you want to do this?", "Please confirm operation", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.No)
 				return;
 
-			byte[] tiledata = new byte[16];
-			tiledata[0] = 0x02;
-
-			for (int j=1; j<16; j++)
-				tiledata[j] = 0x00;
-
-			for (int i=0; i<4096; i++)
+			for (int i = 0; i < 4096; i++)
+			{
+				byte[] tiledata = new byte[16];
+				tiledata[0] = 0x02;
 				Helper.SectorTiles[i] = tiledata;
+			}
 
 			if (MessageBox.Show("Do you want to clear the sector visibility blocking information for all tiles as well?","Please confirm additional operation",MessageBoxButtons.YesNo,MessageBoxIcon.Question)==DialogResult.Yes)
 				SVB_Bitmap = Helper.SVB_NewBitmap();
@@ -21554,20 +21689,26 @@ namespace ToEE_World_Builder
 
 			int RealTY = (int)(TY.Value - TY.Minimum);
 			int RealTX = (int)(TX.Value - TX.Minimum);
+			if (RealTY < 0 || RealTY > 63 || RealTX < 0 || RealTX > 63)
+				return;
 			byte[] tile;
 
 			if (SEC_CALLBACK)
 			{
+				tile = Helper.SectorTiles[0] as byte[];
+				if (tile == null || tile.Length < 16)
+					return;
 				SEC_CALLBACK = false;
-				tile = (byte[])Helper.SectorTiles[0];
 			}
 			else
 			{
-				tile = (byte[])Helper.SectorTiles[RealTY*64+RealTX];
+				tile = Helper.SectorTiles[RealTY*64+RealTX] as byte[];
+				if (tile == null || tile.Length < 16)
+					return;
 			}
 
 			// CRITICAL: Load the known tile data (unknown is skipped atm)
-			cmbTileSound.SelectedIndex = tile[0];
+			cmbTileSound.SelectedIndex = Math.Min((int)tile[0], cmbTileSound.Items.Count - 1);
 
 			WallFlag4 = tile[4];
 			WallFlag5 = tile[5];
