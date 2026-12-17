@@ -81,6 +81,7 @@ namespace ToEE_World_Builder
         private Timer tmrPND;
         private ToolStripMenuItem experimentalToolStripMenuItem;
         private IContainer components;
+        private static Hashtable m_blockedTileCache = null;
 
 		public PathNodeGen()
 		{
@@ -1046,6 +1047,9 @@ namespace ToEE_World_Builder
                 int pnd_on_subgrid = 0;
                 bool exists = false;
 
+                // Cache the per-sector blocked tile maps for the duration of the generation run
+                m_blockedTileCache = new Hashtable();
+
                 // Generate automated path nodes
                 for (int x = pWnd.r_FX; x <= pWnd.r_TX; x += pWnd.r_Step)
                     for (int y = pWnd.r_FY; y <= pWnd.r_TY; y += pWnd.r_Step)
@@ -1186,6 +1190,12 @@ namespace ToEE_World_Builder
 
         private static bool GetBlockedXY(ref int blocked_so_far, ref int pnd_on_subgrid, ref bool exists, int x, int y)
         {
+            if (x < 0 || y < 0 || x > 4095 || y > 4095)
+            {
+                exists = false;
+                return true;
+            }
+
             string sector = Helper.SEC_GetSectorCorrespondence(x, y).ToString();
             string sectfile = Path.GetDirectoryName(Application.ExecutablePath) + "\\Sectors\\" + sector + ".sec";
             int max_x = 0;
@@ -1198,20 +1208,29 @@ namespace ToEE_World_Builder
             if (File.Exists(sectfile))
             {
                 exists = true;
-                BinaryReader r_sec = new BinaryReader(new FileStream(sectfile, FileMode.Open));
                 Helper.Sec_GetMinMax(sector, ref min_y, ref max_y, ref min_x, ref max_x);
 
                 int int_x = x - min_x;
                 int int_y = y - min_y;
-                int skipdist = (int_y * 64 + int_x) * 16;
 
-                uint num_lights = r_sec.ReadUInt32();
-                for (int i = 0; i < num_lights; i++)
-                    LightEditorEx.LoadLightFromSEC(r_sec);
+                if (int_x < 0 || int_x > 63 || int_y < 0 || int_y > 63)
+                {
+                    blocked = true;
+                    return true;
+                }
 
-                r_sec.BaseStream.Seek(skipdist, SeekOrigin.Current);
+                // Read the blocked tile map for this sector once per generation run
+                if (m_blockedTileCache == null)
+                    m_blockedTileCache = new Hashtable();
 
-                if (r_sec.ReadUInt64() > 32)
+                bool[] blocked_tiles = (bool[])m_blockedTileCache[sectfile];
+                if (blocked_tiles == null)
+                {
+                    blocked_tiles = LoadBlockedTileMap(sectfile);
+                    m_blockedTileCache[sectfile] = blocked_tiles;
+                }
+
+                if (blocked_tiles[int_y * 64 + int_x])
                 {
                     blocked = true;
                     blocked_so_far++;
@@ -1220,14 +1239,33 @@ namespace ToEE_World_Builder
                 {
                     blocked = false;
                 }
-
-                r_sec.Close();
             }
             else
             {
                 exists = false;
             }
             return blocked;
+        }
+
+        // Reads a sector file once and returns one flag per tile (true when the tile is blocked)
+        private static bool[] LoadBlockedTileMap(string sectfile)
+        {
+            bool[] blocked_tiles = new bool[4096];
+
+            using (BinaryReader r_sec = new BinaryReader(new FileStream(sectfile, FileMode.Open)))
+            {
+                uint num_lights = r_sec.ReadUInt32();
+                for (int i = 0; i < num_lights; i++)
+                    LightEditorEx.LoadLightFromSEC(r_sec);
+
+                for (int i = 0; i < 4096; i++)
+                {
+                    blocked_tiles[i] = r_sec.ReadUInt64() > 32;
+                    r_sec.ReadUInt64(); // skip the second half of the 16-byte tile record
+                }
+            }
+
+            return blocked_tiles;
         }
 
         private void tmrPND_Tick(object sender, EventArgs e)

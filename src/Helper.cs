@@ -275,60 +275,39 @@ namespace ToEE_World_Builder
 
         public static string MOB_CreateBitmap(MobTypes MobType)
         {
-            string Bitmap = "";
             int Num_Blocks = MOB_GetNumberofBitmapBlocks(MobType);
 
-            for (int i = 0; i < Num_Blocks * 32; i++)
-                Bitmap += "0";
-
-            return Bitmap;
+            return new string('0', Num_Blocks * 32);
         }
 
         public static string MOB_CreateBitmap(int NumberOfBlocks)
         {
-            string Bitmap = "";
-
-            for (int i = 0; i < NumberOfBlocks * 32; i++)
-                Bitmap += "0";
-
-            return Bitmap;
+            return new string('0', NumberOfBlocks * 32);
         }
 
         public static string MOB_BytesToBitmap(ArrayList bytes)
         {
-            string BMP = "";
+            byte[] bytes_array = new byte[bytes.Count];
 
-            foreach (object b in bytes)
-            {
-                string _BMP = "";
-                string _BMP2 = "";
+            for (int i = 0; i < bytes.Count; i++)
+                bytes_array[i] = Byte.Parse(bytes[i].ToString());
 
-                _BMP = System.Convert.ToString(Byte.Parse(b.ToString()), 2).PadLeft(8, '0');
-
-                for (int i = 7; i >= 0; i--)
-                    _BMP2 += _BMP[i];
-
-                BMP += _BMP2;
-            }
-
-            return BMP;
+            return MOB_BytesToBitmap(bytes_array);
         }
 
         public static string MOB_BytesToBitmap(byte[] bytes)
         {
-            string BMP = "";
-            foreach (byte b in bytes)
+            char[] BMP = new char[bytes.Length * 8];
+
+            for (int j = 0; j < bytes.Length; j++)
             {
-                string _BMP = System.Convert.ToString(b, 2).PadLeft(8, '0');
-                string _BMP2 = "";
+                byte b = bytes[j];
 
-                for (int i = 7; i >= 0; i--)
-                    _BMP2 += _BMP[i];
-
-                BMP += _BMP2;
+                for (int i = 0; i < 8; i++)
+                    BMP[j * 8 + i] = ((b >> i) & 1) != 0 ? '1' : '0';
             }
 
-            return BMP;
+            return new string(BMP);
         }
 
         public static TriState MOB_GetPropertyState(string Bitmap, int Property_ID)
@@ -520,14 +499,12 @@ namespace ToEE_World_Builder
         public static uint GEN_Bitmap_To_UInt32(string Bitmap)
         {
             uint BIT_INT = 0;
-            uint BIT_FLAG = 0;
+            int BIT_COUNT = Bitmap.Length < 32 ? Bitmap.Length : 32;
 
-            for (int i = Bitmap.Length - 1; i >= 0; i--)
+            for (int i = 0; i < BIT_COUNT; i++)
             {
-                BIT_FLAG++;
-
                 if (Bitmap[i] == '1')
-                    BIT_INT += (uint)Math.Pow(2, (double)i);
+                    BIT_INT |= 1u << i;
             }
 
             return BIT_INT;
@@ -535,41 +512,23 @@ namespace ToEE_World_Builder
 
         public static string GEN_UInt32_To_Bitmap(uint Flags)
         {
-            string BITMAP = "";
+            char[] BITMAP = new char[32];
 
-            for (int i = 0; i < 4; i++)
-            {
-                byte CURRENT_BYTE = (byte)(Flags >> (8 * i));
-                string _BMP = System.Convert.ToString(CURRENT_BYTE, 2).PadLeft(8, '0');
-                string _BMP2 = "";
+            for (int i = 0; i < 32; i++)
+                BITMAP[i] = ((Flags >> i) & 1) != 0 ? '1' : '0';
 
-                for (int j = 7; j >= 0; j--)
-                    _BMP2 += _BMP[j];
-
-                BITMAP += _BMP2;
-            }
-
-            return BITMAP;
+            return new string(BITMAP);
         }
 
         // a 64-bit version of the function above
         public static string GEN_UInt64_To_Bitmap(UInt64 Flags)
         {
-            string BITMAP = "";
+            char[] BITMAP = new char[64];
 
-            for (int i = 0; i < 8; i++)
-            {
-                byte CURRENT_BYTE = (byte)(Flags >> (8 * i));
-                string _BMP = System.Convert.ToString(CURRENT_BYTE, 2).PadLeft(8, '0');
-                string _BMP2 = "";
+            for (int i = 0; i < 64; i++)
+                BITMAP[i] = ((Flags >> i) & 1) != 0 ? '1' : '0';
 
-                for (int j = 7; j >= 0; j--)
-                    _BMP2 += _BMP[j];
-
-                BITMAP += _BMP2;
-            }
-
-            return BITMAP;
+            return new string(BITMAP);
         }
 
         public static UInt64 GEN_GetComp2(int number)
@@ -819,12 +778,8 @@ namespace ToEE_World_Builder
         //             Y*64+X load order, 9 semi-tiles per tile, 4-bit semi-tiles
         public static string SVB_NewBitmap()
         {
-            string SVB_BMP = "";
 
-            for (int i = 0; i < 1152; i++)
-                SVB_BMP += "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000";
-
-            return SVB_BMP;
+            return new string('0', 1152 * 128);
         }
 
         // Return the location of the first bit belonging to the (X,Y) tile

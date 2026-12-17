@@ -20913,17 +20913,15 @@ namespace ToEE_World_Builder
 
 				if (File.Exists(SVBFile))
 				{
-					SVB_Bitmap = "";
-					BinaryReader r_svb = new BinaryReader(new FileStream(SVBFile, FileMode.Open));
+					System.Text.StringBuilder SVB_Builder = new System.Text.StringBuilder(2304 * 64);
 
-					for (int i=0; i<2304; i++)
-						SVB_Bitmap += Helper.GEN_UInt64_To_Bitmap(r_svb.ReadUInt64());
+					using (BinaryReader r_svb = new BinaryReader(new FileStream(SVBFile, FileMode.Open)))
+					{
+						for (int i=0; i<2304; i++)
+							SVB_Builder.Append(Helper.GEN_UInt64_To_Bitmap(r_svb.ReadUInt64()));
+					}
 
-					// +DEBUG+
-					// MessageBox.Show(SVB_Bitmap.Length.ToString());
-					// -DEBUG-
-
-					r_svb.Close();
+					SVB_Bitmap = SVB_Builder.ToString();
 				}
 				else
 				{
@@ -20936,13 +20934,22 @@ namespace ToEE_World_Builder
 				
 				if (File.Exists(HSDFile))
 				{
-					BinaryReader r_hsd = new BinaryReader(new FileStream(HSDFile, FileMode.Open));
-					r_hsd.ReadInt32(); // version tag, skipping it
+					byte[] HSD_Data;
 
-					for (int i=0; i<36864; i++)
-						Helper.HSD_Tiles[i] = r_hsd.ReadByte();
+					using (BinaryReader r_hsd = new BinaryReader(new FileStream(HSDFile, FileMode.Open)))
+					{
+						r_hsd.ReadInt32(); // version tag, skipping it
 
-					r_hsd.Close();
+						HSD_Data = r_hsd.ReadBytes(36864);
+					}
+
+					if (HSD_Data.Length < 36864)
+					{
+						MessageBox.Show("The HSD file is truncated and cannot be loaded.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+						return;
+					}
+
+					Array.Copy(HSD_Data, Helper.HSD_Tiles, 36864);
 				}
 				else
 				{
