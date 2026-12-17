@@ -307,10 +307,10 @@ namespace ToEE_World_Builder
 
 				while ((proto_patch_name = sr.ReadLine()) != null && proto_patch_name != "[END PROTO FIELD PATCH]")
 				{
-					if (proto_patch_name.Trim() == "")
+					if (proto_patch_name.Trim().Length == 0)
 						continue;
 
-					if (proto_patch_name.Substring(0, 2) == "//") // comment
+					if (proto_patch_name.TrimStart().StartsWith("//")) // comment
 						continue;
 
 					proto_patch_name_arr = proto_patch_name.Split('=');
