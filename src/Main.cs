@@ -12819,6 +12819,18 @@ namespace ToEE_World_Builder
 						}
 						if (!firstAttempt)
 						{
+							if (staleContent == null)
+							{
+								// We could not read the original message to establish a baseline
+								// (for example, a lock blocked both reading and deletion).  Do not
+								// mistake an unreadable file for a newly arrived message or delete
+								// an unidentified file; keep polling disabled and require the user
+								// to remove it explicitly.
+								INTEROP_POLLING_ENABLED = false;
+								if (MessageBox.Show("The existing ToEE-to-WB Bridge file could not be read to verify whether it is the stale message.\n\n" + Helper.InteropPath + "\n\nBridge message polling is disabled. Remove this file manually, then choose Retry.", "Bridge cleanup failed", MessageBoxButtons.RetryCancel, MessageBoxIcon.Warning) != DialogResult.Retry)
+									break;
+								continue;
+							}
 							bool sameStaleFile = false;
 							try
 							{
@@ -17251,6 +17263,21 @@ namespace ToEE_World_Builder
 			return false;
 		}
 
+		private bool IsOpenMobFilePath(string path)
+		{
+			if (!Helper.IsSafeFileName(MobileName.Text))
+				return false;
+			try
+			{
+				string openPath = Path.Combine("Mobiles", MobileName.Text + ".mob");
+				return string.Equals(Path.GetFullPath(path), Path.GetFullPath(openPath), StringComparison.OrdinalIgnoreCase);
+			}
+			catch (Exception)
+			{
+				return false;
+			}
+		}
+
 		// Removes the selected container item and saves the parent. The child .mob is
 		// deleted only after the parent save succeeds and no remaining row references it.
 		private bool RemoveChestInvItem(bool confirm)
@@ -17283,6 +17310,8 @@ namespace ToEE_World_Builder
 				!InventoryReferencesObject(vChestInv.Items, MOB_OBJECT))
 			{
 				string child = Path.Combine("Mobiles", MOB_OBJECT + ".mob");
+				if (IsOpenMobFilePath(child))
+					return true;
 				try
 				{
 					if (File.Exists(child))
@@ -17635,6 +17664,8 @@ namespace ToEE_World_Builder
 				!InventoryReferencesObject(vNpcInv.Items, MOB_OBJECT))
 			{
 				string child = Path.Combine("Mobiles", MOB_OBJECT + ".mob");
+				if (IsOpenMobFilePath(child))
+					return true;
 				try
 				{
 					if (File.Exists(child))
