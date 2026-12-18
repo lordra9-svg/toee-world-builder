@@ -160,9 +160,27 @@ namespace WorldBuilder.Forms
 				{
 					string s_Proto = protos_complete[i].ToString();
 					string[] proto_details = s_Proto.Replace((char) 0x0B, ' ').Split('\t');
+					if (proto_details.Length < 334)
+						continue;
 					var s_Proto_ID = proto_details[0]; //todo: what's in the string
-					var proto_ID = short.Parse(s_Proto_ID);
-					string s_description = MobHelper.ProtoById[proto_ID];
+					short proto_ID;
+					if (!short.TryParse(s_Proto_ID, out proto_ID))
+						continue;
+					string s_description;
+					if (!MobHelper.ProtoById.TryGetValue(proto_ID, out s_description))
+					{
+						s_description = "(UNKNOWN)";
+						string selectorSuffix = " -> #" + proto_ID.ToString();
+						for (int p = 0; p < protos.Count; p++)
+						{
+							string label = protos[p].ToString();
+							if (label.EndsWith(selectorSuffix, StringComparison.Ordinal))
+							{
+								s_description = label.Substring(0, label.Length - selectorSuffix.Length);
+								break;
+							}
+						}
+					}
 
 
 					//23 - name ID
@@ -297,7 +315,7 @@ namespace WorldBuilder.Forms
 					if (s_description.ToUpperInvariant().Contains(psDescriptionSearch.Text.ToUpperInvariant()) &&
 						s_Proto_ID.Contains(psProtoSearch.Text.ToUpperInvariant()))
 					{
-						lstResult.Items.Add(s_description + " -> #" + proto_details[0]);
+						lstResult.Items.Add(s_description + " -> #" + proto_ID.ToString());
 					}
 				}
 

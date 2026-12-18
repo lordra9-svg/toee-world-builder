@@ -230,7 +230,10 @@ namespace WorldBuilder.Forms
 		private void LoadLightStruct(LightExHelper.LightEx _light)
 		{
 			SetLightFlags(_light.light_pri.light1.flags);
-			PriLightType.SelectedIndex = (int) _light.light_pri.light1.type;
+			if ((int) _light.light_pri.light1.type >= 0 && (int) _light.light_pri.light1.type < PriLightType.Items.Count)
+				PriLightType.SelectedIndex = (int) _light.light_pri.light1.type;
+			else
+				PriLightType.SelectedIndex = 0;
 			PriRed.Text = _light.light_pri.light1.red.ToString();
 			PriGreen.Text = _light.light_pri.light1.green.ToString();
 			PriBlue.Text = _light.light_pri.light1.blue.ToString();
@@ -246,7 +249,10 @@ namespace WorldBuilder.Forms
 			PriAngle.Text = _light.light_pri.light1.angle.ToString();
 			PriPartsysHash.Text = _light.light_pri.partsys1.hash_id.ToString();
 			PriPartsysID.Text = _light.light_pri.partsys1.id.ToString();
-			SecLightType.SelectedIndex = (int) _light.light_sec.type;
+			if ((int) _light.light_sec.type >= 0 && (int) _light.light_sec.type < SecLightType.Items.Count)
+				SecLightType.SelectedIndex = (int) _light.light_sec.type;
+			else
+				SecLightType.SelectedIndex = 0;
 			SecRed.Text = _light.light_sec.red.ToString();
 			SecGreen.Text = _light.light_sec.green.ToString();
 			SecBlue.Text = _light.light_sec.blue.ToString();
@@ -322,7 +328,7 @@ namespace WorldBuilder.Forms
 		private void LoadDataFromSEC(BinaryReader br)
 		{
 			data.Clear();
-			while (br.BaseStream.Position != br.BaseStream.Length)
+			while (br.BaseStream.Position < br.BaseStream.Length)
 			{
 				data.Add(br.ReadByte());
 			}
@@ -332,13 +338,15 @@ namespace WorldBuilder.Forms
 		private void LoadSectorLightInfo(BinaryReader br)
 		{
 			lights.Clear();
-			int NUM_LIGHTS = br.ReadInt32();
+			data.Clear();
 
-			if (NUM_LIGHTS == 0)
-			{
-				LoadDataFromSEC(br);
-				return;
-			}
+			long remaining = br.BaseStream.Length - br.BaseStream.Position;
+			if (remaining < 4)
+				throw new InvalidDataException("The sector file is truncated or corrupt.");
+
+			int NUM_LIGHTS = br.ReadInt32();
+			if (NUM_LIGHTS < 0 || (long) NUM_LIGHTS * 64 > remaining - 4)
+				throw new InvalidDataException("The sector file has an invalid light count.");
 
 			for (int i = 0; i < NUM_LIGHTS; i++)
 			{
@@ -379,12 +387,26 @@ namespace WorldBuilder.Forms
 			var oDlg = new OpenSEC();
 			if (oDlg.ShowDialog() == DialogResult.OK)
 			{
-				cur_sector = "Sectors\\" + oDlg.FileToOpen + ".sec";
-				CurSector.Text = oDlg.FileToOpen + ".sec";
+				if (!Helper.IsSafeFileName(oDlg.FileToOpen))
+					return;
 
-				var r_sec = new BinaryReader(new FileStream(cur_sector, FileMode.Open));
-				LoadSectorLightInfo(r_sec);
-				r_sec.Close();
+				string sectorPath = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "Sectors", oDlg.FileToOpen + ".sec");
+				try
+				{
+					using (var r_sec = new BinaryReader(new FileStream(sectorPath, FileMode.Open, FileAccess.Read, FileShare.Read)))
+						LoadSectorLightInfo(r_sec);
+				}
+				catch (Exception)
+				{
+					lights.Clear();
+					data.Clear();
+					SetLightEdInterfaceState(false);
+					MessageBox.Show("Failed to load the sector file. The file may be corrupt or inaccessible.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+					return;
+				}
+
+				cur_sector = sectorPath;
+				CurSector.Text = oDlg.FileToOpen + ".sec";
 
 				SetLightEdInterfaceState(true);
 
@@ -402,7 +424,6 @@ namespace WorldBuilder.Forms
 					CurLight.Maximum = lights.Count - 1;
 				else
 					CurLight.Maximum = 0;
-				r_sec.Close();
 
 				PriLightType.SelectedIndex = 1;
 				SecLightType.SelectedIndex = 1;
@@ -556,12 +577,39 @@ namespace WorldBuilder.Forms
 
 		private void btnSaveSector_Click(object sender, EventArgs e)
 		{
+			if (string.IsNullOrEmpty(cur_sector))
+				return;
+
 			if (MessageBox.Show("Are you sure you want to save the sector file?", "Please confirm operation", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.No)
 				return;
 
-			var bw = new BinaryWriter(new FileStream(cur_sector, FileMode.Create));
-			SaveSectorLightInfo(bw);
-			bw.Close();
+			string temp_file = cur_sector + "." + Guid.NewGuid().ToString("N") + ".tmp";
+			try
+			{
+				using (var bw = new BinaryWriter(new FileStream(temp_file, FileMode.CreateNew, FileAccess.Write, FileShare.None)))
+				{
+					SaveSectorLightInfo(bw);
+					bw.Flush();
+				}
+
+				if (File.Exists(cur_sector))
+					File.Replace(temp_file, cur_sector, null);
+				else
+					File.Move(temp_file, cur_sector);
+			}
+			catch (Exception)
+			{
+				try
+				{
+					if (File.Exists(temp_file))
+						File.Delete(temp_file);
+				}
+				catch (Exception)
+				{
+				}
+				MessageBox.Show("Failed to save the sector file.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+				return;
+			}
 
 			MessageBox.Show("Sector saved.", "Done", MessageBoxButtons.OK, MessageBoxIcon.Information);
 		}
@@ -571,12 +619,23 @@ namespace WorldBuilder.Forms
 			if (MessageBox.Show("Are you sure you want to create a new light based on the current prototype?", "Please confirm operation", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.No)
 				return;
 
+			LightExHelper.LightEx newLight;
+			try
+			{
+				newLight = SetupLightStruct();
+			}
+			catch (Exception)
+			{
+				MessageBox.Show("One or more light properties contain invalid values.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+				return;
+			}
+
 			if (btnDeleteLight.Enabled == false)
 			{
 				// there were no lights for this sector, so we need to create a
 				// bank for lights on this map
 				SetLightEdButtonState(2);
-				lights.Add(SetupLightStruct());
+				lights.Add(newLight);
 				CurLight.Minimum = 0;
 				CurLight.Value = 0;
 				CurLight.Maximum = 0;
@@ -585,7 +644,7 @@ namespace WorldBuilder.Forms
 			else
 			{
 				// just add a new light to this map, use the current light as a prototype
-				lights.Add(SetupLightStruct());
+				lights.Add(newLight);
 				CurLight.Maximum++;
 				CurLight.Value = CurLight.Maximum; //auto pass parameters
 			}
@@ -595,7 +654,15 @@ namespace WorldBuilder.Forms
 
 		private void btnUpdateLight_Click(object sender, EventArgs e)
 		{
-			lights[(int) CurLight.Value] = SetupLightStruct();
+			try
+			{
+				lights[(int) CurLight.Value] = SetupLightStruct();
+			}
+			catch (Exception)
+			{
+				MessageBox.Show("One or more light properties contain invalid values.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+				return;
+			}
 			MessageBox.Show("Light updated.", "Done", MessageBoxButtons.OK, MessageBoxIcon.Information);
 		}
 
@@ -656,8 +723,8 @@ namespace WorldBuilder.Forms
 			if (colorDlg.ShowDialog() == DialogResult.OK)
 			{
 				PriRed.Text = colorDlg.Color.R.ToString();
-				PriBlue.Text = colorDlg.Color.G.ToString();
-				PriGreen.Text = colorDlg.Color.B.ToString();
+				PriGreen.Text = colorDlg.Color.G.ToString();
+				PriBlue.Text = colorDlg.Color.B.ToString();
 			}
 		}
 
@@ -666,8 +733,8 @@ namespace WorldBuilder.Forms
 			if (colorDlg.ShowDialog() == DialogResult.OK)
 			{
 				SecRed.Text = colorDlg.Color.R.ToString();
-				SecBlue.Text = colorDlg.Color.G.ToString();
-				SecGreen.Text = colorDlg.Color.B.ToString();
+				SecGreen.Text = colorDlg.Color.G.ToString();
+				SecBlue.Text = colorDlg.Color.B.ToString();
 			}
 		}
 
@@ -696,51 +763,64 @@ namespace WorldBuilder.Forms
 			}
 		}
 
+		private void ConsumeBridgeMessage(string rawMessage)
+		{
+			MobHelper.CompleteInteropMessage(rawMessage);
+			if (MobHelper.InteropStaleMessage != null)
+				tmrLGT.Enabled = false;
+		}
+
 		private void tmrLGT_Tick(object sender, EventArgs e)
 		{
 			// v2.0.0: Interoperability with ToEE console support
-			if (File.Exists(MobHelper.InteropPath))
-			{
-				string wbl_data = "";
-				bool DATA_PASS_ON = false;
-				try
-				{
-					var sr = new StreamReader(MobHelper.InteropPath);
-					wbl_data = sr.ReadLine();
-					sr.Close();
-				}
-				catch (Exception)
-				{
-				}
-				if (wbl_data != "")
-				{
-					string[] wbl_data_arr = wbl_data.Split(' ');
-					wbl_data = "";
-					switch (wbl_data_arr[0])
-					{
-						case "LGTLOC": // location -> light coords
-							if (PriX.Enabled)
-							{
-								File.Delete(MobHelper.InteropPath);
-								PriX.Text = wbl_data_arr[1];
-								PriY.Text = wbl_data_arr[2];
-								return;
-							}
-							else
-							{
-								File.Delete(MobHelper.InteropPath);
-								MessageBox.Show("Please open a sector file in the light editor first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-								return;
-							}
-						default:
-							DATA_PASS_ON = true;
-							break;
-					}
+			if (!MobHelper.InteropPollingEnabled)
+				return;
+			if (!File.Exists(MobHelper.InteropPath))
+				return;
 
-					if (!DATA_PASS_ON)
-						File.Delete(MobHelper.InteropPath);
+			string wbl_data = "";
+			try
+			{
+				using (var sr = new StreamReader(MobHelper.InteropPath))
+					wbl_data = sr.ReadLine();
+			}
+			catch (Exception)
+			{
+			}
+			if (string.IsNullOrEmpty(wbl_data))
+				return;
+			if (MobHelper.IsStaleInteropMessage(wbl_data))
+				return;
+
+			string rawMessage = wbl_data;
+			string[] wbl_data_arr = rawMessage.Split(' ');
+			bool DATA_PASS_ON = false;
+			if (wbl_data_arr.Length >= 1 && wbl_data_arr[0] == "LGTLOC")
+			{
+				if (wbl_data_arr.Length >= 3)
+				{
+					if (PriX.Enabled)
+					{
+						ConsumeBridgeMessage(rawMessage);
+						PriX.Text = wbl_data_arr[1];
+						PriY.Text = wbl_data_arr[2];
+						return;
+					}
+					else
+					{
+						ConsumeBridgeMessage(rawMessage);
+						MessageBox.Show("Please open a sector file in the light editor first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+						return;
+					}
 				}
 			}
+			else
+			{
+				DATA_PASS_ON = true;
+			}
+
+			if (!DATA_PASS_ON)
+				ConsumeBridgeMessage(rawMessage);
 		}
 	}
 }

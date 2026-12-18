@@ -18,6 +18,8 @@ namespace WorldBuilder
 			private set
 			{
 				nodes[id] = value;
+				if (!goals.ContainsKey(id))
+					goals[id] = new HashSet<uint>();
 				if (id > TopId) TopId = id;
 			}
 		}
@@ -25,9 +27,24 @@ namespace WorldBuilder
 
 		public uint TopId { get; private set; }
 		public int Count { get { lock (theDoor) return nodes.Count; } }
-		public IEnumerable<PathNode> SortedValues { get { lock (theDoor) return nodes.Values.OrderBy(n => n.Id); } }
 
-		public IEnumerable<uint> GetSortedGoalsFor(uint nodeId) { lock (theDoor) return goals[nodeId].OrderBy(key => key); }
+		public bool TryGet(uint id, out PathNode node)
+		{
+			lock (theDoor)
+				return nodes.TryGetValue(id, out node);
+		}
+		public IEnumerable<PathNode> SortedValues { get { lock (theDoor) return nodes.Values.OrderBy(n => n.Id).ToArray(); } }
+
+		public IEnumerable<uint> GetSortedGoalsFor(uint nodeId)
+		{
+			lock (theDoor)
+			{
+				HashSet<uint> set;
+				if (!goals.TryGetValue(nodeId, out set))
+					return new uint[0];
+				return set.OrderBy(key => key).ToArray();
+			}
+		}
 
 		private void AddGoal(uint nodeId1, uint nodeId2)
 		{
@@ -51,6 +68,8 @@ namespace WorldBuilder
 			{
 				goals.Clear();
 				foreach (var node in nodes.Values)
+					goals[node.Id] = new HashSet<uint>();
+				foreach (var node in nodes.Values)
 					AddAllGoalsFor(node, vicinity);
 			}
 		}
@@ -71,9 +90,17 @@ namespace WorldBuilder
 		{
 			lock (theDoor)
 			{
-				foreach (uint goalId in goals[node.Id])
-					goals[goalId].Remove(node.Id);
-				goals.Remove(node.Id);
+				HashSet<uint> nodeGoals;
+				if (goals.TryGetValue(node.Id, out nodeGoals))
+				{
+					foreach (uint goalId in nodeGoals)
+					{
+						HashSet<uint> goalSet;
+						if (goals.TryGetValue(goalId, out goalSet))
+							goalSet.Remove(node.Id);
+					}
+					goals.Remove(node.Id);
+				}
 				nodes.Remove(node.Id);
 			}
 		}
@@ -84,6 +111,18 @@ namespace WorldBuilder
 		public static PathNodeCollection AutoGenerate(int fromX, int toX, int fromY, int toY, int step, double vicinity, Action<double> onProgress)
 		{
 			var result = new PathNodeCollection();
+			if (step <= 0 || toX < fromX || toY < fromY)
+				return result;
+
+			// Cache the per-sector blocked tile maps for the duration of the generation run
+			PathNodeHelper.ClearCache();
+
+			var spanX = toX - fromX;
+			var spanY = toY - fromY;
+			var progressDivisor = (double) spanX * spanY;
+			if (progressDivisor <= 0)
+				progressDivisor = 1;
+
 			for (var x = fromX; x <= toX; x += step)
 			{
 				for (var y = fromY; y <= toY; y += step)
@@ -100,15 +139,23 @@ namespace WorldBuilder
 										Tuple.Create(x + 3, y - 3),
 										Tuple.Create(x - 3, y + 3),
 									}
-						.Where(t => t.Item1 >= 0 && t.Item1 <= 0x3ff && t.Item2 >= 0 && t.Item2 <= 0x0fff)
+						.Where(t => t.Item1 >= 0 && t.Item1 <= 0x3fff && t.Item2 >= 0 && t.Item2 <= 0x0fff)
 						.FirstOrDefault(n => PathNodeHelper.IsAvailableTile(n.Item1, n.Item2));
 					if (tile != null)
 					{
 						result.Add(new PathNode(result.TopId + 1, (uint) tile.Item1, (uint) tile.Item2, 0f, 0f), vicinity);
-						onProgress((double)((x - fromX)*(toY - fromY) + y) / ((toX - fromX)*(toY - fromY)));
+						if (onProgress != null)
+						{
+							double progress = ((double) (x - fromX) * spanY + (y - fromY)) / progressDivisor;
+							onProgress(Math.Min(1d, Math.Max(0d, progress)));
+						}
 					}
 				}
-				onProgress((double) ((x - fromX + 1)*(toY - fromY))/((toX - fromX)*(toY - fromY)));
+				if (onProgress != null)
+				{
+					double progress = ((double) (x - fromX + 1) * spanY) / progressDivisor;
+					onProgress(Math.Min(1d, Math.Max(0d, progress)));
+				}
 			}
 			return result;
 		}
@@ -118,19 +165,39 @@ namespace WorldBuilder
 			var result = new PathNodeCollection();
 			using (var reader = new BinaryReader(new FileStream(filename, FileMode.Open, FileAccess.Read, FileShare.Read)))
 			{
+				long remaining = reader.BaseStream.Length - reader.BaseStream.Position;
+				if (remaining < 4)
+					throw new InvalidDataException("The path node file is truncated or corrupt.");
+
 				uint nodeCount = reader.ReadUInt32();
+				if ((long) nodeCount * 24 > remaining - 4)
+					throw new InvalidDataException("The path node file has an invalid node count.");
+
+				var pendingGoals = new List<Tuple<uint, uint>>();
 				for (int i = 0; i < nodeCount; i++)
 				{
 					PathNode node = reader.ReadPathNode();
 					result[node.Id] = node;
+					remaining = reader.BaseStream.Length - reader.BaseStream.Position;
+					if (remaining < 4)
+						throw new InvalidDataException("The path node file is truncated or corrupt.");
+
 					uint goalsCount = reader.ReadUInt32();
+					if ((long) goalsCount * 4 > remaining - 4)
+						throw new InvalidDataException("The path node file has an invalid goal count.");
+
 					for (int j = 0; j < goalsCount; j++)
 					{
 						uint goalId = reader.ReadUInt32();
 						if (goalId == node.Id) continue;
-
-						result.AddGoal(node.Id, goalId);
+						pendingGoals.Add(Tuple.Create(node.Id, goalId));
 					}
+				}
+
+				foreach (var pair in pendingGoals)
+				{
+					if (result.nodes.ContainsKey(pair.Item1) && result.nodes.ContainsKey(pair.Item2))
+						result.AddGoal(pair.Item1, pair.Item2);
 				}
 			}
 			return result;
@@ -138,19 +205,77 @@ namespace WorldBuilder
 
 		public void Save(string filename)
 		{
-			lock(theDoor)
-				using (var writer = new BinaryWriter(new FileStream(filename, FileMode.Create, FileAccess.Write, FileShare.None)))
+			lock (theDoor)
+			{
+				string temp_file = filename + "." + Guid.NewGuid().ToString("N") + ".tmp";
+				string backup_file = filename + "." + Guid.NewGuid().ToString("N") + ".bak";
+				bool targetExisted = File.Exists(filename);
+				try
 				{
-					writer.Write((uint) Count);
-					foreach (var id in nodes.Keys.OrderByDescending(key => key))
+					using (var writer = new BinaryWriter(new FileStream(temp_file, FileMode.CreateNew, FileAccess.Write, FileShare.None)))
 					{
-						writer.WritePathNode(nodes[id]);
-						writer.Write(goals[id].Count);
-						foreach (var goal in goals[id].OrderByDescending(key => key))
-							writer.Write(goal);
+						writer.Write((uint) Count);
+						foreach (var id in nodes.Keys.OrderByDescending(key => key))
+						{
+							writer.WritePathNode(nodes[id]);
+							HashSet<uint> nodeGoals;
+							if (!goals.TryGetValue(id, out nodeGoals))
+								nodeGoals = new HashSet<uint>();
+							writer.Write((uint) nodeGoals.Count);
+							foreach (var goal in nodeGoals.OrderByDescending(key => key))
+								writer.Write(goal);
+						}
+						writer.Flush();
+					}
+
+					if (targetExisted)
+					{
+						File.Replace(temp_file, filename, backup_file);
+						try
+						{
+							if (File.Exists(backup_file))
+								File.Delete(backup_file);
+						}
+						catch (Exception)
+						{
+						}
+					}
+					else
+					{
+						File.Move(temp_file, filename);
 					}
 				}
+				catch (Exception)
+				{
+					if (targetExisted)
+					{
+						try
+						{
+							if (!File.Exists(filename))
+							{
+								if (File.Exists(backup_file))
+									File.Move(backup_file, filename);
+							}
+							else if (File.Exists(backup_file))
+							{
+								File.Delete(backup_file);
+							}
+						}
+						catch (Exception)
+						{
+						}
+					}
+					try
+					{
+						if (File.Exists(temp_file))
+							File.Delete(temp_file);
+					}
+					catch (Exception)
+					{
+					}
+					throw;
+				}
+			}
 		}
-
 	}
 }

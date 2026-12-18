@@ -129,17 +129,20 @@ namespace WorldBuilder.Forms
 				try
 				{
 					tWBBridge.Text = cfg.ReadLine();
-					if (tWBBridge.Text == "")
+					if (string.IsNullOrEmpty(tWBBridge.Text))
 					{
 						MessageBox.Show("Your configuration file may be outdated. Please check your WB configuration (ENSURE THAT THE PATH TO TOEE-TO-WB BRIDGE IS NOT EMPTY!) and save it again.", "Obsolete configuration format", MessageBoxButtons.OK,
 										MessageBoxIcon.Warning);
 						tWBBridge.Text = "C:\\";
 						MobHelper.InteropPath = "C:\\wb200_il.lri";
 					}
-					if (tWBBridge.Text[tWBBridge.Text.Length - 1] == '\\')
-						MobHelper.InteropPath = tWBBridge.Text + "wb200_il.lri";
 					else
-						MobHelper.InteropPath = tWBBridge.Text + "\\wb200_il.lri";
+					{
+						string bridgeDir = tWBBridge.Text;
+						if (!Path.IsPathRooted(bridgeDir) && !string.IsNullOrEmpty(Program.StartupDirectory))
+							bridgeDir = Path.Combine(Program.StartupDirectory, bridgeDir);
+						MobHelper.InteropPath = Path.Combine(bridgeDir, "wb200_il.lri");
+					}
 				}
 				catch (Exception)
 				{
@@ -148,7 +151,30 @@ namespace WorldBuilder.Forms
 					MobHelper.InteropPath = "C:\\wb200_il.lri";
 				}
 				if (File.Exists(MobHelper.InteropPath))
-					File.Delete(MobHelper.InteropPath);
+				{
+					while (true)
+					{
+						if (!File.Exists(MobHelper.InteropPath))
+						{
+							MobHelper.InteropPollingEnabled = true;
+							MobHelper.InteropStaleMessage = null;
+							break;
+						}
+						try
+						{
+							File.Delete(MobHelper.InteropPath);
+							MobHelper.InteropPollingEnabled = true;
+							MobHelper.InteropStaleMessage = null;
+							break;
+						}
+						catch (Exception ex)
+						{
+							MobHelper.InteropPollingEnabled = false;
+							if (MessageBox.Show("The existing ToEE-to-WB Bridge file could not be cleared:\n\n" + MobHelper.InteropPath + "\n\n" + ex.Message + "\n\nBridge message polling is disabled. Fix the file permissions or remove the file, then choose Retry.", "Bridge cleanup failed", MessageBoxButtons.RetryCancel, MessageBoxIcon.Warning) != DialogResult.Retry)
+								break;
+						}
+					}
+				}
 
 				cfg.Close();
 			}
@@ -305,26 +331,32 @@ namespace WorldBuilder.Forms
 		private void CallAddin(object sender, EventArgs e)
 		{
 			string[] aim_nametag = sender.ToString().Split(':');
-			string aim_name = aim_nametag[aim_nametag.Length].Trim();
+			string aim_name = aim_nametag[aim_nametag.Length - 1].Trim();
 			string proc_to_exec = "";
 
-			var sr = new StreamReader("ToEE World Builder.aim");
-			string st = "";
-			while ((st = sr.ReadLine()) != "[END ADDIN LIST]")
+			if (File.Exists("ToEE World Builder.aim"))
 			{
-				if (st.Trim() == "")
-					continue;
-				if (st.Substring(0, 1) == "/")
-					continue;
+				using (var sr = new StreamReader("ToEE World Builder.aim"))
+				{
+					string st;
+					while ((st = sr.ReadLine()) != null && st != "[END ADDIN LIST]")
+					{
+						if (st.Trim() == "")
+							continue;
+						if (st.TrimStart().StartsWith("/"))
+							continue;
 
-				string[] aim_data = st.Split('=');
-				if (aim_data[0] == aim_name)
-					proc_to_exec = aim_data[1];
+						string[] aim_data = st.Split('=');
+						if (aim_data.Length >= 2 && aim_data[0] == aim_name)
+							proc_to_exec = aim_data[1];
+					}
+				}
 			}
-			sr.Close();
 
-			if (proc_to_exec != "" && File.Exists(Path.GetDirectoryName(Application.ExecutablePath) + "\\Addins\\" + proc_to_exec))
-				Process.Start(Path.GetDirectoryName(Application.ExecutablePath) + "\\Addins\\" + proc_to_exec);
+			string addinsDir = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "Addins");
+			string proc_path = Path.GetFullPath(Path.Combine(addinsDir, proc_to_exec));
+			if (proc_to_exec != "" && proc_path.StartsWith(addinsDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) && File.Exists(proc_path))
+				Process.Start(proc_path);
 		}
 
 		#endregion
@@ -465,8 +497,14 @@ namespace WorldBuilder.Forms
 			Directory.SetCurrentDirectory(Path.GetDirectoryName(Application.ExecutablePath));
 
 			var o = new OpenMOB();
-			if (o.ShowDialog() == DialogResult.OK)
+			if (o.ShowDialog() != DialogResult.OK)
+				return;
+
+			try
 			{
+				if (!Helper.IsSafeFileName(o.FileToOpen))
+					throw new InvalidDataException("The selected mobile object file name is invalid.");
+
 				// Switch off checkboxes
 				SwitchOffCheckboxes();
 
@@ -487,78 +525,91 @@ namespace WorldBuilder.Forms
 				uint data;
 				UInt16 data_16;
 
-				var mob = new FileStream("Mobiles\\" + o.FileToOpen + ".mob", FileMode.Open);
-				var r_mob = new BinaryReader(mob);
-
-				MobileName.Text = o.FileToOpen;
-
-				data = r_mob.ReadUInt32();
-				if (data != 0x00000077)
+				string mobPath = Path.Combine("Mobiles", o.FileToOpen + ".mob");
+				using (var mob = new FileStream(mobPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+				using (var r_mob = new BinaryReader(mob))
 				{
-					MessageBox.Show("Object file format version mismatch!",
-									"Error",
-									MessageBoxButtons.OK,
-									MessageBoxIcon.Error);
-					r_mob.Close();
-					mob.Close();
-					return;
-				}
+					if (mob.Length < 4)
+						throw new EndOfStreamException("The mobile object file is truncated or corrupt.");
 
-				data = r_mob.ReadUInt32(); // Not used, at least for now
-				data = r_mob.ReadUInt32(); // Not used, at least for now
+					data = r_mob.ReadUInt32();
+					if (data != 0x00000077)
+						throw new InvalidDataException("Object file format version mismatch!");
 
-				data = r_mob.ReadUInt32(); // Proto ID
-				for (int i = 0; i < Prototype.Items.Count; i++)
-				{
-					if (Prototype.Items[i].ToString().IndexOf("#" + data.ToString()) == Prototype.Items[i].ToString().Length - data.ToString().Length - 1) //!= -1
+					data = r_mob.ReadUInt32(); // Not used, at least for now
+					data = r_mob.ReadUInt32(); // Not used, at least for now
+					data = r_mob.ReadUInt32(); // Proto ID
+
+					bool protoFound = false;
+					string protoSuffix = "#" + data.ToString();
+					for (int i = 0; i < Prototype.Items.Count; i++)
 					{
-						Prototype.SelectedIndex = i;
-						break;
+						if (Prototype.Items[i].ToString().EndsWith(protoSuffix, StringComparison.Ordinal))
+						{
+							Prototype.SelectedIndex = i;
+							protoFound = true;
+							break;
+						}
+					}
+					if (!protoFound)
+						throw new InvalidDataException("The mobile object uses a prototype ID (" + protoSuffix + ") that is not registered in PROTOS.TAB. Register the prototype or reload PROTOS.TAB before editing this object.");
+
+					MobileName.Text = o.FileToOpen;
+
+					data = r_mob.ReadUInt32(); // Not used, at least for now
+					data = r_mob.ReadUInt32(); // Not used, at least for now
+					data = r_mob.ReadUInt32(); // Not used, at least for now
+
+					MOB_GUID_BYTES = r_mob.ReadBytes(24); // GUID
+					if (MOB_GUID_BYTES.Length != 24)
+						throw new EndOfStreamException("The mobile object GUID is truncated.");
+
+					uint MOB_TYPE_F;
+					MOB_TYPE_F = r_mob.ReadUInt32(); // Type. Ignored due to being auto-set.
+					data_16 = r_mob.ReadUInt16(); // Number of properties. Ignored due to being auto-detected.
+
+					// Read the bitmap
+					// int BitmapSize = MobHelper.GetNumberofBitmapBlocks(GenHelper.GetMobileType(MobType.Text));
+					int BitmapSize = MobHelper.GetNumberofBitmapBlocks((MobType) MOB_TYPE_F);
+					int BitmapNoBytes = BitmapSize*4;
+					if (BitmapSize < 0 || r_mob.BaseStream.Position + BitmapNoBytes > r_mob.BaseStream.Length)
+						throw new EndOfStreamException();
+					var BitmapBytes = r_mob.ReadBytes(BitmapNoBytes);
+					if (BitmapBytes.Length != BitmapNoBytes)
+						throw new EndOfStreamException();
+					MOB_BITMAP = MobHelper.BytesToBitmap(BitmapBytes);
+
+					SetInterfaceState(true);
+
+					// Load properties
+					try
+					{
+						LOADING = true;
+						LoadMOB_Properties(r_mob, mobPath);
+						LOADING = false;
+					}
+					catch (Exception)
+					{
+						// Show an error message and unload the object in case
+						// there was a critical error parsing the properties.
+						LOADING = false;
+						MobileName.Text = "<NO OBJECT LOADED>";
+						SwitchOffCheckboxes();
+						SetInterfaceState(false);
+						MessageBox.Show(
+							"A critical error occurred trying to load this mobile object file. It means that this file contains properties that are not yet supported in ToEE World Builder (and, therefore, the file can't be loaded correctly). In order to avoid data corruption the loading of this mobile object has been canceled.",
+							"Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+						return;
 					}
 				}
-
-				data = r_mob.ReadUInt32(); // Not used, at least for now
-				data = r_mob.ReadUInt32(); // Not used, at least for now
-				data = r_mob.ReadUInt32(); // Not used, at least for now
-
-				MOB_GUID_BYTES = r_mob.ReadBytes(24); // GUID
-
-				uint MOB_TYPE_F;
-				MOB_TYPE_F = r_mob.ReadUInt32(); // Type. Ignored due to being auto-set.
-				data_16 = r_mob.ReadUInt16(); // Number of properties. Ignored due to being auto-detected.
-
-				// Read the bitmap
-				// int BitmapSize = MobHelper.GetNumberofBitmapBlocks(GenHelper.GetMobileType(MobType.Text));
-				int BitmapSize = MobHelper.GetNumberofBitmapBlocks((MobType) MOB_TYPE_F);
-				int BitmapNoBytes = BitmapSize*4;
-				var BitmapBytes = new byte[BitmapNoBytes];
-				BitmapBytes = r_mob.ReadBytes(BitmapNoBytes);
-				MOB_BITMAP = MobHelper.BytesToBitmap(BitmapBytes);
-
-				SetInterfaceState(true);
-
-				// Load properties
-				try
-				{
-					LOADING = true;
-					LoadMOB_Properties(r_mob, "Mobiles\\" + o.FileToOpen + ".mob");
-					LOADING = false;
-				}
-				catch (Exception)
-				{
-					// Show an error message and unload the object in case
-					// there was a critical error parsing the properties.
-					MessageBox.Show(
-						"A critical error occurred trying to load this mobile object file. It means that this file contains properties that are not yet supported in ToEE World Builder (and, therefore, the file can't be loaded correctly). In order to avoid data corruption the loading of this mobile object has been canceled.",
-						"Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-					LOADING = false;
-					MobileName.Text = "<NO OBJECT LOADED>";
-					SwitchOffCheckboxes();
-					SetInterfaceState(false);
-				}
-
-				r_mob.Close();
-				mob.Close();
+			}
+			catch (Exception ex)
+			{
+				LOADING = false;
+				MobileName.Text = "<NO OBJECT LOADED>";
+				SwitchOffCheckboxes();
+				SetInterfaceState(false);
+				MessageBox.Show("The mobile object file is truncated, corrupt or could not be read.\n\n" + ex.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
 			}
 		}
 
@@ -673,65 +724,150 @@ namespace WorldBuilder.Forms
 
 		// Save a MOB file
 
-		private void SaveMOB()
+		private bool SaveMOB()
 		{
-			FileStream mob;
+			string target;
 
 			if (__MOB_OVERRIDE_NAME == "")
-				mob = new FileStream("Mobiles\\" + MobileName.Text + ".mob", FileMode.Create);
+			{
+				if (!Helper.IsSafeFileName(MobileName.Text))
+				{
+					MessageBox.Show("The mobile object name contains characters that are not allowed in a file name. The object cannot be saved.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+					return false;
+				}
+
+				target = Path.Combine("Mobiles", MobileName.Text + ".mob");
+			}
 			else
 			{
-				mob = new FileStream(__MOB_OVERRIDE_NAME, FileMode.Create);
+				target = __MOB_OVERRIDE_NAME;
 				__MOB_OVERRIDE_NAME = "";
 			}
 
-			TestFloats();
-
-			var w_mob = new BinaryWriter(mob);
-
-			Int16 proto = Int16.Parse(Prototype.Text.Split('#')[1]);
-
-			// Do we have to embed in a sector? If so, use type 0x00 GUID,
-			// otherwise use type 0x02 GUID
-			if (MobHelper.EmbedMode)
-			{
-				MOB_GUID_BYTES[0] = 0x00;
-				MobHelper.EmbedMode = false;
-			}
-			else
-			{
-				MOB_GUID_BYTES[0] = 0x02;
-			}
+			string temp_target = target + "." + Guid.NewGuid().ToString("N") + ".tmp";
+			string backup_target = target + "." + Guid.NewGuid().ToString("N") + ".bak";
+			bool targetExisted = File.Exists(target);
 
 			try
 			{
-				w_mob.Write(MobHelper.ReturnHeader(proto, true, /*chkObjIDGen.Checked*/ true));
-				w_mob.Write(MOB_GUID_BYTES);
-				w_mob.Write((int) GenHelper.GetMobileType(MobType.Text));
-				w_mob.Write(MobHelper.GetNumberOfProperties(MOB_BITMAP));
+				TestFloats();
 
-				ArrayList BitmapBytes = MobHelper.BitmapToBytes(MOB_BITMAP);
+				string[] protoParts = Prototype.Text.Split('#');
+				if (protoParts.Length < 2)
+					throw new FormatException("Invalid prototype selection.");
+				Int16 proto = Int16.Parse(protoParts[1]);
 
-				foreach (object block in BitmapBytes)
-					w_mob.Write((byte) block);
+				// Do we have to embed in a sector? If so, use type 0x00 GUID,
+				// otherwise use type 0x02 GUID
+				if (MobHelper.EmbedMode)
+				{
+					MOB_GUID_BYTES[0] = 0x00;
+					MobHelper.EmbedMode = false;
+				}
+				else
+				{
+					MOB_GUID_BYTES[0] = 0x02;
+				}
 
-				// Save all the properties
-				SaveMOB_Properties(w_mob);
+				// Serialize the whole object in memory first so that an error in any
+				// property cannot truncate or corrupt the existing .mob file.
+				byte[] mob_data;
+				using (var mem = new MemoryStream())
+				{
+					using (var w_mob = new BinaryWriter(mem))
+					{
+						w_mob.Write(MobHelper.ReturnHeader(proto, true, /*chkObjIDGen.Checked*/ true));
+						w_mob.Write(MOB_GUID_BYTES);
+						w_mob.Write((int) GenHelper.GetMobileType(MobType.Text));
+						w_mob.Write(MobHelper.GetNumberOfProperties(MOB_BITMAP));
+
+						ArrayList BitmapBytes = MobHelper.BitmapToBytes(MOB_BITMAP);
+						foreach (object block in BitmapBytes)
+							w_mob.Write((byte) block);
+
+						// Save all the properties
+						SaveMOB_Properties(w_mob);
+						w_mob.Flush();
+					}
+					mob_data = mem.ToArray();
+				}
+
+				Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(target)));
+				using (var mob = new FileStream(temp_target, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+				{
+					mob.Write(mob_data, 0, mob_data.Length);
+					mob.Flush();
+				}
+
+				if (targetExisted)
+				{
+					// Use a backup name so the original can be restored if ReplaceFile
+					// fails after moving the destination (e.g. ERROR_UNABLE_TO_MOVE_REPLACEMENT).
+					File.Replace(temp_target, target, backup_target);
+					try
+					{
+						if (File.Exists(backup_target))
+							File.Delete(backup_target);
+					}
+					catch (Exception)
+					{
+					}
+				}
+				else
+				{
+					File.Move(temp_target, target);
+				}
+
+				return true;
 			}
-			catch (Exception)
+			catch (Exception ex)
 			{
-				w_mob.Close();
-				mob.Close();
-				throw new Exception("MOBSavingFailed");
-			}
+				MobHelper.EmbedMode = false;
 
-			w_mob.Close();
-			mob.Close();
+				if (targetExisted)
+				{
+					try
+					{
+						if (!File.Exists(target))
+						{
+							if (File.Exists(backup_target))
+								File.Move(backup_target, target);
+						}
+						else if (File.Exists(backup_target))
+						{
+							// The replacement is complete; the backup only holds the old copy.
+							File.Delete(backup_target);
+						}
+					}
+					catch (Exception)
+					{
+					}
+				}
+
+				try
+				{
+					if (File.Exists(temp_target))
+						File.Delete(temp_target);
+				}
+				catch (Exception)
+				{
+				}
+
+				if (ex is IOException || ex is UnauthorizedAccessException)
+				{
+					MessageBox.Show("Could not save the mobile object file because of a filesystem error. Saving requires write access to the target file and permission to create temporary and backup files in the same folder.\n\nTarget: " + target + "\n\n" + ex.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+				}
+				else
+				{
+					MessageBox.Show("There was an error parsing or writing the object properties. Saving failed and the existing mobile object file was left unchanged. Please check all your properties (whether they are set correctly and whether they are valid for your object type, e.g. you can't define NPC flags for a door)\n\nIt is a known issue that sometimes setting an invalid flag and then turning it off causes this error, too. In that case you may want to reload the mobile object file.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+				}
+				return false;
+			}
 		}
 
 		private void btnSaveMob_Click(object sender, EventArgs e)
 		{
-			if (MobileName.Text.Substring(0, 2) != "G_")
+			if (MobileName.Text.Length < 2 || MobileName.Text.Substring(0, 2) != "G_")
 			{
 				MessageBox.Show("No mobile file is open.",
 								"Error",
@@ -760,30 +896,20 @@ namespace WorldBuilder.Forms
 				return;
 
 			// IMPORTANT: Check for errors
-			if (MobHelper.GetPropertyState(MOB_BITMAP, 152) == TriState.True && tParent.Text.Substring(0, 2) != "G_")
+			if (MobHelper.GetPropertyState(MOB_BITMAP, 152) == TriState.True && (tParent.Text.Length < 2 || tParent.Text.Substring(0, 2) != "G_"))
 			{
 				MessageBox.Show("Warning: You have specified an option to include a back-reference to the parent container but you forgot to choose the container itself. Please correct the error before saving.", "Error", MessageBoxButtons.OK,
 								MessageBoxIcon.Exclamation);
 				return;
 			}
 
-			try
-			{
-				SaveMOB();
+			if (!SaveMOB())
+				return;
 
-				MessageBox.Show("Mobile object file saved.",
-								"Done",
-								MessageBoxButtons.OK,
-								MessageBoxIcon.Information);
-			}
-			catch (Exception)
-			{
-				MessageBox.Show(
-					"There was an error parsing object properties. Saving failed. Please check all your properties (whether they are set correctly and whether they are valid for your object type, e.g. you can't define NPC flags for a door)\n\nIt is a known issue that sometimes setting an invalid flag and then turning it off causes this error, too. In that case you may want to reload the mobile object file. Sorry for the inconvenience.",
-					"Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-				if (File.Exists("Mobiles\\" + MobileName.Text + ".mob"))
-					File.Delete("Mobiles\\" + MobileName.Text + ".mob");
-			}
+			MessageBox.Show("Mobile object file saved.",
+							"Done",
+							MessageBoxButtons.OK,
+							MessageBoxIcon.Information);
 		}
 
 		private void SwitchOffCheckboxes()
@@ -1225,16 +1351,25 @@ namespace WorldBuilder.Forms
 							break;
 						case 381:
 							// obj_f_npc_ai_flags64
+							string aiBits = vAI64.Text ?? "";
+							if (aiBits.Length != 64)
+								throw new FormatException("AI Flags 64 must contain exactly 64 bits (only 0's and 1's, no spaces).");
+							for (int aiBit = 0; aiBit < aiBits.Length; aiBit++)
+							{
+								if (aiBits[aiBit] != '0' && aiBits[aiBit] != '1')
+									throw new FormatException("AI Flags 64 must contain exactly 64 bits (only 0's and 1's, no spaces).");
+							}
 							ArrayList ar_tmp;
 							try
 							{
-								ar_tmp = MobHelper.BitmapToBytes(vAI64.Text);
+								ar_tmp = MobHelper.BitmapToBytes(aiBits);
 							}
-							catch (Exception)
+							catch (Exception ex)
 							{
-								MessageBox.Show("Error: AI Flags 64 were not defined correctly! Please use only 0's and 1's, no spaces and no carriage return symbols!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-								break;
+								throw new FormatException("AI Flags 64 were not defined correctly! Please use only 0's and 1's, no spaces and no carriage return symbols!", ex);
 							}
+							if (ar_tmp.Count != 8)
+								throw new FormatException("AI Flags 64 were not defined correctly! Expected 8 bytes of flags.");
 							w_mob.Write((byte) 0x01);
 							foreach (object block in ar_tmp)
 								w_mob.Write((byte) block);
@@ -1895,20 +2030,28 @@ namespace WorldBuilder.Forms
 			for (int i = 0; i < CONTAINER_INV_LIST_IDX; i++)
 			{
 				byte[] GUID = r_mob.ReadBytes(24);
+				if (GUID.Length != 24)
+					throw new EndOfStreamException();
 				string s_GUID = GenHelper.ConvertBytesToStringGuid(GUID);
 
+				string protoName = null;
 				try
 				{
-					var br = new BinaryReader(new FileStream("Mobiles\\" + s_GUID + ".mob", FileMode.Open));
-					br.BaseStream.Seek(0x0C, SeekOrigin.Begin);
-					short proto = br.ReadInt16(); //todo: everywhere else this is short
-					br.Close();
-					vChestInv.Items.Add(MobHelper.ProtoById[proto] + "\t\t\t\t" + s_GUID);
+					short proto;
+					using (var br = new BinaryReader(new FileStream(Path.Combine("Mobiles", s_GUID + ".mob"), FileMode.Open, FileAccess.Read, FileShare.Read)))
+					{
+						br.BaseStream.Seek(0x0C, SeekOrigin.Begin);
+						proto = br.ReadInt16(); //todo: everywhere else this is short
+					}
+					if (!MobHelper.ProtoById.TryGetValue(proto, out protoName))
+						protoName = "(UNKNOWN)";
 				}
 				catch (Exception)
 				{
 					MessageBox.Show("Error: Can't find the linked inventory mobile object file: \n" + s_GUID + ".mob", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 				}
+				if (protoName != null)
+					vChestInv.Items.Add(protoName + "\t\t\t\t" + s_GUID);
 			}
 
 			uint r_nument = r_mob.ReadUInt32();
@@ -1927,20 +2070,28 @@ namespace WorldBuilder.Forms
 			for (int i = 0; i < NPC_INV_LIST_IDX; i++)
 			{
 				byte[] GUID = r_mob.ReadBytes(24);
+				if (GUID.Length != 24)
+					throw new EndOfStreamException();
 				string s_GUID = GenHelper.ConvertBytesToStringGuid(GUID);
 
+				string protoName = null;
 				try
 				{
-					var br = new BinaryReader(new FileStream("Mobiles\\" + s_GUID + ".mob", FileMode.Open));
-					br.BaseStream.Seek(0x0C, SeekOrigin.Begin);
-					short proto = br.ReadInt16(); //todo: here mob proto was also int
-					br.Close();
-					vNpcInv.Items.Add(MobHelper.ProtoById[proto] + "\t\t\t\t" + s_GUID);
+					short proto;
+					using (var br = new BinaryReader(new FileStream(Path.Combine("Mobiles", s_GUID + ".mob"), FileMode.Open, FileAccess.Read, FileShare.Read)))
+					{
+						br.BaseStream.Seek(0x0C, SeekOrigin.Begin);
+						proto = br.ReadInt16(); //todo: here mob proto was also int
+					}
+					if (!MobHelper.ProtoById.TryGetValue(proto, out protoName))
+						protoName = "(UNKNOWN)";
 				}
 				catch (Exception)
 				{
 					MessageBox.Show("Error: Can't find the linked inventory mobile object file: \n" + s_GUID + ".mob", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 				}
+				if (protoName != null)
+					vNpcInv.Items.Add(protoName + "\t\t\t\t" + s_GUID);
 			}
 
 			uint r_nument = r_mob.ReadUInt32();
@@ -1989,11 +2140,19 @@ namespace WorldBuilder.Forms
 
 			for (int i = 0; i < vChestInv.Items.Count; i++)
 			{
-				string MOB_UNIT = vChestInv.Items[i].ToString().Split('\t')[4];
-				var br = new BinaryReader(new FileStream("Mobiles\\" + MOB_UNIT + ".mob", FileMode.Open));
-				br.BaseStream.Seek(0x1C, SeekOrigin.Begin);
-				w_mob.Write(br.ReadBytes(24));
-				br.Close();
+				string[] parts = vChestInv.Items[i].ToString().Split('\t');
+				string MOB_UNIT = parts.Length > 4 ? parts[4] : "";
+				if (!Helper.IsSafeFileName(MOB_UNIT))
+					throw new Exception("Invalid linked container object name.");
+				byte[] guidBytes;
+				using (var br = new BinaryReader(new FileStream(Path.Combine("Mobiles", MOB_UNIT + ".mob"), FileMode.Open, FileAccess.Read, FileShare.Read)))
+				{
+					br.BaseStream.Seek(0x1C, SeekOrigin.Begin);
+					guidBytes = br.ReadBytes(24);
+				}
+				if (guidBytes.Length != 24)
+					throw new Exception("Linked container object file is truncated or invalid.");
+				w_mob.Write(guidBytes);
 			}
 
 			Helper.WriteComp2Ex(w_mob, (uint) vChestInv.Items.Count);
@@ -2016,11 +2175,19 @@ namespace WorldBuilder.Forms
 
 			for (int i = 0; i < vNpcInv.Items.Count; i++)
 			{
-				string MOB_UNIT = vNpcInv.Items[i].ToString().Split('\t')[4];
-				var br = new BinaryReader(new FileStream("Mobiles\\" + MOB_UNIT + ".mob", FileMode.Open));
-				br.BaseStream.Seek(0x1C, SeekOrigin.Begin);
-				w_mob.Write(br.ReadBytes(24));
-				br.Close();
+				string[] parts = vNpcInv.Items[i].ToString().Split('\t');
+				string MOB_UNIT = parts.Length > 4 ? parts[4] : "";
+				if (!Helper.IsSafeFileName(MOB_UNIT))
+					throw new Exception("Invalid linked NPC object name.");
+				byte[] guidBytes;
+				using (var br = new BinaryReader(new FileStream(Path.Combine("Mobiles", MOB_UNIT + ".mob"), FileMode.Open, FileAccess.Read, FileShare.Read)))
+				{
+					br.BaseStream.Seek(0x1C, SeekOrigin.Begin);
+					guidBytes = br.ReadBytes(24);
+				}
+				if (guidBytes.Length != 24)
+					throw new Exception("Linked NPC object file is truncated or invalid.");
+				w_mob.Write(guidBytes);
 			}
 
 			Helper.WriteComp2Ex(w_mob, (uint) vNpcInv.Items.Count);
@@ -4395,6 +4562,94 @@ namespace WorldBuilder.Forms
 			MOB_BITMAP = MobHelper.ModifyProperty(MOB_BITMAP, 106, pChestInv.Checked);
 		}
 
+		private static bool InventoryReferencesObject(IEnumerable rows, string objectId)
+		{
+			if (rows == null || string.IsNullOrEmpty(objectId))
+				return false;
+			foreach (object row in rows)
+			{
+				if (row == null)
+					continue;
+				string[] parts = row.ToString().Split('\t');
+				if (parts.Length > 4 && string.Equals(parts[4], objectId, StringComparison.OrdinalIgnoreCase))
+					return true;
+			}
+			return false;
+		}
+
+		private static bool ContainsBytes(byte[] haystack, byte[] needle)
+		{
+			if (haystack == null || needle == null || needle.Length == 0 || haystack.Length < needle.Length)
+				return false;
+			for (int i = 0; i <= haystack.Length - needle.Length; i++)
+			{
+				bool match = true;
+				for (int j = 0; j < needle.Length; j++)
+				{
+					if (haystack[i + j] != needle[j])
+					{
+						match = false;
+						break;
+					}
+				}
+				if (match)
+					return true;
+			}
+			return false;
+		}
+
+		private static bool IsMobReferencedByOtherParent(string mobObject)
+		{
+			if (!Helper.IsSafeFileName(mobObject))
+				return true;
+
+			string mobilesDir = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "Mobiles");
+			string childPath = Path.Combine(mobilesDir, mobObject + ".mob");
+			if (!File.Exists(childPath))
+				return false;
+
+			byte[] guidBytes = new byte[24];
+			try
+			{
+				using (var fs = new FileStream(childPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+				{
+					if (fs.Length < 0x1C + 24)
+						return true;
+					fs.Seek(0x1C, SeekOrigin.Begin);
+					int read = 0;
+					while (read < 24)
+					{
+						int n = fs.Read(guidBytes, read, 24 - read);
+						if (n <= 0)
+							return true;
+						read += n;
+					}
+				}
+
+				string[] mobFiles = Directory.GetFiles(mobilesDir, "*.mob");
+				foreach (string mobFile in mobFiles)
+				{
+					if (string.Equals(Path.GetFileName(mobFile), mobObject + ".mob", StringComparison.OrdinalIgnoreCase))
+						continue;
+					try
+					{
+						if (ContainsBytes(File.ReadAllBytes(mobFile), guidBytes))
+							return true;
+					}
+					catch (Exception)
+					{
+						// Ownership cannot be established; retain the child.
+						return true;
+					}
+				}
+			}
+			catch (Exception)
+			{
+				return true;
+			}
+			return false;
+		}
+
 		private void btnRemoveChestInv_Click(object sender, EventArgs e)
 		{
 			if (vChestInv.SelectedIndex == -1)
@@ -4407,17 +4662,36 @@ namespace WorldBuilder.Forms
 					return;
 			}
 
-			if (pChestInvDel.Checked)
-			{
-				string MOB_OBJECT = vChestInv.Items[vChestInv.SelectedIndex].ToString().Split('\t')[4];
-				if (File.Exists("Mobiles\\" + MOB_OBJECT + ".mob"))
-					File.Delete("Mobiles\\" + MOB_OBJECT + ".mob");
-			}
+			int index = vChestInv.SelectedIndex;
+			object item = vChestInv.Items[index];
+			string[] parts = item.ToString().Split('\t');
+			string MOB_OBJECT = parts.Length > 4 ? parts[4] : "";
 
-			vChestInv.Items.Remove(vChestInv.Items[vChestInv.SelectedIndex]);
+			vChestInv.Items.RemoveAt(index);
 
 			// R1.2: Save the container
-			SaveMOB();
+			if (!SaveMOB())
+			{
+				vChestInv.Items.Insert(index, item);
+				vChestInv.SelectedIndex = index;
+				return;
+			}
+
+			if (pChestInvDel.Checked && Helper.IsSafeFileName(MOB_OBJECT) &&
+				!InventoryReferencesObject(vChestInv.Items, MOB_OBJECT) &&
+				!IsMobReferencedByOtherParent(MOB_OBJECT))
+			{
+				string child = Path.Combine("Mobiles", MOB_OBJECT + ".mob");
+				try
+				{
+					if (File.Exists(child))
+						File.Delete(child);
+				}
+				catch (Exception ex)
+				{
+					MessageBox.Show("The inventory removal was saved, but the associated mobile object file could not be deleted:\n\n" + child + "\n\n" + ex.Message + "\n\nYou can delete this file manually.", "Warning", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+				}
+			}
 		}
 
 		private void btnAddChestInv2_Click(object sender, EventArgs e)
@@ -4425,29 +4699,40 @@ namespace WorldBuilder.Forms
 			var inv_add = new LinkMOB();
 			if (inv_add.ShowDialog() == DialogResult.OK)
 			{
-				string ProtoName = "";
-				ProtoName = inv_add.FullString.Split('\t')[inv_add.FullString.Split('\t').Length];
+				string[] parts = inv_add.FullString.Split('\t');
+				if (parts.Length == 0 || inv_add.GUID == "")
+					return;
+				string ProtoName = parts[parts.Length - 1];
 				ProtoName += "\t\t\t\t" + inv_add.GUID;
 
 				vChestInv.Items.Add(ProtoName);
 			}
 		}
 
+		private enum InventoryAddResult { Added, Refused, Failed }
+
 		private void btnAddChestInv_Click(object sender, EventArgs e)
+		{
+			AddChestInvFromProto();
+		}
+
+		private InventoryAddResult AddChestInvFromProto()
 		{
 			// Add a new item from proto
 			if (ChestInvProtos.SelectedIndex == -1)
-				return;
+				return InventoryAddResult.Refused;
 
 			string objtype = Proto_Types[ChestInvProtos.SelectedItem].ToString();
 			if (objtype == "obj_t_portal" || objtype == "obj_t_container" || objtype == "obj_t_scenery" || objtype == "obj_t_projectile")
 			{
 				MessageBox.Show("The object of this type can't be added to a container!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-				return;
+				return InventoryAddResult.Refused;
 			}
 
 			bool IS_MONEY = false;
 			string ProtoName = ChestInvProtos.Items[ChestInvProtos.SelectedIndex].ToString().Split('#')[0];
+			if (ProtoName.Length < 4)
+				return InventoryAddResult.Refused;
 			ProtoName = ProtoName.Substring(0, ProtoName.Length - 4).Trim();
 
 			if (ChestInvProtos.Text.IndexOf("Copper ->") == 0 || ChestInvProtos.Text.IndexOf("Silver ->") == 0 || ChestInvProtos.Text.IndexOf("Gold ->") == 0 || ChestInvProtos.Text.IndexOf("Platinum ->") == 0)
@@ -4462,64 +4747,141 @@ namespace WorldBuilder.Forms
 			MobHelper.GenerateGuid(out ITEM_GUID, out ITEM_GUID_BYTES);
 			ProtoName += "\t\t\t\t" + ITEM_GUID;
 
-			var mob = new FileStream("Mobiles\\" + ITEM_GUID + ".mob", FileMode.Create);
-			var w_mob = new BinaryWriter(mob);
+			bool useChestInvSlot = pChestInvSlot.Checked;
+			bool attemptedChildWrite = false;
+			string mob_target = null;
 
-			Int16 proto = Int16.Parse(ChestInvProtos.Text.Split('#')[1]);
-
-			int ITEM_INDEX_TO_MOBTYPE = MobType.Items.IndexOf(Proto_Types[ChestInvProtos.Items[ChestInvProtos.SelectedIndex]].ToString());
-			string ITEM_TYPE = MobType.Items[ITEM_INDEX_TO_MOBTYPE].ToString();
-			string ITEM_BITMAP = MobHelper.CreateBitmap(GenHelper.GetMobileType(ITEM_TYPE));
-
-			w_mob.Write(MobHelper.ReturnHeader(proto, true, /*chkObjIDGen.Checked*/ true));
-			w_mob.Write(ITEM_GUID_BYTES);
-			w_mob.Write((int) GenHelper.GetMobileType(ITEM_TYPE));
-
-			ITEM_BITMAP = MobHelper.ModifyProperty(ITEM_BITMAP, 0, true); // Location
-			ITEM_BITMAP = MobHelper.ModifyProperty(ITEM_BITMAP, 21, true); // Flags
-			ITEM_BITMAP = MobHelper.ModifyProperty(ITEM_BITMAP, 152, true); // Parent object back-reference
-			ITEM_BITMAP = MobHelper.ModifyProperty(ITEM_BITMAP, 156, true); // Material slot
-
-			if (IS_MONEY)
-				ITEM_BITMAP = MobHelper.ModifyProperty(ITEM_BITMAP, 230, true); // Money quantity
-
-			w_mob.Write(MobHelper.GetNumberOfProperties(ITEM_BITMAP));
-			ArrayList BitmapBytes = MobHelper.BitmapToBytes(ITEM_BITMAP);
-			foreach (object block in BitmapBytes)
-				w_mob.Write((byte) block);
-
-			// Write properties
-			// obj_f_location
-			uint loc_x = uint.Parse(LocationX.Text);
-			uint loc_y = uint.Parse(LocationY.Text);
-			w_mob.Write((byte) 0x01);
-			w_mob.Write(loc_x);
-			w_mob.Write(loc_y);
-			// obj_f_flags
-			w_mob.Write(5172); // Pre-defined flags for inventory object
-			// obj_f_item_parent
-			w_mob.Write((byte) 0x01);
-			w_mob.Write(MOB_GUID_BYTES);
-			// obj_f_item_inv_slot
-			if (!pChestInvSlot.Checked)
-				w_mob.Write(vChestInv.Items.Count);
-			else
+			try
 			{
-				w_mob.Write(int.Parse(vChestInvSlot.Text));
-				pChestInvSlot.Checked = false;
+				string[] protoParts = ChestInvProtos.Text.Split('#');
+				Int16 proto;
+				if (protoParts.Length < 2 || !Int16.TryParse(protoParts[1].Trim(), out proto))
+					throw new FormatException("Invalid prototype selection.");
+
+				int ITEM_INDEX_TO_MOBTYPE = MobType.Items.IndexOf(Proto_Types[ChestInvProtos.Items[ChestInvProtos.SelectedIndex]].ToString());
+				if (ITEM_INDEX_TO_MOBTYPE < 0 || ITEM_INDEX_TO_MOBTYPE >= MobType.Items.Count)
+					throw new FormatException("Invalid object type.");
+				string ITEM_TYPE = MobType.Items[ITEM_INDEX_TO_MOBTYPE].ToString();
+				string ITEM_BITMAP = MobHelper.CreateBitmap(GenHelper.GetMobileType(ITEM_TYPE));
+
+				ITEM_BITMAP = MobHelper.ModifyProperty(ITEM_BITMAP, 0, true); // Location
+				ITEM_BITMAP = MobHelper.ModifyProperty(ITEM_BITMAP, 21, true); // Flags
+				ITEM_BITMAP = MobHelper.ModifyProperty(ITEM_BITMAP, 152, true); // Parent object back-reference
+				ITEM_BITMAP = MobHelper.ModifyProperty(ITEM_BITMAP, 156, true); // Material slot
+
+				if (IS_MONEY)
+					ITEM_BITMAP = MobHelper.ModifyProperty(ITEM_BITMAP, 230, true); // Money quantity
+
+				uint loc_x, loc_y;
+				if (!uint.TryParse(LocationX.Text.Trim(), out loc_x) || !uint.TryParse(LocationY.Text.Trim(), out loc_y))
+					throw new FormatException("Invalid object location.");
+
+				int invSlot = vChestInv.Items.Count;
+				if (useChestInvSlot && !int.TryParse(vChestInvSlot.Text.Trim(), out invSlot))
+					throw new FormatException("Invalid inventory slot.");
+
+				uint moneyAmount = 0;
+				if (IS_MONEY && !uint.TryParse(tChestMoneyAmt.Text.Trim(), out moneyAmount))
+					throw new FormatException("Invalid money amount.");
+
+				byte[] itemData;
+				using (var mem = new MemoryStream())
+				{
+					using (var w_mob = new BinaryWriter(mem))
+					{
+						w_mob.Write(MobHelper.ReturnHeader(proto, true, /*chkObjIDGen.Checked*/ true));
+						w_mob.Write(ITEM_GUID_BYTES);
+						w_mob.Write((int) GenHelper.GetMobileType(ITEM_TYPE));
+						w_mob.Write(MobHelper.GetNumberOfProperties(ITEM_BITMAP));
+						ArrayList BitmapBytes = MobHelper.BitmapToBytes(ITEM_BITMAP);
+						foreach (object block in BitmapBytes)
+							w_mob.Write((byte) block);
+
+						// Write properties
+						// obj_f_location
+						w_mob.Write((byte) 0x01);
+						w_mob.Write(loc_x);
+						w_mob.Write(loc_y);
+						// obj_f_flags
+						w_mob.Write(5172); // Pre-defined flags for inventory object
+						// obj_f_item_parent
+						w_mob.Write((byte) 0x01);
+						w_mob.Write(MOB_GUID_BYTES);
+						// obj_f_item_inv_slot
+						w_mob.Write(invSlot);
+						// obj_f_money_quantity
+						if (IS_MONEY)
+							w_mob.Write(moneyAmount);
+						w_mob.Flush();
+					}
+					itemData = mem.ToArray();
+				}
+
+				mob_target = Path.Combine("Mobiles", ITEM_GUID + ".mob");
+				string temp_target = mob_target + "." + Guid.NewGuid().ToString("N") + ".tmp";
+				attemptedChildWrite = true;
+				try
+				{
+					using (var mob = new FileStream(temp_target, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+					{
+						mob.Write(itemData, 0, itemData.Length);
+						mob.Flush();
+					}
+					if (File.Exists(mob_target))
+						File.Replace(temp_target, mob_target, null);
+					else
+						File.Move(temp_target, mob_target);
+				}
+				catch (Exception)
+				{
+					try
+					{
+						if (File.Exists(temp_target))
+							File.Delete(temp_target);
+					}
+					catch (Exception)
+					{
+					}
+					throw;
+				}
+
+				vChestInv.Items.Add(ProtoName);
+
+				// R1.2: Save the container mobile object itself
+				if (!SaveMOB())
+				{
+					vChestInv.Items.RemoveAt(vChestInv.Items.Count - 1);
+					try
+					{
+						if (File.Exists(mob_target))
+							File.Delete(mob_target);
+					}
+					catch (Exception)
+					{
+					}
+					return InventoryAddResult.Failed;
+				}
+
+				if (useChestInvSlot)
+					pChestInvSlot.Checked = false;
+				return InventoryAddResult.Added;
 			}
-			// obj_f_money_quantity
-			if (IS_MONEY)
-				w_mob.Write(uint.Parse(tChestMoneyAmt.Text));
-
-			w_mob.Close();
-			mob.Close();
-			// - Generate a mobile object for the given item -
-
-			vChestInv.Items.Add(ProtoName);
-
-			// R1.2: Save the container mobile object itself
-			SaveMOB();
+			catch (Exception)
+			{
+				if (attemptedChildWrite && mob_target != null)
+				{
+					try
+					{
+						if (File.Exists(mob_target))
+							File.Delete(mob_target);
+					}
+					catch (Exception)
+					{
+					}
+				}
+				MessageBox.Show("Failed to create the inventory item due to invalid values.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+				return attemptedChildWrite ? InventoryAddResult.Failed : InventoryAddResult.Refused;
+			}
 		}
 
 		private void vCleanChestInv_Click(object sender, EventArgs e)
@@ -4529,12 +4891,16 @@ namespace WorldBuilder.Forms
 
 			while (vChestInv.Items.Count != 0)
 			{
+				int before = vChestInv.Items.Count;
 				vChestInv.SelectedIndex = 0;
 				btnRemoveChestInv_Click(null, null);
+				if (vChestInv.Items.Count == before)
+					return;
 			}
 
 			pChestInv.Checked = false;
-			SaveMOB();
+			if (!SaveMOB())
+				pChestInv.Checked = true;
 		}
 
 		private void btnChestInvGUID_Click(object sender, EventArgs e)
@@ -4596,7 +4962,7 @@ namespace WorldBuilder.Forms
 		private void pMoneyQuantity_CheckedChanged(object sender, EventArgs e)
 		{
 			vMoneyQuantity.Enabled = pMoneyQuantity.Checked;
-			MOB_BITMAP = MobHelper.ModifyProperty(MOB_BITMAP, 230, vHeight.Enabled);
+			MOB_BITMAP = MobHelper.ModifyProperty(MOB_BITMAP, 230, pMoneyQuantity.Checked);
 		}
 
 		private void pTeleport_CheckedChanged(object sender, EventArgs e)
@@ -4706,17 +5072,36 @@ namespace WorldBuilder.Forms
 					return;
 			}
 
-			if (pNpcInvDel.Checked)
-			{
-				string MOB_OBJECT = vNpcInv.Items[vNpcInv.SelectedIndex].ToString().Split('\t')[4];
-				if (File.Exists("Mobiles\\" + MOB_OBJECT + ".mob"))
-					File.Delete("Mobiles\\" + MOB_OBJECT + ".mob");
-			}
+			int index = vNpcInv.SelectedIndex;
+			object item = vNpcInv.Items[index];
+			string[] parts = item.ToString().Split('\t');
+			string MOB_OBJECT = parts.Length > 4 ? parts[4] : "";
 
-			vNpcInv.Items.Remove(vNpcInv.Items[vNpcInv.SelectedIndex]);
+			vNpcInv.Items.RemoveAt(index);
 
 			// R1.2: Save the MOB
-			SaveMOB();
+			if (!SaveMOB())
+			{
+				vNpcInv.Items.Insert(index, item);
+				vNpcInv.SelectedIndex = index;
+				return;
+			}
+
+			if (pNpcInvDel.Checked && Helper.IsSafeFileName(MOB_OBJECT) &&
+				!InventoryReferencesObject(vNpcInv.Items, MOB_OBJECT) &&
+				!IsMobReferencedByOtherParent(MOB_OBJECT))
+			{
+				string child = Path.Combine("Mobiles", MOB_OBJECT + ".mob");
+				try
+				{
+					if (File.Exists(child))
+						File.Delete(child);
+				}
+				catch (Exception ex)
+				{
+					MessageBox.Show("The inventory removal was saved, but the associated mobile object file could not be deleted:\n\n" + child + "\n\n" + ex.Message + "\n\nYou can delete this file manually.", "Warning", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+				}
+			}
 		}
 
 		private void btnAddNpcInv2_Click(object sender, EventArgs e)
@@ -4724,8 +5109,10 @@ namespace WorldBuilder.Forms
 			var inv_add = new LinkMOB();
 			if (inv_add.ShowDialog() == DialogResult.OK)
 			{
-				string ProtoName = "";
-				ProtoName = inv_add.FullString.Split('\t')[inv_add.FullString.Split('\t').Length];
+				string[] parts = inv_add.FullString.Split('\t');
+				if (parts.Length == 0 || inv_add.GUID == "")
+					return;
+				string ProtoName = parts[parts.Length - 1];
 				ProtoName += "\t\t\t\t" + inv_add.GUID;
 
 				vNpcInv.Items.Add(ProtoName);
@@ -4734,19 +5121,26 @@ namespace WorldBuilder.Forms
 
 		private void btnAddNpcInv_Click(object sender, EventArgs e)
 		{
+			AddNpcInvFromProto();
+		}
+
+		private InventoryAddResult AddNpcInvFromProto()
+		{
 			// Add a new item from proto
 			if (NpcInvProtos.SelectedIndex == -1)
-				return;
+				return InventoryAddResult.Refused;
 
 			string objtype = Proto_Types[NpcInvProtos.SelectedItem].ToString();
 			if (objtype == "obj_t_portal" || objtype == "obj_t_container" || objtype == "obj_t_scenery" || objtype == "obj_t_projectile")
 			{
 				MessageBox.Show("The object of this type can't be added to a NPC inventory!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-				return;
+				return InventoryAddResult.Refused;
 			}
 
 			bool IS_MONEY = false;
 			string ProtoName = NpcInvProtos.Items[NpcInvProtos.SelectedIndex].ToString().Split('#')[0];
+			if (ProtoName.Length < 4)
+				return InventoryAddResult.Refused;
 			ProtoName = ProtoName.Substring(0, ProtoName.Length - 4).Trim();
 
 			if (NpcInvProtos.Text.IndexOf("Copper ->") == 0 || NpcInvProtos.Text.IndexOf("Silver ->") == 0 || NpcInvProtos.Text.IndexOf("Gold ->") == 0 || NpcInvProtos.Text.IndexOf("Platinum ->") == 0)
@@ -4761,66 +5155,142 @@ namespace WorldBuilder.Forms
 			MobHelper.GenerateGuid(out ITEM_GUID, out ITEM_GUID_BYTES);
 			ProtoName += "\t\t\t\t" + ITEM_GUID;
 
-			var mob = new FileStream("Mobiles\\" + ITEM_GUID + ".mob", FileMode.Create);
-			var w_mob = new BinaryWriter(mob);
+			bool useNpcInvSlot = pNpcInvSlot.Checked;
+			bool attemptedChildWrite = false;
+			string mob_target = null;
 
-			Int16 proto = Int16.Parse(NpcInvProtos.Text.Split('#')[1]);
-
-			int ITEM_INDEX_TO_MOBTYPE = MobType.Items.IndexOf(Proto_Types[NpcInvProtos.Items[NpcInvProtos.SelectedIndex]].ToString());
-			string ITEM_TYPE = MobType.Items[ITEM_INDEX_TO_MOBTYPE].ToString();
-			string ITEM_BITMAP = MobHelper.CreateBitmap(GenHelper.GetMobileType(ITEM_TYPE));
-
-			w_mob.Write(MobHelper.ReturnHeader(proto, true, /*chkObjIDGen.Checked*/ true));
-			w_mob.Write(ITEM_GUID_BYTES);
-			w_mob.Write((int) GenHelper.GetMobileType(ITEM_TYPE));
-
-			ITEM_BITMAP = MobHelper.ModifyProperty(ITEM_BITMAP, 0, true); // Location
-			ITEM_BITMAP = MobHelper.ModifyProperty(ITEM_BITMAP, 21, true); // Flags
-			ITEM_BITMAP = MobHelper.ModifyProperty(ITEM_BITMAP, 152, true); // Parent object back-reference
-			ITEM_BITMAP = MobHelper.ModifyProperty(ITEM_BITMAP, 156, true); // Material slot
-
-			if (IS_MONEY)
-				ITEM_BITMAP = MobHelper.ModifyProperty(ITEM_BITMAP, 230, true); // Money quantity
-
-			w_mob.Write(MobHelper.GetNumberOfProperties(ITEM_BITMAP));
-			ArrayList BitmapBytes = MobHelper.BitmapToBytes(ITEM_BITMAP);
-			foreach (object block in BitmapBytes)
-				w_mob.Write((byte) block);
-
-			// Write properties
-			// obj_f_location
-			uint loc_x = uint.Parse(LocationX.Text);
-			uint loc_y = uint.Parse(LocationY.Text);
-			w_mob.Write((byte) 0x01);
-			w_mob.Write(loc_x);
-			w_mob.Write(loc_y);
-			// obj_f_flags
-			w_mob.Write(5172); // Pre-defined flags for inventory object
-			// obj_f_item_parent
-			w_mob.Write((byte) 0x01);
-			w_mob.Write(MOB_GUID_BYTES);
-			// obj_f_item_inv_slot
-			if (!pNpcInvSlot.Checked)
-				w_mob.Write(vNpcInv.Items.Count);
-			else
+			try
 			{
-				w_mob.Write(int.Parse(vNpcInvSlot.Text));
-				pNpcInvSlot.Checked = false;
+				string[] protoParts = NpcInvProtos.Text.Split('#');
+				Int16 proto;
+				if (protoParts.Length < 2 || !Int16.TryParse(protoParts[1].Trim(), out proto))
+					throw new FormatException("Invalid prototype selection.");
+
+				int ITEM_INDEX_TO_MOBTYPE = MobType.Items.IndexOf(Proto_Types[NpcInvProtos.Items[NpcInvProtos.SelectedIndex]].ToString());
+				if (ITEM_INDEX_TO_MOBTYPE < 0 || ITEM_INDEX_TO_MOBTYPE >= MobType.Items.Count)
+					throw new FormatException("Invalid object type.");
+				string ITEM_TYPE = MobType.Items[ITEM_INDEX_TO_MOBTYPE].ToString();
+				string ITEM_BITMAP = MobHelper.CreateBitmap(GenHelper.GetMobileType(ITEM_TYPE));
+
+				ITEM_BITMAP = MobHelper.ModifyProperty(ITEM_BITMAP, 0, true); // Location
+				ITEM_BITMAP = MobHelper.ModifyProperty(ITEM_BITMAP, 21, true); // Flags
+				ITEM_BITMAP = MobHelper.ModifyProperty(ITEM_BITMAP, 152, true); // Parent object back-reference
+				ITEM_BITMAP = MobHelper.ModifyProperty(ITEM_BITMAP, 156, true); // Material slot
+
+				if (IS_MONEY)
+					ITEM_BITMAP = MobHelper.ModifyProperty(ITEM_BITMAP, 230, true); // Money quantity
+
+				uint loc_x, loc_y;
+				if (!uint.TryParse(LocationX.Text.Trim(), out loc_x) || !uint.TryParse(LocationY.Text.Trim(), out loc_y))
+					throw new FormatException("Invalid object location.");
+
+				int invSlot = vNpcInv.Items.Count;
+				if (useNpcInvSlot && !int.TryParse(vNpcInvSlot.Text.Trim(), out invSlot))
+					throw new FormatException("Invalid inventory slot.");
+
+				uint moneyAmount = 0;
+				if (IS_MONEY && !uint.TryParse(tNpcMoneyAmt.Text.Trim(), out moneyAmount))
+					throw new FormatException("Invalid money amount.");
+
+				byte[] itemData;
+				using (var mem = new MemoryStream())
+				{
+					using (var w_mob = new BinaryWriter(mem))
+					{
+						w_mob.Write(MobHelper.ReturnHeader(proto, true, /*chkObjIDGen.Checked*/ true));
+						w_mob.Write(ITEM_GUID_BYTES);
+						w_mob.Write((int) GenHelper.GetMobileType(ITEM_TYPE));
+						w_mob.Write(MobHelper.GetNumberOfProperties(ITEM_BITMAP));
+						ArrayList BitmapBytes = MobHelper.BitmapToBytes(ITEM_BITMAP);
+						foreach (object block in BitmapBytes)
+							w_mob.Write((byte) block);
+
+						// Write properties
+						// obj_f_location
+						w_mob.Write((byte) 0x01);
+						w_mob.Write(loc_x);
+						w_mob.Write(loc_y);
+						// obj_f_flags
+						w_mob.Write(5172); // Pre-defined flags for inventory object
+						// obj_f_item_parent
+						w_mob.Write((byte) 0x01);
+						w_mob.Write(MOB_GUID_BYTES);
+						// obj_f_item_inv_slot
+						w_mob.Write(invSlot);
+						// obj_f_money_quantity
+						if (IS_MONEY)
+							w_mob.Write(moneyAmount);
+						w_mob.Flush();
+					}
+					itemData = mem.ToArray();
+				}
+
+				mob_target = Path.Combine("Mobiles", ITEM_GUID + ".mob");
+				string temp_target = mob_target + "." + Guid.NewGuid().ToString("N") + ".tmp";
+				attemptedChildWrite = true;
+				try
+				{
+					using (var mob = new FileStream(temp_target, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+					{
+						mob.Write(itemData, 0, itemData.Length);
+						mob.Flush();
+					}
+					if (File.Exists(mob_target))
+						File.Replace(temp_target, mob_target, null);
+					else
+						File.Move(temp_target, mob_target);
+				}
+				catch (Exception)
+				{
+					try
+					{
+						if (File.Exists(temp_target))
+							File.Delete(temp_target);
+					}
+					catch (Exception)
+					{
+					}
+					throw;
+				}
+
+				vNpcInv.Items.Add(ProtoName);
+
+				// R1.2: Save MOB
+				if (!SaveMOB())
+				{
+					vNpcInv.Items.RemoveAt(vNpcInv.Items.Count - 1);
+					try
+					{
+						if (File.Exists(mob_target))
+							File.Delete(mob_target);
+					}
+					catch (Exception)
+					{
+					}
+					return InventoryAddResult.Failed;
+				}
+
+				if (useNpcInvSlot)
+					pNpcInvSlot.Checked = false;
+				return InventoryAddResult.Added;
 			}
-			// obj_f_money_quantity
-			if (IS_MONEY)
-				w_mob.Write(uint.Parse(tNpcMoneyAmt.Text));
-
-			w_mob.Close();
-			mob.Close();
-			// - Generate a mobile object for the given item -
-
-			vNpcInv.Items.Add(ProtoName);
-
-			// R1.2: Save MOB
-			SaveMOB();
+			catch (Exception)
+			{
+				if (attemptedChildWrite && mob_target != null)
+				{
+					try
+					{
+						if (File.Exists(mob_target))
+							File.Delete(mob_target);
+					}
+					catch (Exception)
+					{
+					}
+				}
+				MessageBox.Show("Failed to create the inventory item due to invalid values.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+				return attemptedChildWrite ? InventoryAddResult.Failed : InventoryAddResult.Refused;
+			}
 		}
-
 
 		private void vCleanNpcInv_Click(object sender, EventArgs e)
 		{
@@ -4829,12 +5299,16 @@ namespace WorldBuilder.Forms
 
 			while (vNpcInv.Items.Count != 0)
 			{
+				int before = vNpcInv.Items.Count;
 				vNpcInv.SelectedIndex = 0;
 				btnRemoveNpcInv_Click(null, null);
+				if (vNpcInv.Items.Count == before)
+					return;
 			}
 
 			pNpcInv.Checked = false;
-			SaveMOB();
+			if (!SaveMOB())
+				pNpcInv.Checked = true;
 		}
 
 		// - NPC Inventory functions -
@@ -5074,7 +5548,21 @@ namespace WorldBuilder.Forms
 			}
 
 			// FIX: BETA R1.1
-			MobHelper.SectorName = SecHelper.GetSectorCorrespondence(int.Parse(LocationX.Text), int.Parse(LocationY.Text)).ToString() + ".sec";
+			int embedX, embedY;
+			if (!int.TryParse(LocationX.Text.Trim(), out embedX) || !int.TryParse(LocationY.Text.Trim(), out embedY))
+			{
+				MessageBox.Show("Object coordinates are invalid and the object cannot be embedded.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+				return;
+			}
+			try
+			{
+				MobHelper.SectorName = SecHelper.GetSectorCorrespondence(embedX, embedY).ToString() + ".sec";
+			}
+			catch (Exception)
+			{
+				MessageBox.Show("Object coordinates are outside the world bounds and the object cannot be embedded.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+				return;
+			}
 			var e_sect = new EmbedInSector();
 			if (e_sect.ShowDialog() == DialogResult.OK)
 			{
@@ -5082,44 +5570,89 @@ namespace WorldBuilder.Forms
 				if (e_sect.FileName == "")
 					return;
 
-				// If the sector doesn't exist yet, create an empty one
-				if (!File.Exists(e_sect.FileName))
+				string sectorsDir = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "Sectors"));
+				string sectorFile;
+				try
 				{
-					var w_sec = new BinaryWriter(new FileStream(e_sect.FileName, FileMode.Create));
-					SecHelper.CreateEmptySectorFile(w_sec);
-					w_sec.Close();
+					sectorFile = Path.GetFullPath(e_sect.FileName);
+				}
+				catch (Exception)
+				{
+					MessageBox.Show("Invalid sector file path.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+					return;
+				}
+				if (!sectorFile.StartsWith(sectorsDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
+					!sectorFile.EndsWith(".sec", StringComparison.OrdinalIgnoreCase))
+				{
+					MessageBox.Show("Invalid sector file path. The object cannot be embedded.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+					return;
 				}
 
-				// Phase 1: save the temporary object file
-				string tempobj = Path.GetDirectoryName(Application.ExecutablePath) + "\\temp.obj";
-				__MOB_OVERRIDE_NAME = tempobj;
-				MobHelper.EmbedMode = true; // R1.3: Embed mode to set guid type 0x00
-				SaveMOB();
+				string tempobj = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "temp.obj");
+				try
+				{
+					// If the sector doesn't exist yet, create an empty one
+					if (!File.Exists(sectorFile))
+					{
+						using (var w_sec = new BinaryWriter(new FileStream(sectorFile, FileMode.Create)))
+						{
+							SecHelper.CreateEmptySectorFile(w_sec);
+							w_sec.Flush();
+						}
+					}
 
-				// Phase 2: Find out the total number of objects in the sector file
-				uint CURRENT_NUM_OF_OBJS;
-				var r_obj0 = new BinaryReader(new FileStream(e_sect.FileName, FileMode.Open));
-				r_obj0.BaseStream.Seek(-4, SeekOrigin.End);
-				CURRENT_NUM_OF_OBJS = r_obj0.ReadUInt32();
-				r_obj0.Close();
-				CURRENT_NUM_OF_OBJS++; // increase the number of object entries
+					// Phase 1: save the temporary object file
+					__MOB_OVERRIDE_NAME = tempobj;
+					MobHelper.EmbedMode = true; // R1.3: Embed mode to set guid type 0x00
+					if (!SaveMOB())
+					{
+						try { if (File.Exists(tempobj)) File.Delete(tempobj); } catch (Exception) { }
+						return;
+					}
 
-				// Phase 3: write the temporary object data to the sector file
-				var r_obj = new BinaryReader(new FileStream(tempobj, FileMode.Open));
-				var w_embed = new BinaryWriter(new FileStream(e_sect.FileName, FileMode.Open));
-				w_embed.BaseStream.Seek(-4, SeekOrigin.End);
+					// Phase 2: Find out the total number of objects in the sector file
+					uint CURRENT_NUM_OF_OBJS;
+					using (var r_obj0 = new BinaryReader(new FileStream(sectorFile, FileMode.Open, FileAccess.Read, FileShare.Read)))
+					{
+						if (r_obj0.BaseStream.Length < 4)
+							throw new InvalidDataException("The sector file is truncated or corrupt.");
+						r_obj0.BaseStream.Seek(-4, SeekOrigin.End);
+						CURRENT_NUM_OF_OBJS = r_obj0.ReadUInt32();
+					}
+					CURRENT_NUM_OF_OBJS++; // increase the number of object entries
 
-				while (r_obj.BaseStream.Position != r_obj.BaseStream.Length)
-					w_embed.Write(r_obj.ReadByte());
+					// Phase 3: write the temporary object data to the sector file
+					using (var r_obj = new BinaryReader(new FileStream(tempobj, FileMode.Open, FileAccess.Read, FileShare.Read)))
+					using (var w_embed = new BinaryWriter(new FileStream(sectorFile, FileMode.Open, FileAccess.Write, FileShare.None)))
+					{
+						w_embed.BaseStream.Seek(-4, SeekOrigin.End);
 
-				w_embed.Write(CURRENT_NUM_OF_OBJS); // write the number of objects
-				r_obj.Close();
-				w_embed.Close();
+						while (r_obj.BaseStream.Position < r_obj.BaseStream.Length)
+							w_embed.Write(r_obj.ReadByte());
 
-				// Phase 4: delete the temporary object data file
-				File.Delete(tempobj);
+						w_embed.Write(CURRENT_NUM_OF_OBJS); // write the number of objects
+						w_embed.Flush();
+					}
 
-				MessageBox.Show("Object embedded successfully.", "Done", MessageBoxButtons.OK, MessageBoxIcon.Information);
+					// Phase 4: delete the temporary object data file after the append succeeded.
+					// Cleanup failure must not report the already-committed embed as failed.
+					try
+					{
+						if (File.Exists(tempobj))
+							File.Delete(tempobj);
+					}
+					catch (Exception ex)
+					{
+						MessageBox.Show("The object was embedded successfully, but the temporary object file could not be deleted:\n\n" + tempobj + "\n\n" + ex.Message + "\n\nYou can delete this file manually.", "Warning", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+					}
+
+					MessageBox.Show("Object embedded successfully.", "Done", MessageBoxButtons.OK, MessageBoxIcon.Information);
+				}
+				catch (Exception)
+				{
+					try { if (File.Exists(tempobj)) File.Delete(tempobj); } catch (Exception) { }
+					MessageBox.Show("Failed to embed the object into the sector file.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+				}
 			}
 		}
 
@@ -5226,21 +5759,32 @@ namespace WorldBuilder.Forms
 				// add items here
 				foreach (string item in inv.ITEMS)
 				{
-					string proto = "#" + item.Split(',')[0];
-					string amount = item.Split(',')[1];
+					string[] itemParts = item.Split(',');
+					if (itemParts.Length < 2)
+						continue;
+					string proto = "#" + itemParts[0];
+					string amount = itemParts[1];
 
+					bool found = false;
 					foreach (string protoID in NpcInvProtos.Items)
 					{
-						if (protoID.IndexOf(proto) == protoID.Length - proto.Length)
+						if (protoID.Length >= proto.Length && protoID.IndexOf(proto) == protoID.Length - proto.Length)
 						{
 							NpcInvProtos.SelectedItem = protoID;
+							found = true;
 							break;
 						}
 					}
+					if (!found)
+						continue;
 					if (amount != "-1")
 						tNpcMoneyAmt.Text = amount;
 
-					btnAddNpcInv_Click(sender, e);
+					InventoryAddResult npcAddResult = AddNpcInvFromProto();
+					if (npcAddResult == InventoryAddResult.Failed)
+						return;
+					if (npcAddResult == InventoryAddResult.Refused)
+						continue;
 					Thread.Sleep(100);
 				}
 			}
@@ -5260,21 +5804,32 @@ namespace WorldBuilder.Forms
 				// add items here
 				foreach (string item in inv.ITEMS)
 				{
-					string proto = "#" + item.Split(',')[0];
-					string amount = item.Split(',')[1];
+					string[] itemParts = item.Split(',');
+					if (itemParts.Length < 2)
+						continue;
+					string proto = "#" + itemParts[0];
+					string amount = itemParts[1];
 
+					bool found = false;
 					foreach (string protoID in ChestInvProtos.Items)
 					{
-						if (protoID.IndexOf(proto) == protoID.Length - proto.Length)
+						if (protoID.Length >= proto.Length && protoID.IndexOf(proto) == protoID.Length - proto.Length)
 						{
 							ChestInvProtos.SelectedItem = protoID;
+							found = true;
 							break;
 						}
 					}
+					if (!found)
+						continue;
 					if (amount != "-1")
 						tChestMoneyAmt.Text = amount;
 
-					btnAddChestInv_Click(sender, e);
+					InventoryAddResult chestAddResult = AddChestInvFromProto();
+					if (chestAddResult == InventoryAddResult.Failed)
+						return;
+					if (chestAddResult == InventoryAddResult.Refused)
+						continue;
 					Thread.Sleep(100);
 				}
 			}
@@ -6297,9 +6852,21 @@ namespace WorldBuilder.Forms
 				return;
 
 			string[] file_items = lstDialogs.Items[lstDialogs.SelectedIndex].ToString().Split('\t');
-			string filename = file_items[0] + file_items[1];
-			File.Delete(tDialogs.Text + "\\" + filename + ".dlg");
-			lstDialogs.Items.Remove(lstDialogs.Items[lstDialogs.SelectedIndex]);
+			if (file_items.Length < 2 || tDialogs.Text == "")
+				return;
+			string filename = Path.GetFileName(file_items[0] + file_items[1]);
+			if (!Helper.IsSafeFileName(filename))
+				return;
+			try
+			{
+				File.Delete(Path.Combine(tDialogs.Text, filename + ".dlg"));
+			}
+			catch (Exception)
+			{
+				MessageBox.Show("Failed to delete the dialog file.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+				return;
+			}
+			lstDialogs.Items.RemoveAt(lstDialogs.SelectedIndex);
 		}
 
 		private void btnEditDialog_Click(object sender, EventArgs e)
@@ -6313,9 +6880,13 @@ namespace WorldBuilder.Forms
 				return;
 			}
 			string[] file_items = lstDialogs.Items[lstDialogs.SelectedIndex].ToString().Split('\t');
-			string filename = file_items[0] + file_items[1] + ".dlg";
+			if (file_items.Length < 2 || tDialogs.Text == "")
+				return;
+			string filename = Path.GetFileName(file_items[0] + file_items[1] + ".dlg");
+			if (!Helper.IsSafeFileName(Path.GetFileNameWithoutExtension(filename)))
+				return;
 
-			Process.Start(tDialogEd.Text, tDialogs.Text + "\\" + filename);
+			Process.Start(tDialogEd.Text, "\"" + Path.Combine(tDialogs.Text, filename) + "\"");
 		}
 
 		#endregion
@@ -6355,9 +6926,13 @@ namespace WorldBuilder.Forms
 			}
 
 			string[] file_items = lstScripts.Items[lstScripts.SelectedIndex].ToString().Split('\t');
-			string filename = "py" + file_items[0] + file_items[1] + ".py";
+			if (file_items.Length < 2 || tScripts.Text == "")
+				return;
+			string filename = Path.GetFileName("py" + file_items[0] + file_items[1] + ".py");
+			if (!Helper.IsSafeFileName(Path.GetFileNameWithoutExtension(filename)))
+				return;
 
-			Process.Start(tScriptEd.Text, tScripts.Text + "\\" + filename);
+			Process.Start(tScriptEd.Text, "\"" + Path.Combine(tScripts.Text, filename) + "\"");
 		}
 
 		private void btnDelScript_Click(object sender, EventArgs e)
@@ -6369,9 +6944,21 @@ namespace WorldBuilder.Forms
 				return;
 
 			string[] file_items = lstScripts.Items[lstScripts.SelectedIndex].ToString().Split('\t');
-			string filename = file_items[0] + file_items[1];
-			File.Delete(tScripts.Text + "\\" + "py" + filename + ".py");
-			lstScripts.Items.Remove(lstScripts.Items[lstScripts.SelectedIndex]);
+			if (file_items.Length < 2 || tScripts.Text == "")
+				return;
+			string filename = Path.GetFileName("py" + file_items[0] + file_items[1]);
+			if (!Helper.IsSafeFileName(filename))
+				return;
+			try
+			{
+				File.Delete(Path.Combine(tScripts.Text, filename + ".py"));
+			}
+			catch (Exception)
+			{
+				MessageBox.Show("Failed to delete the script file.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+				return;
+			}
+			lstScripts.Items.RemoveAt(lstScripts.SelectedIndex);
 		}
 
 		#endregion
@@ -7778,6 +8365,7 @@ namespace WorldBuilder.Forms
 		private bool SEC_CALLBACK;
 		private string SVB_Bitmap = "ENOSVB";
 		private string SecFile = "";
+		private bool SECTOR_EDIT_LOCKED = false;
 		private byte WallFlag4;
 		private byte WallFlag5;
 		private byte WallFlag6;
@@ -7787,9 +8375,448 @@ namespace WorldBuilder.Forms
 		// Callbacks
 		private ArrayList static_objguid = new ArrayList();
 		private ArrayList static_objlist = new ArrayList();
+		private ArrayList static_objranges = new ArrayList();
 
 		// + SVB Stuff +
 		// - SVB Stuff -
+
+		private void InvalidateSectorEditor()
+		{
+			if (AUTO_CALLBACK)
+			{
+				try { chkAutoTile.Checked = true; } catch (Exception) { }
+			}
+			SecFile = "";
+			tabSectorEd.Enabled = false;
+			btnSaveSec.Enabled = false;
+			btnDelLights.Enabled = false;
+			btnDelObjects.Enabled = false;
+			btnResetTiles.Enabled = false;
+			SecHelper.SectorLights.Clear();
+			SecHelper.SectorLightsOld.Clear();
+			SecHelper.SectorLightsChunk.Clear();
+			SecHelper.SectorTiles.Clear();
+			SecHelper.SectorObjects.Clear();
+			SVB_Bitmap = SvbHelper.SVB_NewBitmap();
+			hsd = new Hsd();
+			tCurSector.Text = "<NO SECTOR LOADED>";
+			SecObjList.Items.Clear();
+			static_objlist = new ArrayList();
+			static_objguid = new ArrayList();
+			static_objranges = new ArrayList();
+			SetStaticObjInterfaceState(false);
+			LightID.Minimum = 0;
+			LightID.Maximum = 0;
+			LightID.Value = 0;
+			SetLightEdInterfaceState(0, new LightHelper.LightInfo());
+			PathNodeHelper.ClearCache();
+			SEC_CALLBACK = false;
+			AUTO_CALLBACK = false;
+		}
+
+		private void ClearStaticObjectLists()
+		{
+			static_objlist = new ArrayList();
+			static_objguid = new ArrayList();
+			static_objranges = new ArrayList();
+		}
+
+		private static uint ReadUInt32LE(byte[] data, int offset)
+		{
+			return ((uint)data[offset]) | ((uint)data[offset + 1] << 8) | ((uint)data[offset + 2] << 16) | ((uint)data[offset + 3] << 24);
+		}
+
+		private static int ReadInt32LE(byte[] data, int offset)
+		{
+			return (int)ReadUInt32LE(data, offset);
+		}
+
+		private static short ReadInt16LE(byte[] data, int offset)
+		{
+			return (short)(data[offset] | (data[offset + 1] << 8));
+		}
+
+		private static void EnsureBytes(int pos, long count, int payloadEnd)
+		{
+			if (pos < 0 || count < 0 || count > (long)payloadEnd - pos)
+				throw new Exception("Truncated static object record.");
+		}
+
+		private static bool IsBitmapBitSet(byte[] data, int bitmapStart, int index)
+		{
+			return (data[bitmapStart + (index >> 3)] & (1 << (index & 7))) != 0;
+		}
+
+		private static void SkipComp2Ex(byte[] data, ref int pos, int payloadEnd)
+		{
+			EnsureBytes(pos, 4, payloadEnd);
+			uint count = ReadUInt32LE(data, pos);
+			pos += 4;
+			long extra = (long)count * 4;
+			EnsureBytes(pos, extra, payloadEnd);
+			pos += (int)extra;
+		}
+
+		private static void SkipImportEntry(byte[] data, ref int pos, int payloadEnd)
+		{
+			EnsureBytes(pos, 1, payloadEnd);
+			pos++; // leading byte
+			EnsureBytes(pos, 12, payloadEnd);
+			uint mul1 = ReadUInt32LE(data, pos);
+			uint mul2 = ReadUInt32LE(data, pos + 4);
+			pos += 12;
+			ulong numBytes = (ulong)mul1 * (ulong)mul2;
+			if (numBytes > (ulong)payloadEnd)
+				throw new Exception("Invalid imported property size.");
+			EnsureBytes(pos, (long)numBytes, payloadEnd);
+			pos += (int)numBytes;
+			SkipComp2Ex(data, ref pos, payloadEnd);
+		}
+
+		private static void SkipAbilities(byte[] data, ref int pos, int payloadEnd)
+		{
+			// leading byte + header (12) + six ability scores (24)
+			EnsureBytes(pos, 37, payloadEnd);
+			pos += 37;
+			SkipComp2Ex(data, ref pos, payloadEnd);
+		}
+
+		private static void SkipMoneyIndex(byte[] data, ref int pos, int payloadEnd)
+		{
+			// leading byte + header (12) + four money indices (16)
+			EnsureBytes(pos, 29, payloadEnd);
+			pos += 29;
+			SkipComp2Ex(data, ref pos, payloadEnd);
+		}
+
+		private static void SkipLinkedObjects(byte[] data, ref int pos, int payloadEnd, uint linkedCount)
+		{
+			// leading byte + header (12) + GUIDs (24 each) + post structure
+			EnsureBytes(pos, 13, payloadEnd);
+			pos += 13;
+			ulong guidBytes = (ulong)linkedCount * 24;
+			if (guidBytes > (ulong)payloadEnd)
+				throw new Exception("Invalid linked inventory count.");
+			EnsureBytes(pos, (long)guidBytes, payloadEnd);
+			pos += (int)guidBytes;
+			SkipComp2Ex(data, ref pos, payloadEnd);
+		}
+
+		private static void SkipNPCFactions(byte[] data, ref int pos, int payloadEnd)
+		{
+			EnsureBytes(pos, 1, payloadEnd);
+			byte leading = data[pos];
+			pos++;
+			if (leading != 1)
+				return;
+
+			EnsureBytes(pos, 12, payloadEnd);
+			uint count = ReadUInt32LE(data, pos + 4);
+			pos += 12;
+			ulong factionBytes = (ulong)count * 4;
+			if (factionBytes > (ulong)payloadEnd)
+				throw new Exception("Invalid faction count.");
+			EnsureBytes(pos, (long)factionBytes, payloadEnd);
+			pos += (int)factionBytes;
+			SkipComp2Ex(data, ref pos, payloadEnd);
+		}
+
+		private static void SkipNPCWaypoints(byte[] data, ref int pos, int payloadEnd)
+		{
+			EnsureBytes(pos, 1, payloadEnd);
+			pos++; // leading byte
+			EnsureBytes(pos, 12, payloadEnd);
+			int numEnts = ReadInt32LE(data, pos + 4);
+			pos += 12;
+			EnsureBytes(pos, 16, payloadEnd);
+			int numWay = ReadInt32LE(data, pos);
+			pos += 16;
+			if (numEnts < 0 || numWay < 0)
+				throw new Exception("Invalid waypoint count.");
+
+			ulong wayBytes = (ulong)numWay * 64;
+			if (wayBytes > (ulong)payloadEnd)
+				throw new Exception("Invalid waypoint data size.");
+			EnsureBytes(pos, (long)wayBytes, payloadEnd);
+			pos += (int)wayBytes;
+
+			long totalSize = (long)numEnts * 8;
+			long bytesRead = 16L + (long)numWay * 64;
+			long bytesToSkip = totalSize - bytesRead;
+			if (bytesToSkip > 0)
+			{
+				EnsureBytes(pos, bytesToSkip, payloadEnd);
+				pos += (int)bytesToSkip;
+			}
+			SkipComp2Ex(data, ref pos, payloadEnd);
+		}
+
+		private static void SkipNPCStandpoints(byte[] data, ref int pos, int payloadEnd)
+		{
+			EnsureBytes(pos, 13, payloadEnd);
+			uint type = ReadUInt32LE(data, pos + 8);
+			pos += 13;
+			EnsureBytes(pos, 160, payloadEnd); // day and night points
+			pos += 160;
+			if (type == 0x1E)
+			{
+				EnsureBytes(pos, 80, payloadEnd);
+				pos += 80;
+			}
+			EnsureBytes(pos, 12, payloadEnd);
+			pos += 12;
+		}
+
+		private void ParseStaticObjectRecord(byte[] data, int payloadEnd, ref int pos, out short protoId, out uint xCoord, out uint yCoord, out string protoGuid)
+		{
+			int start = pos;
+			EnsureBytes(start, 58, payloadEnd);
+			if (data[start] != 0x77 || data[start + 1] != 0x00 || data[start + 2] != 0x00 ||
+				data[start + 3] != 0x00 || data[start + 4] != 0x01 || data[start + 5] != 0x00)
+				throw new Exception("Invalid static object header.");
+
+			protoId = ReadInt16LE(data, start + 0x0C);
+			uint type = ReadUInt32LE(data, start + 0x34);
+			short propCount = ReadInt16LE(data, start + 0x38);
+			if (propCount < 0)
+				throw new Exception("Invalid property count.");
+
+			int blocks = MobHelper.GetNumberofBitmapBlocks((MobType)type);
+			if (blocks <= 0 || blocks > 64)
+				throw new Exception("Invalid mobile type.");
+			int bitmapStart = start + 58;
+			int bitmapBits = blocks * 32;
+			EnsureBytes(bitmapStart, blocks * 4, payloadEnd);
+
+			int setBits = 0;
+			for (int p = 0; p < bitmapBits; p++)
+			{
+				if (IsBitmapBitSet(data, bitmapStart, p))
+					setBits++;
+			}
+			if (setBits != propCount)
+				throw new Exception("Property count does not match bitmap.");
+
+			byte[] guidBytes = new byte[24];
+			Array.Copy(data, start + 0x1C, guidBytes, 0, 24);
+			protoGuid = GenHelper.ConvertBytesToStringGuid(guidBytes);
+
+			pos = bitmapStart + blocks * 4;
+			bool hasLocation = false;
+			xCoord = 0;
+			yCoord = 0;
+			uint containerInvCount = 0;
+			uint npcInvCount = 0;
+
+			for (int prop = 0; prop < bitmapBits; prop++)
+			{
+				if (!IsBitmapBitSet(data, bitmapStart, prop))
+					continue;
+
+				switch (prop)
+				{
+					case 0:
+						EnsureBytes(pos, 9, payloadEnd);
+						xCoord = ReadUInt32LE(data, pos + 1);
+						yCoord = ReadUInt32LE(data, pos + 5);
+						hasLocation = true;
+						pos += 9;
+						break;
+					case 105:
+						EnsureBytes(pos, 4, payloadEnd);
+						containerInvCount = ReadUInt32LE(data, pos);
+						pos += 4;
+						break;
+					case 308:
+						EnsureBytes(pos, 4, payloadEnd);
+						npcInvCount = ReadUInt32LE(data, pos);
+						pos += 4;
+						break;
+					case 106:
+						SkipLinkedObjects(data, ref pos, payloadEnd, containerInvCount);
+						break;
+					case 309:
+						SkipLinkedObjects(data, ref pos, payloadEnd, npcInvCount);
+						break;
+					case 30:
+					case 40:
+					case 41:
+					case 42:
+					case 73:
+						SkipImportEntry(data, ref pos, payloadEnd);
+						break;
+					case 285:
+						SkipAbilities(data, ref pos, payloadEnd);
+						break;
+					case 307:
+						SkipMoneyIndex(data, ref pos, payloadEnd);
+						break;
+					case 358:
+						SkipNPCWaypoints(data, ref pos, payloadEnd);
+						break;
+					case 362:
+						SkipNPCFactions(data, ref pos, payloadEnd);
+						break;
+					case 391:
+						SkipNPCStandpoints(data, ref pos, payloadEnd);
+						break;
+					case 152:
+					case 364:
+						EnsureBytes(pos, 25, payloadEnd);
+						pos += 25;
+						break;
+					case 313:
+					case 360:
+					case 361:
+					case 381:
+						EnsureBytes(pos, 9, payloadEnd);
+						pos += 9;
+						break;
+					case 1:
+					case 2:
+					case 6:
+					case 7:
+					case 21:
+					case 23:
+					case 26:
+					case 27:
+					case 28:
+					case 33:
+					case 34:
+					case 35:
+					case 38:
+					case 39:
+					case 44:
+					case 46:
+					case 47:
+					case 48:
+					case 53:
+					case 88:
+					case 89:
+					case 90:
+					case 91:
+					case 102:
+					case 103:
+					case 104:
+					case 107:
+					case 108:
+					case 121:
+					case 126:
+					case 151:
+					case 153:
+					case 154:
+					case 156:
+					case 167:
+					case 187:
+					case 210:
+					case 219:
+					case 220:
+					case 221:
+					case 222:
+					case 223:
+					case 230:
+					case 255:
+					case 283:
+					case 284:
+					case 287:
+					case 288:
+					case 293:
+					case 310:
+					case 314:
+					case 317:
+					case 319:
+					case 353:
+					case 370:
+						EnsureBytes(pos, 4, payloadEnd);
+						pos += 4;
+						break;
+					default:
+						throw new Exception("Unsupported static object property.");
+				}
+			}
+
+			if (!hasLocation)
+				throw new Exception("Static object has no location.");
+			if (pos <= start || pos > payloadEnd)
+				throw new Exception("Invalid static object length.");
+		}
+
+		private bool LoadStaticObjectsFromSector()
+		{
+			ClearStaticObjectLists();
+			SecObjList.Items.Clear();
+			SetStaticObjInterfaceState(false);
+
+			bool result = false;
+			try
+			{
+				int objectCount = SecHelper.SectorObjects.Count;
+				if (objectCount < 4)
+					return false;
+
+				uint declaredCount = 0;
+				for (int shift = 0; shift < 4; shift++)
+					declaredCount |= ((uint)SecHelper.SectorObjects[objectCount - 4 + shift]) << (8 * shift);
+
+				if (objectCount == 4)
+					return declaredCount == 0;
+				if (declaredCount == 0)
+					return false;
+
+				byte[] data = new byte[objectCount];
+				for (int i = 0; i < objectCount; i++)
+					data[i] = SecHelper.SectorObjects[i];
+
+				int payloadEnd = objectCount - 4;
+				int pos = 0;
+				while (pos < payloadEnd)
+				{
+					if ((uint)static_objranges.Count >= declaredCount)
+						throw new Exception("Object count exceeds trailer count.");
+
+					int recordStart = pos;
+					short protoId;
+					uint xCoord;
+					uint yCoord;
+					string protoGuid;
+					ParseStaticObjectRecord(data, payloadEnd, ref pos, out protoId, out xCoord, out yCoord, out protoGuid);
+
+					string proto_name;
+					if (!MobHelper.ProtoById.TryGetValue(protoId, out proto_name))
+					{
+						MessageBox.Show(
+							"The object embedded in this sector file has a proto ID that has been added recently (or that doesn't exist in PROTOS.TAB). Therefore, if the prototype was added recently, the PROTOS.TAB must be reloaded for this object to be parsed correctly. Please restart ToEE World Builder if you want the object name to be properly displayed.",
+							"Warning", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+						proto_name = "(NOT PARSABLE)";
+					}
+
+					static_objlist.Add((long)recordStart);
+					static_objguid.Add(protoGuid);
+					static_objranges.Add(new long[] { recordStart, pos });
+					int rowIndex = static_objranges.Count - 1;
+					SecObjList.Items.Add(string.Format("{0}:\t({1},{2})\t\t\t{3}", rowIndex, xCoord, yCoord, proto_name));
+				}
+
+				if (pos != payloadEnd)
+					throw new Exception("Object payload has trailing bytes.");
+				if ((uint)static_objranges.Count != declaredCount)
+					throw new Exception("Parsed object count does not match trailer count.");
+
+				result = true;
+			}
+			catch (Exception)
+			{
+				result = false;
+			}
+
+			if (!result)
+			{
+				ClearStaticObjectLists();
+				SecObjList.Items.Clear();
+				SetStaticObjInterfaceState(false);
+			}
+			return result;
+		}
 
 		private void btnOpenSec_Click(object sender, EventArgs e)
 		{
@@ -7802,6 +8829,12 @@ namespace WorldBuilder.Forms
 			var o = new OpenSEC();
 			if (o.ShowDialog() == DialogResult.OK)
 			{
+				if (!Helper.IsSafeFileName(o.FileToOpen))
+				{
+					MessageBox.Show("The selected sector file name is invalid.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+					return;
+				}
+
 				SEC_CALLBACK = true;
 
 				if (chkAutoTile.Checked)
@@ -7837,17 +8870,25 @@ namespace WorldBuilder.Forms
 				SetLightEdInterfaceState(0, new LightHelper.LightInfo());
 
 				// Load the sector file
-				SecFile = "Sectors\\" + o.FileToOpen + ".sec";
+				SecFile = Path.Combine("Sectors", o.FileToOpen + ".sec");
+				SECTOR_EDIT_LOCKED = false;
 				tabSectorEd.Enabled = true;
 				btnSaveSec.Enabled = true;
 				btnDelLights.Enabled = true;
 				btnDelObjects.Enabled = true;
 				btnResetTiles.Enabled = true;
 
-				SecFile = "Sectors\\" + o.FileToOpen + ".sec";
-
 				int minX, maxX, minY, maxY;
-				SecHelper.GetMinMax(o.FileToOpen, out minY, out maxY, out minX, out maxX);
+				try
+				{
+					SecHelper.GetMinMax(o.FileToOpen, out minY, out maxY, out minX, out maxX);
+				}
+				catch (Exception)
+				{
+					InvalidateSectorEditor();
+					MessageBox.Show("The selected sector file name is invalid.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+					return;
+				}
 				tu_0_0.Text = string.Format("({0},{1})", minX, minY);
 				tu_X_0.Text = string.Format("({0},{1})", maxX, minY);
 				tu_0_Y.Text = string.Format("({0},{1})", minX, maxY);
@@ -7860,221 +8901,155 @@ namespace WorldBuilder.Forms
 				tCurSector.Text = o.FileToOpen + ".sec";
 
 				// Load the file
-				var r_sec = new BinaryReader(new FileStream(SecFile, FileMode.Open));
-
-				// Cleanup
-				SecHelper.SectorLights.Clear();
-				SecHelper.SectorLightsChunk.Clear();
-				SecHelper.SectorTiles.Clear();
-
-				// Load lights
-				uint LightCount = r_sec.ReadUInt32(); // the # of lights
-
-				var light = new LightHelper.LightInfo();
-
-				// Check if lights can be loaded	
-				bool CanLoadLights = true;
-				long approx_pos = (long) LightCount*108;
-				long real_pos = -1;
-
-				if (LightCount > 0)
+				try
 				{
-					long p_Stream = r_sec.BaseStream.Position;
-
-					r_sec.BaseStream.Seek(0, SeekOrigin.Begin);
-					long p_StreamA = 0;
-
-					while ((r_sec.ReadUInt64() != 0xAA000400000001))
+					using (var r_sec = new BinaryReader(new FileStream(SecFile, FileMode.Open, FileAccess.Read, FileShare.Read)))
 					{
-						p_StreamA++;
-						real_pos = r_sec.BaseStream.Position;
-						r_sec.BaseStream.Seek(p_StreamA, SeekOrigin.Begin);
-					}
+					// Cleanup
+					SecHelper.SectorLights.Clear();
+					SecHelper.SectorLightsOld.Clear();
+					SecHelper.SectorLightsChunk.Clear();
+					SecHelper.SectorTiles.Clear();
+					SecHelper.SectorObjects.Clear();
 
-					real_pos -= 65547; // compensate for tiles and light count
-					r_sec.BaseStream.Seek(p_Stream, SeekOrigin.Begin);
+					long fileLength = r_sec.BaseStream.Length;
+					if (fileLength < 4)
+						throw new InvalidDataException("The sector file is too short to be valid.");
 
-					if (real_pos != approx_pos)
+					// Load lights
+					uint LightCount = r_sec.ReadUInt32(); // the # of lights
+
+					var light = new LightHelper.LightInfo();
+
+					// Check if lights can be loaded
+					bool CanLoadLights = true;
+					long approx_pos = (long) LightCount*108;
+					long real_pos = -1;
+
+					if (LightCount > 0)
 					{
-						// v1.7.5c: Disabled the old light editor. The code remains for compatibility only.
-						//MessageBox.Show("Warning: This sector contains unsupported light data structures. Light editing will be disabled for this sector unless you remove all lights.","Warning",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+						long p_Stream = r_sec.BaseStream.Position;
 
-						btnLightAdd.Enabled = false;
-						CanLoadLights = false;
+						r_sec.BaseStream.Seek(0, SeekOrigin.Begin);
+						long p_StreamA = 0;
+						bool marker_found = false;
+
+						while (p_StreamA + 8 <= fileLength)
+						{
+							if (r_sec.ReadUInt64() == 0xAA000400000001)
+							{
+								marker_found = true;
+								break;
+							}
+
+							p_StreamA++;
+							real_pos = r_sec.BaseStream.Position;
+							r_sec.BaseStream.Seek(p_StreamA, SeekOrigin.Begin);
+						}
+
+						if (!marker_found)
+							throw new InvalidDataException("The sector file is truncated or corrupt (tile data marker not found).");
+
+						real_pos -= 65547; // compensate for tiles and light count
+						if (real_pos < 0)
+							throw new InvalidDataException("The sector file is truncated or corrupt (invalid light data size).");
+
+						r_sec.BaseStream.Seek(p_Stream, SeekOrigin.Begin);
+
+						if (real_pos != approx_pos)
+						{
+							// v1.7.5c: Disabled the old light editor. The code remains for compatibility only.
+							btnLightAdd.Enabled = false;
+							CanLoadLights = false;
+						}
+						else
+						{
+							btnLightAdd.Enabled = true;
+						}
 					}
 					else
 					{
-						btnLightAdd.Enabled = true;
+						real_pos = approx_pos;
 					}
-				}
-				else
-				{
-					real_pos = approx_pos;
-				}
 
-				if (CanLoadLights)
-				{
-					for (int i = 0; i < LightCount; i++)
+					if (CanLoadLights)
 					{
-						LightHelper.LoadLight(r_sec, ref light);
-						SecHelper.SectorLightsOld.Add(light);
-						LightID.Maximum++;
-						SetLightEdInterfaceState(1, light); // light is passed on
+						if (approx_pos < 0 || 4L + approx_pos > fileLength)
+							throw new InvalidDataException("The sector file is truncated (light data).");
+
+						for (int i = 0; i < LightCount; i++)
+						{
+							LightHelper.LoadLight(r_sec, ref light);
+							SecHelper.SectorLightsOld.Add(light);
+							LightID.Maximum++;
+							SetLightEdInterfaceState(1, light); // light is passed on
+						}
+						if (SecHelper.SectorLightsOld.Count > 0)
+						{
+							SetLightEdInterfaceState(1, new LightHelper.LightInfo());
+							LightID.Maximum--; // compensate for light #0
+							LightID_ValueChanged(null, null); // load light #0
+						}
 					}
-					if (SecHelper.SectorLights.Count > 0)
+					else
 					{
-						SetLightEdInterfaceState(1, new LightHelper.LightInfo());
-						LightID.Maximum--; // compensate for light #0
-						LightID_ValueChanged(null, null); // load light #0
+						// Load as one single chunk
+						if (real_pos < 0 || real_pos + 4 > fileLength || real_pos + 4 > int.MaxValue)
+							throw new InvalidDataException("The sector file is truncated (light chunk).");
+						r_sec.BaseStream.Seek(0, SeekOrigin.Begin);
+						byte[] chunk = r_sec.ReadBytes((int) (real_pos) + 4);
+						if (chunk.Length != (int) real_pos + 4)
+							throw new InvalidDataException("The sector file is truncated (light chunk).");
+						SecHelper.SectorLightsChunk.Add(chunk);
+					}
+
+					// Validate the fixed-size tile data, unknown empty area and the
+					// minimum 4-byte object trailer before accepting the sector.
+					if (r_sec.BaseStream.Position + (4096L * 16) + 48 + 4 > fileLength)
+						throw new InvalidDataException("The sector file is truncated (tile/object data).");
+
+					// Load tiledata
+					for (int j = 0; j < 4096; j++)
+					{
+						byte[] tile = r_sec.ReadBytes(16);
+						if (tile.Length != 16)
+							throw new InvalidDataException("The sector file is truncated (tile data).");
+						SecHelper.SectorTiles.Add(tile);
+					}
+
+					// Skip past the unknown empty data
+					if (r_sec.ReadBytes(48).Length != 48)
+						throw new InvalidDataException("The sector file is truncated (unknown tile data area).");
+
+					// Load the unified block of objects
+					// (objects are loaded as a chunk of bytes, so that the
+					// array can be walked through later by sector object manager)
+					while (r_sec.BaseStream.Position < fileLength)
+					{
+						int objByte = r_sec.ReadByte();
+						if (objByte < 0)
+							throw new InvalidDataException("The sector file is truncated (object data).");
+						SecHelper.SectorObjects.Add((byte)objByte);
+					}
+
+					if (SecHelper.SectorObjects.Count < 4)
+						throw new InvalidDataException("The sector file is truncated (object trailer).");
 					}
 				}
-				else
+				catch (Exception)
 				{
-					// Load as one single chunk
-					r_sec.BaseStream.Seek(0, SeekOrigin.Begin);
-					SecHelper.SectorLightsChunk.Add(r_sec.ReadBytes((int) (real_pos) + 4));
+					InvalidateSectorEditor();
+					MessageBox.Show("The sector file is truncated or corrupt and cannot be loaded.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+					return;
 				}
-
-				// OLDER WAY OF LOADING LIGHTS, TO BE REMOVED
-				// Helper.SectorLights.Add(r_sec.ReadBytes(108));
-
-				// Load tiledata
-				for (int j = 0; j < 4096; j++)
-					SecHelper.SectorTiles.Add(r_sec.ReadBytes(16));
-
-				// Skip past the unknown empty data
-				r_sec.ReadBytes(48);
-
-				// Load the unified block of objects 
-				// (objects are loaded as a chunk of bytes, so that the
-				// array can be walked through later by sector object manager)
-				SecHelper.SectorObjects.Clear();
-				while (r_sec.BaseStream.Position != r_sec.BaseStream.Length)
-					SecHelper.SectorObjects.Add(r_sec.ReadByte());
-
-				r_sec.Close();
 
 				// + v1.1: Static object parser +
 
-				static_objlist = new ArrayList();
-				static_objguid = new ArrayList();
-				SetStaticObjInterfaceState(false);
-
-				if (SecHelper.SectorObjects.Count != 4) /* 0x04 = NO OBJECTS */
+				if (!LoadStaticObjectsFromSector())
 				{
-					// First of all, dump SectorObjects to a temporary OFF file
-					var w_off = new BinaryWriter(new FileStream("temp.off", FileMode.Create));
-					for (int i = 0; i < SecHelper.SectorObjects.Count; i++)
-						w_off.Write((byte) SecHelper.SectorObjects[i]);
-					w_off.Close();
-
-					// Walk through the object dump to detect object boundaries
-					long p_Stream = 0;
-					bool IS_OBJECT = false;
-					var r_off = new BinaryReader(new FileStream("temp.off", FileMode.Open));
-
-					while (r_off.BaseStream.Position != r_off.BaseStream.Length - 60)
-					{
-						p_Stream = r_off.BaseStream.Position;
-						IS_OBJECT = true;
-
-						if (r_off.ReadByte() != 0x77)
-							IS_OBJECT = false;
-
-						r_off.BaseStream.Seek(p_Stream + 1, SeekOrigin.Begin);
-						if (r_off.ReadByte() != 0x00)
-							IS_OBJECT = false;
-						r_off.BaseStream.Seek(p_Stream + 2, SeekOrigin.Begin);
-						if (r_off.ReadByte() != 0x00)
-							IS_OBJECT = false;
-						r_off.BaseStream.Seek(p_Stream + 3, SeekOrigin.Begin);
-						if (r_off.ReadByte() != 0x00)
-							IS_OBJECT = false;
-						r_off.BaseStream.Seek(p_Stream + 4, SeekOrigin.Begin);
-						if (r_off.ReadByte() != 0x01)
-							IS_OBJECT = false;
-						r_off.BaseStream.Seek(p_Stream + 5, SeekOrigin.Begin);
-						if (r_off.ReadByte() != 0x00)
-							IS_OBJECT = false;
-						r_off.BaseStream.Seek(p_Stream + 28, SeekOrigin.Begin);
-						if (r_off.ReadByte() != 0x00)
-							IS_OBJECT = false;
-						r_off.BaseStream.Seek(p_Stream + 29, SeekOrigin.Begin);
-						if (r_off.ReadByte() != 0x00)
-							IS_OBJECT = false;
-						r_off.BaseStream.Seek(p_Stream + 30, SeekOrigin.Begin);
-						if (r_off.ReadByte() != 0x00)
-							IS_OBJECT = false;
-						r_off.BaseStream.Seek(p_Stream + 31, SeekOrigin.Begin);
-						if (r_off.ReadByte() != 0x00)
-							IS_OBJECT = false;
-						r_off.BaseStream.Seek(p_Stream + 32, SeekOrigin.Begin);
-						if (r_off.ReadByte() != 0x00)
-							IS_OBJECT = false;
-						r_off.BaseStream.Seek(p_Stream + 33, SeekOrigin.Begin);
-						if (r_off.ReadByte() != 0x00)
-							IS_OBJECT = false;
-						r_off.BaseStream.Seek(p_Stream + 34, SeekOrigin.Begin);
-						if (r_off.ReadByte() != 0x00)
-							IS_OBJECT = false;
-						r_off.BaseStream.Seek(p_Stream + 35, SeekOrigin.Begin);
-						if (r_off.ReadByte() != 0x00)
-							IS_OBJECT = false;
-
-						// If it's a new object boundary, add the pointer to
-						// that object to the objlist
-						if (IS_OBJECT)
-							static_objlist.Add(p_Stream);
-
-						p_Stream++;
-						r_off.BaseStream.Seek(p_Stream, SeekOrigin.Begin);
-					}
-
-					// Add the last object's terminal location and close up
-					static_objlist.Add(r_off.BaseStream.Length - 4);
-					r_off.Close();
-
-					// Read the static object properties and add them to the list
-					// Note that the last object pointer is terminal, and thus
-					// must not be used.
-					var readobj = new BinaryReader(new FileStream("temp.off", FileMode.Open));
-					for (int itm = 0; itm < static_objlist.Count - 1; itm++)
-					{
-						// Acquire a pointer and read all the needed data
-						readobj.BaseStream.Seek((long) static_objlist[itm] + 0x0C, SeekOrigin.Begin);
-						short proto_id = readobj.ReadInt16();
-						readobj.BaseStream.Seek((long) static_objlist[itm] + 0x34, SeekOrigin.Begin);
-						uint type = readobj.ReadUInt32();
-						readobj.BaseStream.Seek((long) static_objlist[itm] + 0x3A, SeekOrigin.Begin);
-						long BlocksToSkip = MobHelper.GetNumberofBitmapBlocks((MobType) type);
-						readobj.BaseStream.Seek(BlocksToSkip*4 + 1, SeekOrigin.Current);
-						uint x_coord = readobj.ReadUInt32();
-						uint y_coord = readobj.ReadUInt32();
-						// + GUID +
-						readobj.BaseStream.Seek((long) static_objlist[itm] + 0x1C, SeekOrigin.Begin);
-						string proto_guid = GenHelper.ConvertBytesToStringGuid(readobj.ReadBytes(24));
-						// - GUID -
-						string proto_name = "";
-						try
-						{
-							proto_name = MobHelper.ProtoById[proto_id];
-						}
-						catch (Exception)
-						{
-							// can't yet be added
-							MessageBox.Show(
-								"The object embedded in this sector file has a proto ID that has been added recently (or that doesn't exist in PROTOS.TAB). Therefore, if the prototype was added recently, the PROTOS.TAB must be reloaded for this object to be parsed correctly. Please restart ToEE World Builder if you want the object name to be properly displayed.",
-								"Warning", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-							proto_name = "(NOT PARSABLE)";
-						}
-
-						static_objguid.Add(proto_guid);
-						SecObjList.Items.Add(string.Format("{0}:\t({1},{2})\t\t\t{3}", itm, x_coord, y_coord, proto_name));
-					}
-					readobj.Close();
-
-					// Delete the temporary OFF file
-					File.Delete("temp.off");
+					InvalidateSectorEditor();
+					MessageBox.Show("The static object data in this sector file is corrupt or truncated and cannot be parsed.", "Warning", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+					return;
 				}
 
 				// - v1.1: Static object parser -
@@ -8106,21 +9081,41 @@ namespace WorldBuilder.Forms
 				Light11_Y.Maximum = Light11_Y.Value + 63;
 
 				// Load the SVB file, if it exists
-				string SVBFile = "Sectors\\" + Path.GetFileNameWithoutExtension(SecFile) + ".svb";
+				string sectorBase = Path.GetFileNameWithoutExtension(SecFile);
+				string SVBFile = Path.Combine("Sectors", sectorBase + ".svb");
+				SVB_Bitmap = "ENOSVB";
 
 				if (File.Exists(SVBFile))
 				{
-					SVB_Bitmap = "";
-					var r_svb = new BinaryReader(new FileStream(SVBFile, FileMode.Open));
+					try
+					{
+						var sb = new System.Text.StringBuilder(2304 * 64);
+						using (var r_svb = new BinaryReader(new FileStream(SVBFile, FileMode.Open, FileAccess.Read, FileShare.Read)))
+						{
+							for (int i = 0; i < 2304; i++)
+								sb.Append(GenHelper.UInt64ToBitmap(r_svb.ReadUInt64()));
+						}
 
-					for (int i = 0; i < 2304; i++)
-						SVB_Bitmap += GenHelper.UInt64ToBitmap(r_svb.ReadUInt64());
-
-					// +DEBUG+
-					// MessageBox.Show(SVB_Bitmap.Length.ToString());
-					// -DEBUG-
-
-					r_svb.Close();
+						SVB_Bitmap = sb.ToString();
+					}
+					catch (Exception)
+					{
+						// Do not leave the previous sector's bitmap in place or allow it to be saved
+						SVB_Bitmap = "";
+						SECTOR_EDIT_LOCKED = true;
+						btnSaveSec.Enabled = false;
+						btnDelLights.Enabled = false;
+						btnDelObjects.Enabled = false;
+						btnResetTiles.Enabled = false;
+						tabSectorEd.Enabled = false;
+						if (AUTO_CALLBACK)
+						{
+							AUTO_CALLBACK = false;
+							chkAutoTile.Checked = true;
+						}
+						MessageBox.Show("The SVB file is truncated or corrupt and cannot be loaded. The sector is read-only until another sector is opened.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+						return;
+					}
 				}
 				else
 				{
@@ -8129,24 +9124,44 @@ namespace WorldBuilder.Forms
 				}
 
 				// Load the HSD file, if it exists
-				string HSDFile = "Sectors\\hsd" + Path.GetFileNameWithoutExtension(SecFile) + ".hsd";
+				string HSDFile = Path.Combine("Sectors", "hsd" + sectorBase + ".hsd");
+				hsd = new Hsd();
 
 				if (File.Exists(HSDFile))
 				{
-					var r_hsd = new BinaryReader(new FileStream(HSDFile, FileMode.Open));
-					r_hsd.ReadInt32(); // version tag, skipping it
+					try
+					{
+						byte[] hsdData;
+						using (var r_hsd = new BinaryReader(new FileStream(HSDFile, FileMode.Open, FileAccess.Read, FileShare.Read)))
+						{
+							r_hsd.ReadInt32(); // version tag, skipping it
+							hsdData = r_hsd.ReadBytes(36864);
+						}
 
-					for (int i = 0; i < 36864; i++)
-						hsd.Tiles[i] = r_hsd.ReadByte();
-
-					r_hsd.Close();
+						if (hsdData.Length < 36864)
+							throw new InvalidDataException("The HSD file is truncated.");
+						Array.Copy(hsdData, hsd.Tiles, 36864);
+					}
+					catch (Exception)
+					{
+						hsd = new Hsd();
+						SECTOR_EDIT_LOCKED = true;
+						btnSaveSec.Enabled = false;
+						btnDelLights.Enabled = false;
+						btnDelObjects.Enabled = false;
+						btnResetTiles.Enabled = false;
+						tabSectorEd.Enabled = false;
+						if (AUTO_CALLBACK)
+						{
+							AUTO_CALLBACK = false;
+							chkAutoTile.Checked = true;
+						}
+						MessageBox.Show("The HSD file is truncated or corrupt and cannot be loaded. The sector is read-only until another sector is opened.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+						return;
+					}
 				}
-				else
-				{
-					// Clean up the previous HSD info
-					hsd = new Hsd();
-				}
 
+				PathNodeHelper.ClearCache();
 				btnLoadTile_Click(null, null); // Load the first tile
 
 				if (AUTO_CALLBACK)
@@ -8168,7 +9183,7 @@ namespace WorldBuilder.Forms
 			var cn = new CreateNewSector();
 			if (cn.ShowDialog() == DialogResult.OK)
 			{
-				if (cn.FileToOpen == "")
+				if (cn.FileToOpen == "" || !Helper.IsSafeFileName(cn.FileToOpen))
 					return;
 
 				SEC_CALLBACK = true;
@@ -8208,7 +9223,12 @@ namespace WorldBuilder.Forms
 				SetLightEdInterfaceState(0, new LightHelper.LightInfo());
 
 				// Create a new sector file data
-				SecFile = "Sectors\\" + cn.FileToOpen + ".sec";
+				SecFile = Path.Combine("Sectors", cn.FileToOpen + ".sec");
+				SECTOR_EDIT_LOCKED = false;
+				SecHelper.SectorLights.Clear();
+				SecHelper.SectorLightsOld.Clear();
+				SecHelper.SectorLightsChunk.Clear();
+				PathNodeHelper.ClearCache();
 				tabSectorEd.Enabled = true;
 				btnSaveSec.Enabled = true;
 				btnDelLights.Enabled = true;
@@ -8231,6 +9251,7 @@ namespace WorldBuilder.Forms
 				// clean up static object list
 				static_objlist = new ArrayList();
 				static_objguid = new ArrayList();
+				static_objranges = new ArrayList();
 				SetStaticObjInterfaceState(false);
 
 				// Set TX/TY to minimal possible X/Y for this sector
@@ -8273,105 +9294,167 @@ namespace WorldBuilder.Forms
 			}
 		}
 
-		private void btnSaveSec_Click(object sender, EventArgs e)
+		private bool ReplaceFileAtomically(string tempFile, string targetFile)
 		{
-			if (MessageBox.Show("Are you sure you want to save the current sector file?", "Please confirm operation", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.No)
-				return;
-
-			string SVBFile = "Sectors\\" + Path.GetFileNameWithoutExtension(SecFile) + ".svb";
-			string HSDFile = "Sectors\\hsd" + Path.GetFileNameWithoutExtension(SecFile) + ".hsd";
-
-			var w_sec = new BinaryWriter(new FileStream(SecFile, FileMode.Create));
-
-			if (SecHelper.SectorLightsChunk.Count == 0)
+			if (File.Exists(targetFile))
 			{
-				w_sec.Write(SecHelper.SectorLightsOld.Count); // the number of light objects
-
-				for (int i = 0; i < SecHelper.SectorLightsOld.Count; i++)
-					LightHelper.SaveLight(w_sec, SecHelper.SectorLightsOld[i]);
+				string backupFile = targetFile + "." + Guid.NewGuid().ToString("N") + ".bak";
+				try
+				{
+					File.Replace(tempFile, targetFile, backupFile);
+					try
+					{
+						if (File.Exists(backupFile))
+							File.Delete(backupFile);
+					}
+					catch (Exception)
+					{
+					}
+				}
+				catch (Exception)
+				{
+					try
+					{
+						if (!File.Exists(targetFile))
+						{
+							if (File.Exists(backupFile))
+								File.Move(backupFile, targetFile);
+							else if (File.Exists(tempFile))
+								File.Move(tempFile, targetFile);
+						}
+						else if (File.Exists(backupFile))
+						{
+							File.Delete(backupFile);
+						}
+					}
+					catch (Exception)
+					{
+					}
+					throw;
+				}
 			}
 			else
 			{
-				w_sec.Write((byte[]) SecHelper.SectorLightsChunk[0]);
+				File.Move(tempFile, targetFile);
+			}
+			return true;
+		}
+
+		private void btnSaveSec_Click(object sender, EventArgs e)
+		{
+			if (string.IsNullOrEmpty(SecFile))
+				return;
+
+			if (SecHelper.SectorTiles.Count < 4096)
+			{
+				MessageBox.Show("No valid sector tile data is loaded. Saving failed.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+				return;
+			}
+			for (int i = 0; i < 4096; i++)
+			{
+				if (SecHelper.SectorTiles[i] == null || SecHelper.SectorTiles[i].Length < 16)
+				{
+					MessageBox.Show("The sector tile data is invalid. Saving failed.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+					return;
+				}
+			}
+			if (SVB_Bitmap.Length != 2304 * 64)
+			{
+				MessageBox.Show("The sector visibility data (SVB) is missing or invalid. Saving failed.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+				return;
+			}
+			if (hsd.Tiles.Length < 36864)
+			{
+				MessageBox.Show("The sector water/height data (HSD) is invalid. Saving failed.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+				return;
 			}
 
-			// OLD WAY OF WRITING BACK LIGHTS. TO BE REMOVED.
-			// w_sec.Write((byte[])Helper.SectorLights[i]); // write a light
+			if (MessageBox.Show("Are you sure you want to save the current sector file?", "Please confirm operation", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.No)
+				return;
 
-			for (int i = 0; i < 4096; i++)
-				w_sec.Write((byte[]) SecHelper.SectorTiles[i]); // write tiledata
+			string sectorBase = Path.GetFileNameWithoutExtension(SecFile);
+			string SVBFile = Path.Combine("Sectors", sectorBase + ".svb");
+			string HSDFile = Path.Combine("Sectors", "hsd" + sectorBase + ".hsd");
 
-			SecHelper.WriteUnknownEmptyAreas(w_sec); // write unknown stuff
+			string tempSec = SecFile + "." + Guid.NewGuid().ToString("N") + ".tmp";
+			string tempSvb = SVBFile + "." + Guid.NewGuid().ToString("N") + ".tmp";
+			string tempHsd = HSDFile + "." + Guid.NewGuid().ToString("N") + ".tmp";
 
-			for (int i = 0; i < SecHelper.SectorObjects.Count; i++)
-				w_sec.Write((byte) SecHelper.SectorObjects[i]); // write objects
-
-			w_sec.Close();
-
-			// Saving the SVB file
-			if (SVB_Bitmap.IndexOf("1") == -1)
+			try
 			{
-				// no data is set or ENOSVB, so delete the SVB file if it exists
-				if (cfgDelEmpty.Checked)
+				using (var w_sec = new BinaryWriter(new FileStream(tempSec, FileMode.CreateNew, FileAccess.Write, FileShare.None)))
 				{
+					if (SecHelper.SectorLightsChunk.Count == 0)
+					{
+						w_sec.Write(SecHelper.SectorLightsOld.Count); // the number of light objects
+
+						for (int i = 0; i < SecHelper.SectorLightsOld.Count; i++)
+							LightHelper.SaveLight(w_sec, SecHelper.SectorLightsOld[i]);
+					}
+					else
+					{
+						w_sec.Write((byte[]) SecHelper.SectorLightsChunk[0]);
+					}
+
+					for (int i = 0; i < 4096; i++)
+						w_sec.Write((byte[]) SecHelper.SectorTiles[i]); // write tiledata
+
+					SecHelper.WriteUnknownEmptyAreas(w_sec); // write unknown stuff
+
+					for (int i = 0; i < SecHelper.SectorObjects.Count; i++)
+						w_sec.Write((byte) SecHelper.SectorObjects[i]); // write objects
+					w_sec.Flush();
+				}
+				ReplaceFileAtomically(tempSec, SecFile);
+				// SEC replacement is on disk; invalidate cached blocked-tile maps before
+				// any sidecar operation can fail and return early.
+				PathNodeHelper.ClearCache();
+
+				// Saving the SVB file
+				if (SVB_Bitmap.IndexOf("1") == -1 && cfgDelEmpty.Checked)
+				{
+					// no data is set, so delete the SVB file if it exists
 					if (File.Exists(SVBFile))
 						File.Delete(SVBFile);
 				}
 				else
 				{
-					var w_svb = new BinaryWriter(new FileStream(SVBFile, FileMode.Create));
-					ArrayList svb_bytes = MobHelper.BitmapToBytes(SVB_Bitmap);
-
-					foreach (object block in svb_bytes)
-						w_svb.Write((byte) block);
-
-					w_svb.Close();
+					using (var w_svb = new BinaryWriter(new FileStream(tempSvb, FileMode.CreateNew, FileAccess.Write, FileShare.None)))
+					{
+						ArrayList svb_bytes = MobHelper.BitmapToBytes(SVB_Bitmap);
+						foreach (object block in svb_bytes)
+							w_svb.Write((byte) block);
+						w_svb.Flush();
+					}
+					ReplaceFileAtomically(tempSvb, SVBFile);
 				}
-			}
-			else
-			{
-				// flush all the data to disk
-				var w_svb = new BinaryWriter(new FileStream(SVBFile, FileMode.Create));
-				ArrayList svb_bytes = MobHelper.BitmapToBytes(SVB_Bitmap);
 
-				foreach (object block in svb_bytes)
-					w_svb.Write((byte) block);
-
-				w_svb.Close();
-			}
-
-			// Saving the HSD file
-			if (hsd.IsModified)
-			{
-				// saving is necessary (at least one subtile is set)
-				var w_hsd = new BinaryWriter(new FileStream(HSDFile, FileMode.Create));
-
-				w_hsd.Write(0x02); // save the HSD version tag
-
-				for (int i = 0; i < 36864; i++)
-					w_hsd.Write(hsd.Tiles[i]); // save the tile info
-
-				w_hsd.Close();
-			}
-			else
-			{
-				// no water subtiles were set, delete the HSD file if it exists
-				if (cfgDelEmpty.Checked)
+				// Saving the HSD file
+				if (!hsd.IsModified && cfgDelEmpty.Checked)
 				{
+					// no water subtiles were set, delete the HSD file if it exists
 					if (File.Exists(HSDFile))
 						File.Delete(HSDFile);
 				}
 				else
 				{
-					var w_hsd = new BinaryWriter(new FileStream(HSDFile, FileMode.Create));
-
-					w_hsd.Write(0x02); // save the HSD version tag
-
-					for (int i = 0; i < 36864; i++)
-						w_hsd.Write(hsd.Tiles[i]); // save the tile info
-
-					w_hsd.Close();
+					using (var w_hsd = new BinaryWriter(new FileStream(tempHsd, FileMode.CreateNew, FileAccess.Write, FileShare.None)))
+					{
+						w_hsd.Write(0x02); // save the HSD version tag
+						for (int i = 0; i < 36864; i++)
+							w_hsd.Write(hsd.Tiles[i]); // save the tile info
+						w_hsd.Flush();
+					}
+					ReplaceFileAtomically(tempHsd, HSDFile);
 				}
+			}
+			catch (Exception)
+			{
+				try { if (File.Exists(tempSec)) File.Delete(tempSec); } catch (Exception) { }
+				try { if (File.Exists(tempSvb)) File.Delete(tempSvb); } catch (Exception) { }
+				try { if (File.Exists(tempHsd)) File.Delete(tempHsd); } catch (Exception) { }
+				MessageBox.Show("Failed to save the sector file.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+				return;
 			}
 
 			MessageBox.Show("Sector saved.", "Done", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -8383,10 +9466,11 @@ namespace WorldBuilder.Forms
 				return;
 
 			SecHelper.SectorLights.Clear();
+			SecHelper.SectorLightsOld.Clear();
 			SecHelper.SectorLightsChunk.Clear();
 			LightID.Minimum = 0;
-			LightID.Value = 0;
 			LightID.Maximum = 0;
+			LightID.Value = 0;
 			SetLightEdInterfaceState(0, new LightHelper.LightInfo());
 			btnLightAdd.Enabled = true;
 
@@ -8408,6 +9492,7 @@ namespace WorldBuilder.Forms
 			SecObjList.Items.Clear();
 			static_objlist = new ArrayList();
 			static_objguid = new ArrayList();
+			static_objranges = new ArrayList();
 			SetStaticObjInterfaceState(false);
 
 			MessageBox.Show("Objects removed.", "Done", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -8418,14 +9503,18 @@ namespace WorldBuilder.Forms
 			if (MessageBox.Show("Warning: this operation will reset all tiles to the Fully Passable state!\nAre you sure you want to do this?", "Please confirm operation", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.No)
 				return;
 
-			var tiledata = new byte[16];
-			tiledata[0] = 0x02;
-
-			for (int j = 1; j < 16; j++)
-				tiledata[j] = 0x00;
+			if (SecHelper.SectorTiles.Count < 4096)
+			{
+				MessageBox.Show("No sector is loaded.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+				return;
+			}
 
 			for (int i = 0; i < 4096; i++)
+			{
+				var tiledata = new byte[16];
+				tiledata[0] = 0x02;
 				SecHelper.SectorTiles[i] = tiledata;
+			}
 
 			if (MessageBox.Show("Do you want to clear the sector visibility blocking information for all tiles as well?", "Please confirm additional operation", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
 				SVB_Bitmap = SvbHelper.SVB_NewBitmap();
@@ -8433,6 +9522,7 @@ namespace WorldBuilder.Forms
 			if (MessageBox.Show("Do you want to clear the negative height/water tile information for all tiles as well?", "Please confirm additional operation", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
 				hsd = new Hsd();
 
+			PathNodeHelper.ClearCache();
 			MessageBox.Show("Tile data reset.", "Done", MessageBoxButtons.OK, MessageBoxIcon.Information);
 		}
 
@@ -8568,22 +9658,30 @@ namespace WorldBuilder.Forms
 
 		private void btnLoadTile_Click(object sender, EventArgs e)
 		{
-			var RealTY = (int) (TY.Value - TY.Minimum);
-			var RealTX = (int) (TX.Value - TX.Minimum);
+			if (SecHelper.SectorTiles.Count < 4096)
+				return;
+
+			int RealTY = (int) (TY.Value - TY.Minimum);
+			int RealTX = (int) (TX.Value - TX.Minimum);
+			if (RealTY < 0 || RealTY > 63 || RealTX < 0 || RealTX > 63)
+				return;
 			byte[] tile;
 
 			if (SEC_CALLBACK)
 			{
 				SEC_CALLBACK = false;
-				tile = (byte[]) SecHelper.SectorTiles[0];
+				tile = SecHelper.SectorTiles[0] as byte[];
 			}
 			else
 			{
-				tile = (byte[]) SecHelper.SectorTiles[RealTY*64 + RealTX];
+				tile = SecHelper.SectorTiles[RealTY*64 + RealTX] as byte[];
 			}
 
+			if (tile == null || tile.Length < 8)
+				return;
+
 			// CRITICAL: Load the known tile data (unknown is skipped atm)
-			cmbTileSound.SelectedIndex = tile[0];
+			cmbTileSound.SelectedIndex = Math.Min((int) tile[0], cmbTileSound.Items.Count - 1);
 
 			WallFlag4 = tile[4];
 			WallFlag5 = tile[5];
@@ -9229,7 +10327,10 @@ namespace WorldBuilder.Forms
 				SetLightEdInterfaceState(0, new LightHelper.LightInfo());
 			}
 
-			SetLightEdInterfaceState(3, SecHelper.SectorLightsOld[(int) LightID.Value]);
+			int lightIndex = (int) LightID.Value;
+			if (lightIndex < 0 || lightIndex >= SecHelper.SectorLightsOld.Count)
+				return;
+			SetLightEdInterfaceState(3, SecHelper.SectorLightsOld[lightIndex]);
 		}
 
 		private void btnLightUpdate_Click(object sender, EventArgs e)
@@ -9249,7 +10350,14 @@ namespace WorldBuilder.Forms
 				return;
 			}
 
-			SecHelper.SectorLightsOld[(int) LightID.Value] = t_light;
+			int lightIndex = (int) LightID.Value;
+			if (lightIndex < 0 || lightIndex >= SecHelper.SectorLightsOld.Count)
+			{
+				MessageBox.Show("No valid light selected.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+				return;
+			}
+
+			SecHelper.SectorLightsOld[lightIndex] = t_light;
 			MessageBox.Show("Light updated.", "Done", MessageBoxButtons.OK, MessageBoxIcon.Information);
 		}
 
@@ -9265,51 +10373,25 @@ namespace WorldBuilder.Forms
 			if (MessageBox.Show("Are you sure you want to delete the current light?", "Please confirm operation", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.No)
 				return;
 
-			if (LightID.Value != 0)
+			int lightIndex = (int) LightID.Value;
+			if (lightIndex < 0 || lightIndex >= SecHelper.SectorLightsOld.Count)
+				return;
+
+			SecHelper.SectorLightsOld.RemoveAt(lightIndex);
+			LightID.Value = 0;
+			LightID.Maximum = SecHelper.SectorLightsOld.Count > 0 ? SecHelper.SectorLightsOld.Count - 1 : 0;
+
+			if (SecHelper.SectorLightsOld.Count > 0)
 			{
-				SecHelper.SectorLights.RemoveAt((int) LightID.Value);
-
-				// Now, tricky stuff: we have to reload the lights and rearrange all
-				// the IDs
-				var p_lightarr = new List<LightExHelper.LightEx>();
-
-				for (int i = 0; i < SecHelper.SectorLights.Count; i++)
-					p_lightarr.Add(SecHelper.SectorLights[i]);
-
-				SecHelper.SectorLights = p_lightarr;
-
-				LightID.Value = 0;
-				LightID.Maximum = SecHelper.SectorLights.Count - 1;
-
-				MessageBox.Show("Light deleted.", "Done", MessageBoxButtons.OK, MessageBoxIcon.Information);
+				LightID_ValueChanged(null, null); // update #0 location
 			}
 			else
 			{
-				// Light ID = #0
-				SecHelper.SectorLights.RemoveAt((int) LightID.Value);
-
-				// Now, tricky stuff: we have to reload the lights and rearrange all
-				// the IDs
-				if (SecHelper.SectorLights.Count > 0)
-				{
-					var p_lightarr = new List<LightExHelper.LightEx>();
-
-					for (int i = 0; i < SecHelper.SectorLights.Count; i++)
-						p_lightarr.Add(SecHelper.SectorLights[i]);
-
-					SecHelper.SectorLights = p_lightarr;
-					LightID.Value = 0;
-					LightID.Maximum--;
-					LightID_ValueChanged(null, null); // update #0 location
-				}
-				else
-				{
-					SecHelper.SectorLights.Clear();
-					SetLightEdInterfaceState(0, new LightHelper.LightInfo());
-				}
-
-				MessageBox.Show("Light deleted.", "Done", MessageBoxButtons.OK, MessageBoxIcon.Information);
+				SetLightEdInterfaceState(0, new LightHelper.LightInfo());
+				btnLightAdd.Enabled = true;
 			}
+
+			MessageBox.Show("Light deleted.", "Done", MessageBoxButtons.OK, MessageBoxIcon.Information);
 		}
 
 		private void btnLightAdd_Click(object sender, EventArgs e)
@@ -9373,179 +10455,123 @@ namespace WorldBuilder.Forms
 
 		private void btnXtrObj_Click(object sender, EventArgs e)
 		{
+			int sel = SecObjList.SelectedIndex;
+			if (sel < 0 || sel >= static_objranges.Count || sel >= static_objguid.Count)
+				return;
+
+			long[] range = static_objranges[sel] as long[];
+			if (range == null || range.Length < 2)
+				return;
+			long ptr_start = range[0];
+			long ptr_end = range[1];
+			if (ptr_start < 0 || ptr_end <= ptr_start || ptr_end > SecHelper.SectorObjects.Count)
+				return;
+
 			if (
 				MessageBox.Show(
 					"Are you sure you want to extract this object?\n\nHINT: Extracting an object means creating a MOB file that can later be edited in an object editor and re-embedded into the sector file. An extracted object will be automatically copied to the 'Mobiles' folder of your ToEE World Builder installation and will be available for immediate editing.\n\nNOTE: Static objects use the so-called 'null GUID' (there is no need to store a GUID for a static object, so the GUID field is filled with random values, which are often the same for all objects in a sector), which pretty much means that a lot of static objects may have same GUIDs in the same sector file. Please remember this when extracting static objects, since certain (if not all!) static objects may overwrite previously extracted static objects!",
 					"Please confirm operation", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.No)
 				return;
 
-			var ptr_start = (long) static_objlist[SecObjList.SelectedIndex];
-			var ptr_end = (long) (static_objlist[SecObjList.SelectedIndex + 1]);
+			string guid = static_objguid[sel] as string ?? "";
+			if (!Helper.IsSafeFileName(guid))
+			{
+				MessageBox.Show("The static object GUID is invalid and the object cannot be extracted.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+				return;
+			}
 
-			string mob_target = "Mobiles\\" + static_objguid[SecObjList.SelectedIndex] + ".mob";
+			string mob_target = Path.Combine("Mobiles", guid + ".mob");
 
 			// The MOB target already exists
 			if (File.Exists(mob_target))
 			{
 				if (
-					MessageBox.Show("Warning: the MOB file with the following GUID already exists:\n" + static_objguid[SecObjList.SelectedIndex] + ".mob" + "\n\nAre you sure you want to extract the new MOB, thus overwriting the old one?",
+					MessageBox.Show("Warning: the MOB file with the following GUID already exists:\n" + guid + ".mob" + "\n\nAre you sure you want to extract the new MOB, thus overwriting the old one?",
 									"The MOB Target Already Exists", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
-					File.Delete(mob_target); // delete the old MOB target
+				{
+					try
+					{
+						File.Delete(mob_target); // delete the old MOB target
+					}
+					catch (Exception)
+					{
+						MessageBox.Show("Failed to overwrite the existing MOB file.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+						return;
+					}
+				}
 				else
 					return;
 			}
 
-			var mob_ex = new BinaryWriter(new FileStream(mob_target, FileMode.Create));
-
-			for (long ptr = ptr_start; ptr < ptr_end; ptr++)
+			try
 			{
-				mob_ex.Write((byte) SecHelper.SectorObjects[(int) ptr]);
+				using (var mob_ex = new BinaryWriter(new FileStream(mob_target, FileMode.Create)))
+				{
+					for (long ptr = ptr_start; ptr < ptr_end; ptr++)
+					{
+						mob_ex.Write((byte) SecHelper.SectorObjects[(int) ptr]);
+					}
+					mob_ex.Flush();
+				}
 			}
-
-			mob_ex.Close();
-			MessageBox.Show("Static object extracted as:\n\n" + static_objguid[SecObjList.SelectedIndex] + ".mob", "Done", MessageBoxButtons.OK, MessageBoxIcon.Information);
+			catch (Exception)
+			{
+				MessageBox.Show("Failed to write the extracted MOB file.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+				return;
+			}
+			MessageBox.Show("Static object extracted as:\n\n" + guid + ".mob", "Done", MessageBoxButtons.OK, MessageBoxIcon.Information);
 		}
 
 		private void btnDelObj_Click(object sender, EventArgs e)
 		{
+			int sel = SecObjList.SelectedIndex;
+			if (sel < 0 || sel >= static_objranges.Count)
+				return;
+
+			long[] range = static_objranges[sel] as long[];
+			if (range == null || range.Length < 2)
+				return;
+			long ptr_start = range[0];
+			long ptr_end = range[1];
+			if (ptr_start < 0 || ptr_end <= ptr_start || ptr_end > SecHelper.SectorObjects.Count)
+				return;
+
 			if (MessageBox.Show("Are you sure you want to delete this object from the sector?", "Please confirm operation", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.No)
 				return;
 
-			var ptr_start = (long) static_objlist[SecObjList.SelectedIndex];
-			var ptr_end = (long) (static_objlist[SecObjList.SelectedIndex + 1]);
-
-			for (long ptr = ptr_start; ptr < ptr_end; ptr++)
-			{
+			int remove_count = (int) (ptr_end - ptr_start);
+			for (int ptr = 0; ptr < remove_count; ptr++)
 				SecHelper.SectorObjects.RemoveAt((int) ptr_start);
-			}
 
 			// Tricky: we have to reload all the objects now, refill the
 			// object list and object GUID structures, AND decrease the
 			// object count by 1!
-			SecObjList.Items.Clear();
-			static_objlist.Clear();
-			static_objguid.Clear();
+			ClearStaticObjectLists();
+			SetStaticObjInterfaceState(false);
 
 			// Acquire the previous count of static objects in a sector
 			// (65536 max... I know it's a hack, but whatever!...)
-			var COUNT_1 = (byte) SecHelper.SectorObjects[SecHelper.SectorObjects.Count - 4];
-			var COUNT_2 = (byte) SecHelper.SectorObjects[SecHelper.SectorObjects.Count - 3];
-
-			var count = (uint) (COUNT_2*256 + COUNT_1);
-			count--;
-
-			COUNT_1 = (byte) count;
-			COUNT_2 = (byte) (count >> 8);
-			SecHelper.SectorObjects[SecHelper.SectorObjects.Count - 4] = COUNT_1;
-			SecHelper.SectorObjects[SecHelper.SectorObjects.Count - 3] = COUNT_2;
-
-			if (SecHelper.SectorObjects.Count != 4) /* 0x04 = NO OBJECTS */
+			if (SecHelper.SectorObjects.Count >= 4)
 			{
-				// First of all, dump SectorObjects to a temporary OFF file
-				var w_off = new BinaryWriter(new FileStream("temp.off", FileMode.Create));
-				for (int i = 0; i < SecHelper.SectorObjects.Count; i++)
-					w_off.Write((byte) SecHelper.SectorObjects[i]);
-				w_off.Close();
+				int nObj = SecHelper.SectorObjects.Count;
+				uint count = ((uint) SecHelper.SectorObjects[nObj - 4]) |
+					((uint) SecHelper.SectorObjects[nObj - 3] << 8) |
+					((uint) SecHelper.SectorObjects[nObj - 2] << 16) |
+					((uint) SecHelper.SectorObjects[nObj - 1] << 24);
+				if (count > 0)
+					count--;
 
-				// Walk through the object dump to detect object boundaries
-				long p_Stream = 0;
-				bool IS_OBJECT = false;
-				var r_off = new BinaryReader(new FileStream("temp.off", FileMode.Open));
-
-				while (r_off.BaseStream.Position != r_off.BaseStream.Length - 60)
-				{
-					p_Stream = r_off.BaseStream.Position;
-					IS_OBJECT = true;
-
-					if (r_off.ReadByte() != 0x77)
-						IS_OBJECT = false;
-
-					r_off.BaseStream.Seek(p_Stream + 1, SeekOrigin.Begin);
-					if (r_off.ReadByte() != 0x00)
-						IS_OBJECT = false;
-					r_off.BaseStream.Seek(p_Stream + 2, SeekOrigin.Begin);
-					if (r_off.ReadByte() != 0x00)
-						IS_OBJECT = false;
-					r_off.BaseStream.Seek(p_Stream + 3, SeekOrigin.Begin);
-					if (r_off.ReadByte() != 0x00)
-						IS_OBJECT = false;
-					r_off.BaseStream.Seek(p_Stream + 4, SeekOrigin.Begin);
-					if (r_off.ReadByte() != 0x01)
-						IS_OBJECT = false;
-					r_off.BaseStream.Seek(p_Stream + 5, SeekOrigin.Begin);
-					if (r_off.ReadByte() != 0x00)
-						IS_OBJECT = false;
-					r_off.BaseStream.Seek(p_Stream + 28, SeekOrigin.Begin);
-					if (r_off.ReadByte() != 0x00)
-						IS_OBJECT = false;
-					r_off.BaseStream.Seek(p_Stream + 29, SeekOrigin.Begin);
-					if (r_off.ReadByte() != 0x00)
-						IS_OBJECT = false;
-					r_off.BaseStream.Seek(p_Stream + 30, SeekOrigin.Begin);
-					if (r_off.ReadByte() != 0x00)
-						IS_OBJECT = false;
-					r_off.BaseStream.Seek(p_Stream + 31, SeekOrigin.Begin);
-					if (r_off.ReadByte() != 0x00)
-						IS_OBJECT = false;
-					r_off.BaseStream.Seek(p_Stream + 32, SeekOrigin.Begin);
-					if (r_off.ReadByte() != 0x00)
-						IS_OBJECT = false;
-					r_off.BaseStream.Seek(p_Stream + 33, SeekOrigin.Begin);
-					if (r_off.ReadByte() != 0x00)
-						IS_OBJECT = false;
-					r_off.BaseStream.Seek(p_Stream + 34, SeekOrigin.Begin);
-					if (r_off.ReadByte() != 0x00)
-						IS_OBJECT = false;
-					r_off.BaseStream.Seek(p_Stream + 35, SeekOrigin.Begin);
-					if (r_off.ReadByte() != 0x00)
-						IS_OBJECT = false;
-
-					// If it's a new object boundary, add the pointer to
-					// that object to the objlist
-					if (IS_OBJECT)
-						static_objlist.Add(p_Stream);
-
-					p_Stream++;
-					r_off.BaseStream.Seek(p_Stream, SeekOrigin.Begin);
-				}
-
-				// Add the last object's terminal location and close up
-				static_objlist.Add(r_off.BaseStream.Length - 4);
-				r_off.Close();
-
-				// Read the static object properties and add them to the list
-				// Note that the last object pointer is terminal, and thus
-				// must not be used.
-				var readobj = new BinaryReader(new FileStream("temp.off", FileMode.Open));
-				for (int itm = 0; itm < static_objlist.Count - 1; itm++)
-				{
-					// Acquire a pointer and read all the needed data
-					readobj.BaseStream.Seek((long) static_objlist[itm] + 0x0C, SeekOrigin.Begin);
-					short proto_id = readobj.ReadInt16();
-					readobj.BaseStream.Seek((long) static_objlist[itm] + 0x34, SeekOrigin.Begin);
-					uint type = readobj.ReadUInt32();
-					readobj.BaseStream.Seek((long) static_objlist[itm] + 0x3A, SeekOrigin.Begin);
-					long BlocksToSkip = MobHelper.GetNumberofBitmapBlocks((MobType) type);
-					readobj.BaseStream.Seek(BlocksToSkip*4 + 1, SeekOrigin.Current);
-					uint x_coord = readobj.ReadUInt32();
-					uint y_coord = readobj.ReadUInt32();
-					// + GUID +
-					readobj.BaseStream.Seek((long) static_objlist[itm] + 0x1C, SeekOrigin.Begin);
-					string proto_guid = GenHelper.ConvertBytesToStringGuid(readobj.ReadBytes(24));
-					// - GUID -
-					string proto_name = MobHelper.ProtoById[proto_id];
-
-					static_objguid.Add(proto_guid);
-					SecObjList.Items.Add(string.Format("{0}:\t({1},{2})\t\t\t{3}", itm, x_coord, y_coord, proto_name));
-				}
-				readobj.Close();
-
-				// Delete the temporary OFF file
-				File.Delete("temp.off");
+				SecHelper.SectorObjects[nObj - 4] = (byte) count;
+				SecHelper.SectorObjects[nObj - 3] = (byte) (count >> 8);
+				SecHelper.SectorObjects[nObj - 2] = (byte) (count >> 16);
+				SecHelper.SectorObjects[nObj - 1] = (byte) (count >> 24);
 			}
-			else
+
+			if (!LoadStaticObjectsFromSector())
 			{
-				SetStaticObjInterfaceState(false);
+				InvalidateSectorEditor();
+				MessageBox.Show("The static object data in this sector file is corrupt and could not be parsed.", "Warning", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+				return;
 			}
 
 			btnDelObj.Enabled = false;
@@ -9566,6 +10592,12 @@ namespace WorldBuilder.Forms
 			if (SysMsg.SM_SAN_ENABLED)
 			{
 				MessageBox.Show("Sector analyzer/painter is already running!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+				return;
+			}
+
+			if (SECTOR_EDIT_LOCKED)
+			{
+				MessageBox.Show("The sector could not be loaded completely (SVB or HSD data is invalid or missing), so the Sector Analyzer/Painter is unavailable for this sector.", "Sector is read-only", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 				return;
 			}
 
@@ -9617,62 +10649,82 @@ namespace WorldBuilder.Forms
 			if (MultiODLG.ShowDialog() == DialogResult.OK)
 			{
 				string path = Path.GetDirectoryName(MultiODLG.FileName);
+				if (string.IsNullOrEmpty(path) || !Directory.Exists(path))
+					return;
 
-				if (chkMOB.Checked)
+				try
 				{
-					// clean up MOB files
-					string[] mob_files = Directory.GetFiles(path, "*.mob");
-					foreach (string mob in mob_files)
-						File.Delete(mob);
+					if (chkMOB.Checked)
+					{
+						// clean up MOB files
+						string[] mob_files = Directory.GetFiles(path, "*.mob");
+						foreach (string mob in mob_files)
+							File.Delete(mob);
+					}
+
+					if (chkSECSVB.Checked)
+					{
+						// clean up SEC/SVB files
+						string[] sec_files = Directory.GetFiles(path, "*.sec");
+						foreach (string sec in sec_files)
+							File.Delete(sec);
+						string[] svb_files = Directory.GetFiles(path, "*.svb");
+						foreach (string svb in svb_files)
+							File.Delete(svb);
+					}
+
+					if (chkHSD.Checked)
+					{
+						// clean up HSD files
+						string[] hsd_files = Directory.GetFiles(path, "*.hsd");
+						foreach (string hsd in hsd_files)
+							File.Delete(hsd);
+					}
+
+					if (chkCLIPPING.Checked)
+					{
+						// clean up clipping info
+						using (var bw = new BinaryWriter(new FileStream(Path.Combine(path, "clipping.cif"), FileMode.Create)))
+						{
+							bw.Write(0x00);
+							bw.Flush();
+						}
+						using (var bw2 = new BinaryWriter(new FileStream(Path.Combine(path, "clipping.cgf"), FileMode.Create)))
+						{
+							bw2.Write(0x00);
+							bw2.Flush();
+						}
+					}
+
+					if (chkGMESH.Checked)
+					{
+						// clean up ground mesh info
+						using (var bw3 = new BinaryWriter(new FileStream(Path.Combine(path, "gmesh.gmf"), FileMode.Create)))
+						{
+							bw3.Write(0x00);
+							bw3.Flush();
+						}
+						using (var bw4 = new BinaryWriter(new FileStream(Path.Combine(path, "gmesh.gmi"), FileMode.Create)))
+						{
+							bw4.Write(0x00);
+							bw4.Flush();
+						}
+					}
+
+					if (chkPND.Checked)
+					{
+						// clean up pathnodes
+						using (var bw5 = new BinaryWriter(new FileStream(Path.Combine(path, "pathnode.pnd"), FileMode.Create)))
+						{
+							bw5.Write(0x00);
+							bw5.Flush();
+						}
+					}
 				}
-
-				if (chkSECSVB.Checked)
+				catch (Exception)
 				{
-					// clean up SEC/SVB files
-					string[] sec_files = Directory.GetFiles(path, "*.sec");
-					foreach (string sec in sec_files)
-						File.Delete(sec);
-					string[] svb_files = Directory.GetFiles(path, "*.svb");
-					foreach (string svb in svb_files)
-						File.Delete(svb);
-				}
-
-				if (chkHSD.Checked)
-				{
-					// clean up HSD files
-					string[] hsd_files = Directory.GetFiles(path, "*.hsd");
-					foreach (string hsd in hsd_files)
-						File.Delete(hsd);
-				}
-
-				if (chkCLIPPING.Checked)
-				{
-					// clean up clipping info
-					var bw = new BinaryWriter(new FileStream(path + "\\clipping.cif", FileMode.Create));
-					bw.Write(0x00);
-					bw.Close();
-					var bw2 = new BinaryWriter(new FileStream(path + "\\clipping.cgf", FileMode.Create));
-					bw2.Write(0x00);
-					bw2.Close();
-				}
-
-				if (chkGMESH.Checked)
-				{
-					// clean up ground mesh info
-					var bw3 = new BinaryWriter(new FileStream(path + "\\gmesh.gmf", FileMode.Create));
-					bw3.Write(0x00);
-					bw3.Close();
-					var bw4 = new BinaryWriter(new FileStream(path + "\\gmesh.gmi", FileMode.Create));
-					bw4.Write(0x00);
-					bw4.Close();
-				}
-
-				if (chkPND.Checked)
-				{
-					// clean up pathnodes
-					var bw5 = new BinaryWriter(new FileStream(path + "\\pathnode.pnd", FileMode.Create));
-					bw5.Write(0x00);
-					bw5.Close();
+					MessageBox.Show("Failed to clean up all files in the chosen area. Some files may be in use or read-only.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+					return;
 				}
 			}
 
@@ -9683,28 +10735,32 @@ namespace WorldBuilder.Forms
 
 		#region System Message Queue Processor
 
-		// The system message heartbeat, parsed every 1ms or so
-		// Must be maximally optimized in order not to screw things up
 		private void WM_SysMsg_Tick(object sender, EventArgs e)
 		{
 			// v2.0.0: Interoperability with ToEE console support
-			if (File.Exists(MobHelper.InteropPath))
+			if (MobHelper.InteropPollingEnabled && File.Exists(MobHelper.InteropPath))
 			{
 				bool DATA_PASS_ON = false;
 				string wbl_data = "";
 				try
 				{
-					var sr = new StreamReader(MobHelper.InteropPath);
-					wbl_data = sr.ReadLine();
-					sr.Close();
+					using (var sr = new StreamReader(MobHelper.InteropPath))
+					{
+						wbl_data = sr.ReadLine();
+					}
 				}
 				catch (Exception)
 				{
 				}
-				if (wbl_data != "")
+				if (!string.IsNullOrEmpty(wbl_data))
 				{
+					string rawInteropMessage = wbl_data;
+					if (!MobHelper.IsStaleInteropMessage(rawInteropMessage))
+					{
 					string[] wbl_data_arr = wbl_data.Split(' ');
 					wbl_data = "";
+					try
+					{
 					switch (wbl_data_arr[0])
 					{
 						case "OBJLOC": // location -> object editor
@@ -9715,7 +10771,7 @@ namespace WorldBuilder.Forms
 							}
 							else
 							{
-								File.Delete(MobHelper.InteropPath);
+								MobHelper.CompleteInteropMessage(rawInteropMessage);
 								MessageBox.Show("Please create or open an object first! (e.g. click 'New' or 'Open')", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 								return;
 							}
@@ -9731,7 +10787,7 @@ namespace WorldBuilder.Forms
 							}
 							else
 							{
-								File.Delete(MobHelper.InteropPath);
+								MobHelper.CompleteInteropMessage(rawInteropMessage);
 								MessageBox.Show("Please create or open an object first! (e.g. click 'New' or 'Open')", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 								return;
 							}
@@ -9745,7 +10801,7 @@ namespace WorldBuilder.Forms
 							}
 							else
 							{
-								File.Delete(MobHelper.InteropPath);
+								MobHelper.CompleteInteropMessage(rawInteropMessage);
 								MessageBox.Show("Please create a waypoints entry first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 								return;
 							}
@@ -9764,7 +10820,7 @@ namespace WorldBuilder.Forms
 							}
 							else
 							{
-								File.Delete(MobHelper.InteropPath);
+								MobHelper.CompleteInteropMessage(rawInteropMessage);
 								MessageBox.Show("Please create a waypoints entry first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 								return;
 							}
@@ -9779,7 +10835,7 @@ namespace WorldBuilder.Forms
 							}
 							else
 							{
-								File.Delete(MobHelper.InteropPath);
+								MobHelper.CompleteInteropMessage(rawInteropMessage);
 								MessageBox.Show("Please create a standpoints entry first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 								return;
 							}
@@ -9793,7 +10849,7 @@ namespace WorldBuilder.Forms
 							}
 							else
 							{
-								File.Delete(MobHelper.InteropPath);
+								MobHelper.CompleteInteropMessage(rawInteropMessage);
 								MessageBox.Show("Please create a standpoints entry first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 								return;
 							}
@@ -9807,7 +10863,7 @@ namespace WorldBuilder.Forms
 							}
 							else
 							{
-								File.Delete(MobHelper.InteropPath);
+								MobHelper.CompleteInteropMessage(rawInteropMessage);
 								MessageBox.Show("Please create a scout standpoint entry first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 								return;
 							}
@@ -9825,7 +10881,7 @@ namespace WorldBuilder.Forms
 							}
 							else
 							{
-								File.Delete(MobHelper.InteropPath);
+								MobHelper.CompleteInteropMessage(rawInteropMessage);
 								MessageBox.Show("Please open a jump point file first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 								return;
 							}
@@ -9835,7 +10891,13 @@ namespace WorldBuilder.Forms
 							break;
 					}
 					if (!DATA_PASS_ON)
-						File.Delete(MobHelper.InteropPath);
+						MobHelper.CompleteInteropMessage(rawInteropMessage);
+					}
+					catch (Exception)
+					{
+						MobHelper.CompleteInteropMessage(rawInteropMessage);
+					}
+					}
 				}
 			}
 
@@ -10445,7 +11507,15 @@ namespace WorldBuilder.Forms
 			}
 
 			// Post-process: reset current app directory
-			Directory.SetCurrentDirectory(Path.GetDirectoryName(Application.ExecutablePath));
+			try
+			{
+				string appDir = Path.GetDirectoryName(Application.ExecutablePath);
+				if (!string.Equals(Directory.GetCurrentDirectory(), appDir, StringComparison.OrdinalIgnoreCase))
+					Directory.SetCurrentDirectory(appDir);
+			}
+			catch (Exception)
+			{
+			}
 		}
 
 		#endregion
@@ -10722,24 +11792,31 @@ namespace WorldBuilder.Forms
 
 		private void mobileObjectViewerToolStripMenuItem_Click(object sender, EventArgs e)
 		{
-			Directory.SetCurrentDirectory(Path.GetDirectoryName(Application.ExecutablePath));
-			Process.Start("Addins\\ObjView.exe");
+			string appDir = Path.GetDirectoryName(Application.ExecutablePath);
+			string exe = Path.Combine(appDir, "Addins", "ObjView.exe");
+			if (File.Exists(exe))
+				Process.Start(exe);
 		}
 
 		private void sectorSortUtilityToolStripMenuItem_Click(object sender, EventArgs e)
 		{
-			Directory.SetCurrentDirectory(Path.GetDirectoryName(Application.ExecutablePath));
-			Process.Start("Addins\\SectorSort.exe", "\"" + Path.GetDirectoryName(Application.ExecutablePath) + "\\Sectors" + "\"");
+			string appDir = Path.GetDirectoryName(Application.ExecutablePath);
+			string exe = Path.Combine(appDir, "Addins", "SectorSort.exe");
+			if (File.Exists(exe))
+				Process.Start(exe, "\"" + Path.Combine(appDir, "Sectors") + "\"");
 		}
 
 		private void scriptOverrideToolToolStripMenuItem_Click(object sender, EventArgs e)
 		{
-			Directory.SetCurrentDirectory(Path.GetDirectoryName(Application.ExecutablePath));
+			string appDir = Path.GetDirectoryName(Application.ExecutablePath);
+			string exe = Path.Combine(appDir, "Addins", "ScriptOverride.exe");
+			if (!File.Exists(exe))
+				return;
 
-			if (MobileName.Text != "<NO OBJECT LOADED>")
-				Process.Start("Addins\\ScriptOverride.exe", "\"" + Path.GetDirectoryName(Application.ExecutablePath) + "\\Mobiles\\" + MobileName.Text + ".mob\"");
+			if (MobileName.Text != "<NO OBJECT LOADED>" && Helper.IsSafeFileName(MobileName.Text))
+				Process.Start(exe, "\"" + Path.Combine(appDir, "Mobiles", MobileName.Text + ".mob") + "\"");
 			else
-				Process.Start("Addins\\ScriptOverride.exe");
+				Process.Start(exe);
 		}
 
 		#endregion

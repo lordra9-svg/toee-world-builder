@@ -41,15 +41,20 @@ namespace WorldBuilder.Forms
 				!int.TryParse(TY.Text, out ToY) || ToY < 0 || ToY > 0x0fff)
 				errorMsg.AppendLine("At least one of the Y values are not in a valid format. All numbers should be integer values in range [0-4095].");
 
+			if (stepping.Value <= 0)
+				errorMsg.AppendLine("Step must be a positive integer value.");
+
 			if (errorMsg.Length > 0)
 			{
 				MessageBox.Show(errorMsg.ToString(), null, MessageBoxButtons.OK, MessageBoxIcon.Error);
 				e.Cancel = true;
+				Step = -1;
+				return;
 			}
 
 			if (ToX < FromX) Swap(ref ToX, ref FromX);
 			if (ToY < FromY) Swap(ref ToY, ref FromY);
-			Step = stepping.Value;
+			Step = (int) stepping.Value;
 		}
 	}
 }

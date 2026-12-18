@@ -9,12 +9,7 @@ namespace WorldBuilder.Helpers
 
 		public static string SVB_NewBitmap()
 		{
-			string SVB_BMP = "";
-
-			for (int i = 0; i < 1152; i++)
-				SVB_BMP += "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000";
-
-			return SVB_BMP;
+			return new string('0', 1152 * 128);
 		}
 
 		/// <summary>
@@ -44,7 +39,7 @@ namespace WorldBuilder.Helpers
 
 		public static string SVB_SetPropertyLine(string Bitmap, string DestBitmap, int Property_ID)
 		{
-			if (Property_ID > Bitmap.Length - 36)
+			if (Bitmap == null || DestBitmap == null || Property_ID < 0 || Property_ID > Bitmap.Length - 36)
 				return "NOT_VALID";
 
 			Bitmap = Bitmap.Substring(0, Property_ID) + DestBitmap + Bitmap.Substring(Property_ID + 36);

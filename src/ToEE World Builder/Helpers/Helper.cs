@@ -1,9 +1,50 @@
+using System;
 using System.IO;
+using System.Security.Cryptography;
 
 namespace WorldBuilder.Helpers
 {
 	public static class Helper
 	{
+		// Cryptographic RNG used to seed System.Random and to generate identifiers.
+		private static readonly RNGCryptoServiceProvider CryptoRng = new RNGCryptoServiceProvider();
+		private static readonly object CryptoLock = new object();
+
+		// Returns a System.Random seeded from the OS cryptographic RNG.
+		public static Random NewRandom()
+		{
+			byte[] seed = new byte[4];
+			FillRandomBytes(seed);
+			return new Random(BitConverter.ToInt32(seed, 0));
+		}
+
+		// Fills the buffer with cryptographically strong random bytes.
+		public static void FillRandomBytes(byte[] buffer)
+		{
+			if (buffer == null) throw new ArgumentNullException("buffer");
+			lock (CryptoLock)
+				CryptoRng.GetBytes(buffer);
+		}
+
+		// Returns true when the value is a plain file name (no directory
+		// separators, no invalid file name characters and not a relative path).
+		public static bool IsSafeFileName(string name)
+		{
+			if (string.IsNullOrEmpty(name))
+				return false;
+
+			if (name == "." || name == "..")
+				return false;
+
+			if (name.IndexOf('\\') >= 0 || name.IndexOf('/') >= 0 || name.IndexOf(':') >= 0)
+				return false;
+
+			if (name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+				return false;
+
+			return true;
+		}
+
 		/// <summary>
 		///     Write an extended complement to 2
 		/// </summary>
