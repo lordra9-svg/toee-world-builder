@@ -12795,29 +12795,76 @@ namespace ToEE_World_Builder
                     tWBBridge.Text = "C:\\";
                     Helper.InteropPath = "C:\\wb200_il.lri";
                 }
-                if (File.Exists(Helper.InteropPath))
-                {
-                    while (true)
-                    {
-                        if (!File.Exists(Helper.InteropPath))
-                        {
-                            INTEROP_POLLING_ENABLED = true;
-                            break;
-                        }
-                        try
-                        {
-                            File.Delete(Helper.InteropPath);
-                            INTEROP_POLLING_ENABLED = true;
-                            break;
-                        }
-                        catch (Exception ex)
-                        {
-                            INTEROP_POLLING_ENABLED = false;
-                            if (MessageBox.Show("The existing ToEE-to-WB Bridge file could not be cleared:\n\n" + Helper.InteropPath + "\n\n" + ex.Message + "\n\nBridge message polling is disabled. Fix the file permissions or remove the file, then choose Retry.", "Bridge cleanup failed", MessageBoxButtons.RetryCancel, MessageBoxIcon.Warning) != DialogResult.Retry)
-                                break;
-                        }
-                    }
-                }
+				if (File.Exists(Helper.InteropPath))
+				{
+					byte[] staleContent = null;
+					DateTime staleWriteTime = DateTime.MinValue;
+					try
+					{
+						FileInfo staleInfo = new FileInfo(Helper.InteropPath);
+						staleWriteTime = staleInfo.LastWriteTimeUtc;
+						staleContent = File.ReadAllBytes(Helper.InteropPath);
+					}
+					catch (Exception)
+					{
+					}
+
+					bool firstAttempt = true;
+					while (true)
+					{
+						if (!File.Exists(Helper.InteropPath))
+						{
+							INTEROP_POLLING_ENABLED = true;
+							break;
+						}
+						if (!firstAttempt)
+						{
+							bool sameStaleFile = false;
+							try
+							{
+								FileInfo currentInfo = new FileInfo(Helper.InteropPath);
+								byte[] currentContent = File.ReadAllBytes(Helper.InteropPath);
+								if (staleContent != null && currentInfo.LastWriteTimeUtc == staleWriteTime &&
+									currentContent.Length == staleContent.Length)
+								{
+									sameStaleFile = true;
+									for (int bi = 0; bi < currentContent.Length; bi++)
+									{
+										if (currentContent[bi] != staleContent[bi])
+										{
+											sameStaleFile = false;
+											break;
+										}
+									}
+								}
+							}
+							catch (Exception)
+							{
+							}
+							if (!sameStaleFile)
+							{
+								// A new message appeared while cleanup was pending; never
+								// discard an unidentified Bridge file. Leave it for polling.
+								INTEROP_POLLING_ENABLED = true;
+								MessageBox.Show("A new ToEE-to-WB Bridge file appeared while cleanup was pending. It was left in place, and polling remains enabled so it can be processed.", "Bridge cleanup cancelled", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+								break;
+							}
+						}
+						firstAttempt = false;
+						try
+						{
+							File.Delete(Helper.InteropPath);
+							INTEROP_POLLING_ENABLED = true;
+							break;
+						}
+						catch (Exception ex)
+						{
+							INTEROP_POLLING_ENABLED = false;
+							if (MessageBox.Show("The existing ToEE-to-WB Bridge file could not be cleared:\n\n" + Helper.InteropPath + "\n\n" + ex.Message + "\n\nBridge message polling is disabled. Fix the file permissions or remove the file, then choose Retry.", "Bridge cleanup failed", MessageBoxButtons.RetryCancel, MessageBoxIcon.Warning) != DialogResult.Retry)
+								break;
+						}
+					}
+				}
 
 				cfg.Close();
 			}
@@ -13455,6 +13502,7 @@ namespace ToEE_World_Builder
 			catch (Exception ex)
 			{
 				Helper.EmbedMode = false;
+				string restoreError = null;
 
 				if (targetExisted)
 				{
@@ -13471,8 +13519,9 @@ namespace ToEE_World_Builder
 							File.Delete(backup_target);
 						}
 					}
-					catch (Exception)
+					catch (Exception restoreEx)
 					{
+						restoreError = restoreEx.Message;
 					}
 				}
 
@@ -13485,7 +13534,11 @@ namespace ToEE_World_Builder
 				{
 				}
 
-				if (ex is IOException || ex is UnauthorizedAccessException)
+				if (restoreError != null)
+				{
+					MessageBox.Show("Could not save the mobile object file, and restoring the previous file also failed. The previous file's backup was preserved at:\n\n" + backup_target + "\n\nRestore error: " + restoreError + "\n\nOriginal error: " + ex.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+				}
+				else if (ex is IOException || ex is UnauthorizedAccessException)
 				{
 					MessageBox.Show("Could not save the mobile object file because of a filesystem error. Saving requires write access to the target file and permission to create temporary and backup files in the same folder.\n\nTarget: " + target + "\n\n" + ex.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 				}
@@ -14990,8 +15043,12 @@ namespace ToEE_World_Builder
             else
                 pScoutPoint.Checked = false;
 
-			// Skip the post-struct
-			r_mob.ReadBytes(12);
+			// Skip the post-struct (GetComp2Ex writes a count followed by one
+			// word per count entry; for 0x14/0x1E this is 8 bytes).
+			uint postCount = r_mob.ReadUInt32();
+			if (postCount > 1024)
+				throw new Exception("Invalid standpoint post-struct size.");
+			r_mob.ReadBytes(checked((int)(postCount * 4)));
 		}
 
         private void LoadNPCFactions(BinaryReader r_mob)
@@ -17348,13 +17405,15 @@ namespace ToEE_World_Builder
 			{
 				vChestInv.Items.RemoveAt(vChestInv.Items.Count - 1);
 
+				string childPath = Path.Combine("Mobiles", ITEM_GUID + ".mob");
 				try
 				{
-					if (File.Exists("Mobiles\\"+ITEM_GUID+".mob"))
-						File.Delete("Mobiles\\"+ITEM_GUID+".mob");
+					if (File.Exists(childPath))
+						File.Delete(childPath);
 				}
-				catch (Exception)
+				catch (Exception cleanupEx)
 				{
+					MessageBox.Show("The container could not be saved and the newly generated child MOB file could not be removed:\n\n" + childPath + "\n\n" + cleanupEx.Message + "\n\nYou can delete this file manually.", "Cleanup failed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 				}
 
 				return InventoryAddResult.Failed;
@@ -17696,13 +17755,15 @@ namespace ToEE_World_Builder
 			{
 				vNpcInv.Items.RemoveAt(vNpcInv.Items.Count - 1);
 
+				string childPath = Path.Combine("Mobiles", ITEM_GUID + ".mob");
 				try
 				{
-					if (File.Exists("Mobiles\\"+ITEM_GUID+".mob"))
-						File.Delete("Mobiles\\"+ITEM_GUID+".mob");
+					if (File.Exists(childPath))
+						File.Delete(childPath);
 				}
-				catch (Exception)
+				catch (Exception cleanupEx)
 				{
+					MessageBox.Show("The NPC could not be saved and the newly generated child MOB file could not be removed:\n\n" + childPath + "\n\n" + cleanupEx.Message + "\n\nYou can delete this file manually.", "Cleanup failed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 				}
 
 				return InventoryAddResult.Failed;
@@ -20919,6 +20980,19 @@ namespace ToEE_World_Builder
 			return (data[bitmapStart + (index >> 3)] & (1 << (index & 7))) != 0;
 		}
 
+		private static bool IsSectorUnknownArea(byte[] area)
+		{
+			if (area == null || area.Length < 48)
+				return false;
+			if (area[0] != 0x01 || area[1] != 0x00 || area[2] != 0x00 || area[3] != 0x00 ||
+				area[4] != 0x04 || area[5] != 0x00 || area[6] != 0xAA || area[7] != 0x00)
+				return false;
+			for (int i = 8; i < 48; i++)
+				if (area[i] != 0x00)
+					return false;
+			return true;
+		}
+
 		private static void SkipComp2Ex(byte[] data, ref int pos, int payloadEnd)
 		{
 			EnsureBytes(pos, 4, payloadEnd);
@@ -21026,7 +21100,9 @@ namespace ToEE_World_Builder
 		private static void SkipNPCStandpoints(byte[] data, ref int pos, int payloadEnd)
 		{
 			EnsureBytes(pos, 13, payloadEnd);
-			uint type = ReadUInt32LE(data, pos + 8);
+			// Pre-struct layout written by SaveNPCStandpoints:
+			// byte 0x01, int32 0x08, int32 standpoint type, uint32 SARC.
+			uint type = ReadUInt32LE(data, pos + 5);
 			pos += 13;
 			EnsureBytes(pos, 160, payloadEnd); // day and night points
 			pos += 160;
@@ -21035,8 +21111,7 @@ namespace ToEE_World_Builder
 				EnsureBytes(pos, 80, payloadEnd);
 				pos += 80;
 			}
-			EnsureBytes(pos, 12, payloadEnd);
-			pos += 12;
+			SkipComp2Ex(data, ref pos, payloadEnd);
 		}
 
 		private void ParseStaticObjectRecord(byte[] data, int payloadEnd, ref int pos, out short protoId, out uint xCoord, out uint yCoord, out string protoGuid)
@@ -21337,15 +21412,9 @@ namespace ToEE_World_Builder
 				LightID.Value = 0;
 				SetLightEdInterfaceState(0, new Helper.LightInfo());
 
-				// Load the sector file
-				SecFile = "Sectors\\"+o.FileToOpen+".sec";
-				tabSectorEd.Enabled = true;
-				btnSaveSec.Enabled = true;
-				btnDelLights.Enabled = true;
-				btnDelObjects.Enabled = true;
-				btnResetTiles.Enabled = true;
-
-				SecFile = "Sectors\\"+o.FileToOpen+".sec";
+				// Load the sector file into local state; publish the new editor
+				// state only after the SEC and its companion files validate.
+				string loadedSecFile = "Sectors\\"+o.FileToOpen+".sec";
 
 				int minX = -1;
 				int maxX = -1;
@@ -21362,12 +21431,10 @@ namespace ToEE_World_Builder
 				tv_0_Y.Text = String.Format("({0},{1})", minX, maxY);
 				tv_X_Y.Text = String.Format("({0},{1})", maxX, maxY);
 
-				tCurSector.Text = o.FileToOpen+".sec";
-
 				// Load the file
 				try
 				{
-					using (BinaryReader r_sec = new BinaryReader(new FileStream(SecFile, FileMode.Open, FileAccess.Read, FileShare.Read)))
+					using (BinaryReader r_sec = new BinaryReader(new FileStream(loadedSecFile, FileMode.Open, FileAccess.Read, FileShare.Read)))
 					{
 						// Cleanup
 						Helper.SectorLights.Clear();
@@ -21391,30 +21458,48 @@ namespace ToEE_World_Builder
 						if (LightCount > 0)
 						{
 							long p_Stream = r_sec.BaseStream.Position;
-
-							r_sec.BaseStream.Seek(0, SeekOrigin.Begin);
-							long p_StreamA = 0;
-
+							long standardMarkerOffset = 4L + approx_pos + (4096L * 16);
 							bool marker_found = false;
-							long p_FileLength = fileLength;
 
-							while (p_StreamA + 8 <= p_FileLength)
+							// Prefer the exact marker position implied by the standard
+							// light count + light records + tile layout. This avoids
+							// accepting marker-shaped bytes inside tile data.
+							if (standardMarkerOffset >= 0 && standardMarkerOffset + 8 <= fileLength)
 							{
+								r_sec.BaseStream.Seek(standardMarkerOffset, SeekOrigin.Begin);
 								if (r_sec.ReadUInt64() == 0xAA000400000001)
 								{
 									marker_found = true;
+									real_pos = approx_pos;
+								}
+							}
+
+							if (!marker_found)
+							{
+								// Legacy light layouts: scan candidates but require a
+								// complete 48-byte unknown empty area plus room for the
+								// 4-byte object trailer before accepting a boundary.
+								for (long candidate = 4L + (4096L * 16);
+									candidate + 48 + 4 <= fileLength; candidate++)
+								{
+									r_sec.BaseStream.Seek(candidate, SeekOrigin.Begin);
+									if (r_sec.ReadUInt64() != 0xAA000400000001)
+										continue;
+									r_sec.BaseStream.Seek(candidate, SeekOrigin.Begin);
+									byte[] area = r_sec.ReadBytes(48);
+									if (!IsSectorUnknownArea(area))
+										continue;
+									long chunkLength = candidate - (4096L * 16);
+									if (chunkLength < 4)
+										continue;
+									real_pos = chunkLength - 4;
+									marker_found = true;
 									break;
 								}
-
-								p_StreamA++;
-								real_pos = r_sec.BaseStream.Position;
-								r_sec.BaseStream.Seek(p_StreamA, SeekOrigin.Begin);
 							}
 
 							if (!marker_found)
 								throw new Exception("The sector file is truncated or corrupt (tile data marker not found).");
-
-							real_pos -= 65547; // compensate for tiles and light count
 
 							if (real_pos < 0)
 								throw new Exception("The sector file is truncated or corrupt (invalid light data size).");
@@ -21548,47 +21633,63 @@ namespace ToEE_World_Builder
 				Light11_Y.Minimum = Light11_Y.Value;
 				Light11_Y.Maximum = Light11_Y.Value + 63;
 
-				// Load the SVB file, if it exists
-				string SVBFile = "Sectors\\"+Path.GetFileNameWithoutExtension(SecFile)+".svb";
-
-				if (File.Exists(SVBFile))
+				// Load both companion files into local storage within the same
+				// validation boundary before publishing the new sector state.
+				string loadedSvbBitmap = null;
+				byte[] loadedHsdTiles = Helper.HSD_NewArray();
+				try
 				{
-					SVB_Bitmap = "";
-					BinaryReader r_svb = new BinaryReader(new FileStream(SVBFile, FileMode.Open));
+					string SVBFile = "Sectors\\"+Path.GetFileNameWithoutExtension(loadedSecFile)+".svb";
+					if (File.Exists(SVBFile))
+					{
+						FileInfo svbInfo = new FileInfo(SVBFile);
+						if (svbInfo.Length < 2304L * 8)
+							throw new Exception("The SVB file is truncated.");
+						string svbBitmap = "";
+						using (BinaryReader r_svb = new BinaryReader(new FileStream(SVBFile, FileMode.Open, FileAccess.Read, FileShare.Read)))
+						{
+							for (int i = 0; i < 2304; i++)
+								svbBitmap += Helper.GEN_UInt64_To_Bitmap(r_svb.ReadUInt64());
+						}
+						loadedSvbBitmap = svbBitmap;
+					}
+					else
+					{
+						loadedSvbBitmap = Helper.SVB_NewBitmap();
+					}
 
-					for (int i=0; i<2304; i++)
-						SVB_Bitmap += Helper.GEN_UInt64_To_Bitmap(r_svb.ReadUInt64());
-
-					// +DEBUG+
-					// MessageBox.Show(SVB_Bitmap.Length.ToString());
-					// -DEBUG-
-
-					r_svb.Close();
+					string HSDFile = "Sectors\\hsd"+Path.GetFileNameWithoutExtension(loadedSecFile)+".hsd";
+					if (File.Exists(HSDFile))
+					{
+						FileInfo hsdInfo = new FileInfo(HSDFile);
+						if (hsdInfo.Length < 4L + 36864)
+							throw new Exception("The HSD file is truncated.");
+						using (BinaryReader r_hsd = new BinaryReader(new FileStream(HSDFile, FileMode.Open, FileAccess.Read, FileShare.Read)))
+						{
+							r_hsd.ReadInt32(); // version tag, skipping it
+							byte[] hsdBytes = r_hsd.ReadBytes(36864);
+							if (hsdBytes.Length != 36864)
+								throw new Exception("The HSD file is truncated.");
+							Array.Copy(hsdBytes, loadedHsdTiles, 36864);
+						}
+					}
 				}
-				else
+				catch (Exception)
 				{
-					// Clean up the previous SVB info
-					SVB_Bitmap = Helper.SVB_NewBitmap();
+					InvalidateSectorEditor();
+					MessageBox.Show("The sector companion file (SVB/HSD) is truncated or corrupt and cannot be loaded.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+					return;
 				}
 
-				// Load the HSD file, if it exists
-				string HSDFile = "Sectors\\hsd"+Path.GetFileNameWithoutExtension(SecFile)+".hsd";
-				
-				if (File.Exists(HSDFile))
-				{
-					BinaryReader r_hsd = new BinaryReader(new FileStream(HSDFile, FileMode.Open));
-					r_hsd.ReadInt32(); // version tag, skipping it
-
-					for (int i=0; i<36864; i++)
-						Helper.HSD_Tiles[i] = r_hsd.ReadByte();
-
-					r_hsd.Close();
-				}
-				else
-				{
-					// Clean up the previous HSD info
-					Helper.HSD_Tiles = Helper.HSD_NewArray();
-				}
+				SecFile = loadedSecFile;
+				tabSectorEd.Enabled = true;
+				btnSaveSec.Enabled = true;
+				btnDelLights.Enabled = true;
+				btnDelObjects.Enabled = true;
+				btnResetTiles.Enabled = true;
+				tCurSector.Text = o.FileToOpen+".sec";
+				SVB_Bitmap = loadedSvbBitmap;
+				Helper.HSD_Tiles = loadedHsdTiles;
 
 				btnLoadTile_Click(null, null); // Load the first tile
 
@@ -21733,8 +21834,9 @@ namespace ToEE_World_Builder
 					{
 					}
 				}
-				catch (Exception)
+				catch (Exception ex)
 				{
+					string restoreError = null;
 					try
 					{
 						if (!File.Exists(targetFile))
@@ -21749,9 +21851,12 @@ namespace ToEE_World_Builder
 							File.Delete(backupFile);
 						}
 					}
-					catch (Exception)
+					catch (Exception restoreEx)
 					{
+						restoreError = restoreEx.Message;
 					}
+					if (restoreError != null)
+						throw new IOException("Could not replace '" + targetFile + "' and restoring the original from backup failed.\n\nBackup: " + backupFile + "\nRestore error: " + restoreError + "\nOriginal error: " + ex.Message, ex);
 					throw;
 				}
 			}
@@ -21760,6 +21865,170 @@ namespace ToEE_World_Builder
 				File.Move(tempFile, targetFile);
 			}
 			return true;
+		}
+
+		private sealed class SectorFileOperation
+		{
+			public string TargetPath;
+			public string TempPath;
+			public bool IsDelete;
+			public bool HadOriginal;
+			public bool Committed;
+			public string BackupPath;
+			public bool RolledBack;
+			public string RollbackError;
+		}
+
+		private static void TryDeleteFileQuietly(string path)
+		{
+			try
+			{
+				if (!string.IsNullOrEmpty(path) && File.Exists(path))
+					File.Delete(path);
+			}
+			catch (Exception)
+			{
+			}
+		}
+
+		// Stage all temp files before calling this. Operations are applied in
+		// order; if one fails, already-committed operations are rolled back from
+		// their backups and the report identifies each file's final state.
+		private bool CommitSectorFileOperations(ArrayList ops, out string failureReport)
+		{
+			failureReport = "";
+			int failedIndex = -1;
+			Exception failureEx = null;
+
+			for (int i = 0; i < ops.Count; i++)
+			{
+				SectorFileOperation op = (SectorFileOperation)ops[i];
+				try
+				{
+					if (op.IsDelete)
+					{
+						if (File.Exists(op.TargetPath))
+						{
+							op.BackupPath = op.TargetPath + "." + Guid.NewGuid().ToString("N") + ".bak";
+							op.HadOriginal = true;
+							File.Move(op.TargetPath, op.BackupPath);
+						}
+						op.Committed = true;
+					}
+					else
+					{
+						if (File.Exists(op.TargetPath))
+						{
+							op.BackupPath = op.TargetPath + "." + Guid.NewGuid().ToString("N") + ".bak";
+							op.HadOriginal = true;
+							File.Replace(op.TempPath, op.TargetPath, op.BackupPath);
+						}
+						else
+						{
+							op.HadOriginal = false;
+							File.Move(op.TempPath, op.TargetPath);
+						}
+						op.Committed = true;
+					}
+				}
+				catch (Exception ex)
+				{
+					failedIndex = i;
+					failureEx = ex;
+					break;
+				}
+			}
+
+			if (failureEx == null)
+			{
+				for (int i = 0; i < ops.Count; i++)
+				{
+					SectorFileOperation op = (SectorFileOperation)ops[i];
+					TryDeleteFileQuietly(op.BackupPath);
+				}
+				return true;
+			}
+
+			for (int i = ops.Count - 1; i >= 0; i--)
+			{
+				SectorFileOperation op = (SectorFileOperation)ops[i];
+				bool backupExists = !string.IsNullOrEmpty(op.BackupPath) && File.Exists(op.BackupPath);
+				bool attempted = op.Committed || (i == failedIndex && backupExists);
+				if (!attempted)
+					continue;
+				try
+				{
+					if (op.IsDelete)
+					{
+						if (op.HadOriginal)
+						{
+							if (!backupExists)
+								throw new IOException("Backup file is missing: " + op.BackupPath);
+							if (File.Exists(op.TargetPath))
+								File.Delete(op.TargetPath);
+							File.Move(op.BackupPath, op.TargetPath);
+							op.BackupPath = null;
+						}
+					}
+					else
+					{
+						if (op.HadOriginal)
+						{
+							if (!backupExists)
+								throw new IOException("Backup file is missing: " + op.BackupPath);
+							if (File.Exists(op.TargetPath))
+								File.Delete(op.TargetPath);
+							File.Move(op.BackupPath, op.TargetPath);
+							op.BackupPath = null;
+						}
+						else if (i == failedIndex)
+						{
+							// Target did not exist before this save; remove a partial new file if present.
+							if (File.Exists(op.TargetPath) && !File.Exists(op.TempPath))
+								File.Delete(op.TargetPath);
+						}
+						else
+						{
+							if (File.Exists(op.TargetPath))
+								File.Delete(op.TargetPath);
+						}
+					}
+					op.RolledBack = true;
+				}
+				catch (Exception rollbackEx)
+				{
+					op.RollbackError = rollbackEx.Message;
+				}
+			}
+
+			failureReport = "Failure: " + failureEx.Message + "\n";
+			for (int i = 0; i < ops.Count; i++)
+			{
+				SectorFileOperation op = (SectorFileOperation)ops[i];
+				string status;
+				if (i < failedIndex)
+				{
+					if (op.RollbackError != null)
+						status = "changed on disk; rollback failed: " + op.RollbackError + (string.IsNullOrEmpty(op.BackupPath) ? "" : " (backup: " + op.BackupPath + ")");
+					else if (op.HadOriginal)
+						status = "restored to original";
+					else
+						status = "original absent; new file removed";
+				}
+				else if (i == failedIndex)
+				{
+					if (op.RollbackError != null)
+						status = "operation failed; may be partially changed, rollback failed: " + op.RollbackError + (string.IsNullOrEmpty(op.BackupPath) ? "" : " (backup: " + op.BackupPath + ")");
+					else
+						status = "operation failed; original preserved/restored";
+				}
+				else
+				{
+					status = "not saved yet (still needs saving on retry)";
+				}
+				failureReport += "  - " + op.TargetPath + ": " + status + "\n";
+			}
+			return false;
 		}
 
 		private void btnSaveSec_Click(object sender, System.EventArgs e)
@@ -21804,9 +22073,13 @@ namespace ToEE_World_Builder
 			string tempSec = SecFile + "." + Guid.NewGuid().ToString("N") + ".tmp";
 			string tempSvb = SVBFile + "." + Guid.NewGuid().ToString("N") + ".tmp";
 			string tempHsd = HSDFile + "." + Guid.NewGuid().ToString("N") + ".tmp";
+			bool deleteSvb = (SVB_Bitmap.IndexOf("1") == -1 && cfgDelEmpty.Checked);
+			bool saveHsd = (Helper.HSD_CheckIsSaveNecessary() || !cfgDelEmpty.Checked);
 
 			try
 			{
+				// Stage every file to a temporary sibling before replacing or
+				// deleting any target.
 				using (BinaryWriter w_sec = new BinaryWriter(new FileStream(tempSec, FileMode.CreateNew, FileAccess.Write, FileShare.None)))
 				{
 					if (Helper.SectorLightsChunk.Count == 0)
@@ -21833,16 +22106,8 @@ namespace ToEE_World_Builder
 						w_sec.Write((byte)Helper.SectorObjects[i]); // write objects
 					w_sec.Flush();
 				}
-				ReplaceFileAtomically(tempSec, SecFile);
 
-				// Saving the SVB file
-				if (SVB_Bitmap.IndexOf("1") == -1 && cfgDelEmpty.Checked)
-				{
-					// no data is set, so delete the SVB file if it exists
-					if (File.Exists(SVBFile))
-						File.Delete(SVBFile);
-				}
-				else
+				if (!deleteSvb)
 				{
 					using (BinaryWriter w_svb = new BinaryWriter(new FileStream(tempSvb, FileMode.CreateNew, FileAccess.Write, FileShare.None)))
 					{
@@ -21851,11 +22116,9 @@ namespace ToEE_World_Builder
 							w_svb.Write((byte)block);
 						w_svb.Flush();
 					}
-					ReplaceFileAtomically(tempSvb, SVBFile);
 				}
 
-				// Saving the HSD file
-				if (Helper.HSD_CheckIsSaveNecessary() || !cfgDelEmpty.Checked)
+				if (saveHsd)
 				{
 					using (BinaryWriter w_hsd = new BinaryWriter(new FileStream(tempHsd, FileMode.CreateNew, FileAccess.Write, FileShare.None)))
 					{
@@ -21865,20 +22128,36 @@ namespace ToEE_World_Builder
 							w_hsd.Write(Helper.HSD_Tiles[i]); // save the tile info
 						w_hsd.Flush();
 					}
-					ReplaceFileAtomically(tempHsd, HSDFile);
 				}
-				else
-				{
-					// no water subtiles were set, delete the HSD file if it exists
-					if (File.Exists(HSDFile))
-						File.Delete(HSDFile);
-				}
+
+				ArrayList ops = new ArrayList();
+				SectorFileOperation secOp = new SectorFileOperation();
+				secOp.TargetPath = SecFile;
+				secOp.TempPath = tempSec;
+				secOp.IsDelete = false;
+				ops.Add(secOp);
+
+				SectorFileOperation svbOp = new SectorFileOperation();
+				svbOp.TargetPath = SVBFile;
+				svbOp.IsDelete = deleteSvb;
+				svbOp.TempPath = deleteSvb ? null : tempSvb;
+				ops.Add(svbOp);
+
+				SectorFileOperation hsdOp = new SectorFileOperation();
+				hsdOp.TargetPath = HSDFile;
+				hsdOp.IsDelete = !saveHsd;
+				hsdOp.TempPath = saveHsd ? tempHsd : null;
+				ops.Add(hsdOp);
+
+				string failureReport;
+				if (!CommitSectorFileOperations(ops, out failureReport))
+					throw new IOException(failureReport);
 			}
 			catch (Exception ex)
 			{
-				try { if (File.Exists(tempSec)) File.Delete(tempSec); } catch (Exception) { }
-				try { if (File.Exists(tempSvb)) File.Delete(tempSvb); } catch (Exception) { }
-				try { if (File.Exists(tempHsd)) File.Delete(tempHsd); } catch (Exception) { }
+				TryDeleteFileQuietly(tempSec);
+				TryDeleteFileQuietly(tempSvb);
+				TryDeleteFileQuietly(tempHsd);
 
 				if (ex is IOException || ex is UnauthorizedAccessException)
 					MessageBox.Show("Could not save the sector because of a filesystem error. Your edits are still in memory; fix the permissions or close the file using it and try again.\n\n" + ex.Message, "Save failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
@@ -22913,34 +23192,38 @@ namespace ToEE_World_Builder
 			// The MOB target already exists
 			if (File.Exists(mob_target))
 			{
-				if (MessageBox.Show("Warning: the MOB file with the following GUID already exists:\n" + guid + ".mob" + "\n\nAre you sure you want to extract the new MOB, thus overwriting the old one?", "The MOB Target Already Exists", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
-				{
-					try
-					{
-						File.Delete(mob_target); // delete the old MOB target
-					}
-					catch (Exception)
-					{
-						MessageBox.Show("Could not overwrite the existing MOB file.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-						return;
-					}
-				}
-				else
+				if (MessageBox.Show("Warning: the MOB file with the following GUID already exists:\n" + guid + ".mob" + "\n\nAre you sure you want to extract the new MOB, thus overwriting the old one?", "The MOB Target Already Exists", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
 					return;
 			}
 
+			// Write the extracted range to a sibling temporary file first and
+			// only replace/move it into place once closing succeeded, so a
+			// failed extraction cannot destroy the previous MOB.
+			string mob_temp = mob_target + "." + Guid.NewGuid().ToString("N") + ".tmp";
 			try
 			{
-				using (BinaryWriter mob_ex = new BinaryWriter(new FileStream(mob_target, FileMode.Create)))
+				using (BinaryWriter mob_ex = new BinaryWriter(new FileStream(mob_temp, FileMode.CreateNew, FileAccess.Write, FileShare.None)))
 				{
 					for (long ptr = ptr_start; ptr < ptr_end; ptr++)
 						mob_ex.Write((byte)Helper.SectorObjects[(int)ptr]);
 					mob_ex.Flush();
 				}
+				ReplaceFileAtomically(mob_temp, mob_target);
 			}
-			catch (Exception)
+			catch (Exception ex)
 			{
-				MessageBox.Show("Failed to write the extracted MOB file.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+				try
+				{
+					if (File.Exists(mob_temp))
+						File.Delete(mob_temp);
+				}
+				catch (Exception)
+				{
+				}
+				if (ex is IOException || ex is UnauthorizedAccessException)
+					MessageBox.Show("Failed to write or replace the extracted MOB file.\n\n" + ex.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+				else
+					MessageBox.Show("Failed to write the extracted MOB file.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
 				return;
 			}
 			MessageBox.Show("Static object extracted as:\n\n" + guid + ".mob", "Done", MessageBoxButtons.OK, MessageBoxIcon.Information);
