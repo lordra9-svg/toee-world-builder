@@ -763,53 +763,64 @@ namespace WorldBuilder.Forms
 			}
 		}
 
+		private void ConsumeBridgeMessage(string rawMessage)
+		{
+			MobHelper.CompleteInteropMessage(rawMessage);
+			if (MobHelper.InteropStaleMessage != null)
+				tmrLGT.Enabled = false;
+		}
+
 		private void tmrLGT_Tick(object sender, EventArgs e)
 		{
 			// v2.0.0: Interoperability with ToEE console support
-			if (File.Exists(MobHelper.InteropPath))
-			{
-				string wbl_data = "";
-				bool DATA_PASS_ON = false;
-				try
-				{
-					using (var sr = new StreamReader(MobHelper.InteropPath))
-						wbl_data = sr.ReadLine();
-				}
-				catch (Exception)
-				{
-				}
-				if (!string.IsNullOrEmpty(wbl_data))
-				{
-					string[] wbl_data_arr = wbl_data.Split(' ');
-					wbl_data = "";
-					if (wbl_data_arr.Length >= 3)
-					{
-						switch (wbl_data_arr[0])
-						{
-							case "LGTLOC": // location -> light coords
-								if (PriX.Enabled)
-								{
-									try { File.Delete(MobHelper.InteropPath); } catch (Exception) { }
-									PriX.Text = wbl_data_arr[1];
-									PriY.Text = wbl_data_arr[2];
-									return;
-								}
-								else
-								{
-									try { File.Delete(MobHelper.InteropPath); } catch (Exception) { }
-									MessageBox.Show("Please open a sector file in the light editor first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-									return;
-								}
-							default:
-								DATA_PASS_ON = true;
-								break;
-						}
-					}
+			if (!MobHelper.InteropPollingEnabled)
+				return;
+			if (!File.Exists(MobHelper.InteropPath))
+				return;
 
-					if (!DATA_PASS_ON)
-						try { File.Delete(MobHelper.InteropPath); } catch (Exception) { }
+			string wbl_data = "";
+			try
+			{
+				using (var sr = new StreamReader(MobHelper.InteropPath))
+					wbl_data = sr.ReadLine();
+			}
+			catch (Exception)
+			{
+			}
+			if (string.IsNullOrEmpty(wbl_data))
+				return;
+			if (MobHelper.IsStaleInteropMessage(wbl_data))
+				return;
+
+			string rawMessage = wbl_data;
+			string[] wbl_data_arr = rawMessage.Split(' ');
+			bool DATA_PASS_ON = false;
+			if (wbl_data_arr.Length >= 1 && wbl_data_arr[0] == "LGTLOC")
+			{
+				if (wbl_data_arr.Length >= 3)
+				{
+					if (PriX.Enabled)
+					{
+						ConsumeBridgeMessage(rawMessage);
+						PriX.Text = wbl_data_arr[1];
+						PriY.Text = wbl_data_arr[2];
+						return;
+					}
+					else
+					{
+						ConsumeBridgeMessage(rawMessage);
+						MessageBox.Show("Please open a sector file in the light editor first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+						return;
+					}
 				}
 			}
+			else
+			{
+				DATA_PASS_ON = true;
+			}
+
+			if (!DATA_PASS_ON)
+				ConsumeBridgeMessage(rawMessage);
 		}
 	}
 }

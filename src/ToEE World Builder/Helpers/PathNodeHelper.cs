@@ -14,11 +14,20 @@ namespace WorldBuilder.Helpers
 		private static readonly string SectorsPath = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "Sectors");
 		private static readonly Dictionary<string, bool[]> BlockedTileCache = new Dictionary<string, bool[]>();
 		private static readonly object CacheLock = new object();
+		private static bool truncatedSectorData = false;
+
+		public static bool HasTruncatedSectorData
+		{
+			get { lock (CacheLock) return truncatedSectorData; }
+		}
 
 		public static void ClearCache()
 		{
 			lock (CacheLock)
+			{
 				BlockedTileCache.Clear();
+				truncatedSectorData = false;
+			}
 		}
 
 		public static PathNode ReadPathNode(this BinaryReader reader)
@@ -118,6 +127,8 @@ namespace WorldBuilder.Helpers
 
 			if (truncated)
 			{
+				lock (CacheLock)
+					truncatedSectorData = true;
 				for (; tile_index < 4096; tile_index++)
 					blocked[tile_index] = true;
 			}

@@ -10,10 +10,12 @@ namespace WorldBuilder.Forms
 		public string FullString = "";
 		public string GUID = "";
 		public byte[] LinkGUID = new byte[24];
+		private bool pendingLinkValid = false;
 
 		public LinkMOB()
 		{
 			InitializeComponent();
+			btnOpen.DialogResult = DialogResult.None;
 		}
 
 		private void OpenMOB_Load(object sender, EventArgs e)
@@ -68,43 +70,65 @@ namespace WorldBuilder.Forms
 
 		private void MOB_LIST_SelectedIndexChanged(object sender, EventArgs e)
 		{
-			if (MOB_LIST.SelectedIndex == -1)
-			{
-				btnOpen.Enabled = false;
-				return;
-			}
+			pendingLinkValid = false;
+			LinkGUID = new byte[24];
+			GUID = "";
+			FullString = "";
+			btnOpen.Enabled = false;
 
-			btnOpen.Enabled = true;
+			if (MOB_LIST.SelectedIndex == -1)
+				return;
 
 			// Load up the GUID (important for linking)
 			try
 			{
-				string mobName = MOB_LIST.Items[MOB_LIST.SelectedIndex].ToString().Split('\t')[0];
+				string[] fields = MOB_LIST.Items[MOB_LIST.SelectedIndex].ToString().Split('\t');
+				if (fields.Length < 1)
+					return;
+				string mobName = fields[0];
 				if (!Helper.IsSafeFileName(mobName))
 					return;
 
 				string mobPath = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "Mobiles", mobName + ".mob");
 				using (var br = new BinaryReader(new FileStream(mobPath, FileMode.Open, FileAccess.Read, FileShare.Read)))
 				{
+					if (br.BaseStream.Length < 0x1C + 24)
+						return;
 					br.BaseStream.Seek(0x1C, SeekOrigin.Begin);
-					LinkGUID = br.ReadBytes(24);
-					if (LinkGUID.Length < 24)
-						LinkGUID = new byte[24];
+					byte[] guidBytes = br.ReadBytes(24);
+					if (guidBytes.Length != 24)
+						return;
+					LinkGUID = guidBytes;
+					pendingLinkValid = true;
+					btnOpen.Enabled = true;
 				}
 			}
 			catch (Exception)
 			{
+				pendingLinkValid = false;
 				LinkGUID = new byte[24];
+				btnOpen.Enabled = false;
 			}
 		}
 
 		private void btnOpen_Click(object sender, EventArgs e)
 		{
-			if (MOB_LIST.SelectedIndex == -1)
+			if (MOB_LIST.SelectedIndex == -1 || !pendingLinkValid)
+			{
+				this.DialogResult = DialogResult.None;
 				return;
+			}
 
-			GUID = MOB_LIST.Items[MOB_LIST.SelectedIndex].ToString().Split('\t')[0];
+			string[] fields = MOB_LIST.Items[MOB_LIST.SelectedIndex].ToString().Split('\t');
+			if (fields.Length < 1 || !Helper.IsSafeFileName(fields[0]))
+			{
+				this.DialogResult = DialogResult.None;
+				return;
+			}
+
+			GUID = fields[0];
 			FullString = MOB_LIST.Items[MOB_LIST.SelectedIndex].ToString();
+			this.DialogResult = DialogResult.OK;
 		}
 	}
 }

@@ -208,6 +208,8 @@ namespace WorldBuilder
 			lock (theDoor)
 			{
 				string temp_file = filename + "." + Guid.NewGuid().ToString("N") + ".tmp";
+				string backup_file = filename + "." + Guid.NewGuid().ToString("N") + ".bak";
+				bool targetExisted = File.Exists(filename);
 				try
 				{
 					using (var writer = new BinaryWriter(new FileStream(temp_file, FileMode.CreateNew, FileAccess.Write, FileShare.None)))
@@ -223,15 +225,46 @@ namespace WorldBuilder
 							foreach (var goal in nodeGoals.OrderByDescending(key => key))
 								writer.Write(goal);
 						}
+						writer.Flush();
 					}
 
-					if (File.Exists(filename))
-						File.Replace(temp_file, filename, null);
+					if (targetExisted)
+					{
+						File.Replace(temp_file, filename, backup_file);
+						try
+						{
+							if (File.Exists(backup_file))
+								File.Delete(backup_file);
+						}
+						catch (Exception)
+						{
+						}
+					}
 					else
+					{
 						File.Move(temp_file, filename);
+					}
 				}
 				catch (Exception)
 				{
+					if (targetExisted)
+					{
+						try
+						{
+							if (!File.Exists(filename))
+							{
+								if (File.Exists(backup_file))
+									File.Move(backup_file, filename);
+							}
+							else if (File.Exists(backup_file))
+							{
+								File.Delete(backup_file);
+							}
+						}
+						catch (Exception)
+						{
+						}
+					}
 					try
 					{
 						if (File.Exists(temp_file))

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Windows.Forms;
 using WorldBuilder.Helpers;
 
@@ -38,19 +39,23 @@ namespace WorldBuilder.Forms
 					throw new FormatException();
 
 				if (_fromX > _toX || _fromY > _toY || _fromX < 0 || _fromY < 0 ||
-					_toX > 0x3FFF || _toY > 0x0FFF ||
-					(long)(_toX - _fromX + 1) * (_toY - _fromY + 1) > 65536)
+					_toX > 0x3FFF || _toY > 0x0FFF)
 					throw new ArgumentOutOfRangeException();
 
 				byte SX, SY;
-				for (int X = _fromX; X <= _toX; X++)
+				HashSet<string> seen = new HashSet<string>();
+				int fromBlockX = _fromX / 64;
+				int toBlockX = _toX / 64;
+				int fromBlockY = _fromY / 64;
+				int toBlockY = _toY / 64;
+				for (int blockX = fromBlockX; blockX <= toBlockX; blockX++)
 				{
-					for (int Y = _fromY; Y <= _toY; Y++)
+					for (int blockY = fromBlockY; blockY <= toBlockY; blockY++)
 					{
-						string secname = SecHelper.GetSectorCorrespondence(X, Y).ToString();
+						string secname = SecHelper.GetSectorCorrespondence(blockX * 64, blockY * 64).ToString();
 						SecHelper.GetXY(secname, out SX, out SY);
 						var sectorId = string.Format("{0}.sec (Sector coords: X={1}, Y={2})", secname, SX, SY);
-						if (!(lstSecs.Items.Contains(sectorId)))
+						if (seen.Add(sectorId))
 							lstSecs.Items.Add(sectorId);
 					}
 				}

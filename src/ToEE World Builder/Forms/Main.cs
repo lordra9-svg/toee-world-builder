@@ -139,12 +139,8 @@ namespace WorldBuilder.Forms
 					else
 					{
 						string bridgeDir = tWBBridge.Text;
-						if (!Path.IsPathRooted(bridgeDir))
-						{
-							string appDir = Path.GetDirectoryName(Application.ExecutablePath);
-							if (!string.IsNullOrEmpty(appDir))
-								bridgeDir = Path.Combine(appDir, bridgeDir);
-						}
+						if (!Path.IsPathRooted(bridgeDir) && !string.IsNullOrEmpty(Program.StartupDirectory))
+							bridgeDir = Path.Combine(Program.StartupDirectory, bridgeDir);
 						MobHelper.InteropPath = Path.Combine(bridgeDir, "wb200_il.lri");
 					}
 				}
@@ -160,18 +156,20 @@ namespace WorldBuilder.Forms
 					{
 						if (!File.Exists(MobHelper.InteropPath))
 						{
-							INTEROP_POLLING_ENABLED = true;
+							MobHelper.InteropPollingEnabled = true;
+							MobHelper.InteropStaleMessage = null;
 							break;
 						}
 						try
 						{
 							File.Delete(MobHelper.InteropPath);
-							INTEROP_POLLING_ENABLED = true;
+							MobHelper.InteropPollingEnabled = true;
+							MobHelper.InteropStaleMessage = null;
 							break;
 						}
 						catch (Exception ex)
 						{
-							INTEROP_POLLING_ENABLED = false;
+							MobHelper.InteropPollingEnabled = false;
 							if (MessageBox.Show("The existing ToEE-to-WB Bridge file could not be cleared:\n\n" + MobHelper.InteropPath + "\n\n" + ex.Message + "\n\nBridge message polling is disabled. Fix the file permissions or remove the file, then choose Retry.", "Bridge cleanup failed", MessageBoxButtons.RetryCancel, MessageBoxIcon.Warning) != DialogResult.Retry)
 								break;
 						}
@@ -499,8 +497,14 @@ namespace WorldBuilder.Forms
 			Directory.SetCurrentDirectory(Path.GetDirectoryName(Application.ExecutablePath));
 
 			var o = new OpenMOB();
-			if (o.ShowDialog() == DialogResult.OK)
+			if (o.ShowDialog() != DialogResult.OK)
+				return;
+
+			try
 			{
+				if (!Helper.IsSafeFileName(o.FileToOpen))
+					throw new InvalidDataException("The selected mobile object file name is invalid.");
+
 				// Switch off checkboxes
 				SwitchOffCheckboxes();
 
@@ -521,100 +525,91 @@ namespace WorldBuilder.Forms
 				uint data;
 				UInt16 data_16;
 
-				if (!Helper.IsSafeFileName(o.FileToOpen))
-					return;
-
 				string mobPath = Path.Combine("Mobiles", o.FileToOpen + ".mob");
 				using (var mob = new FileStream(mobPath, FileMode.Open, FileAccess.Read, FileShare.Read))
 				using (var r_mob = new BinaryReader(mob))
 				{
-				MobileName.Text = o.FileToOpen;
+					if (mob.Length < 4)
+						throw new EndOfStreamException("The mobile object file is truncated or corrupt.");
 
-				try
-				{
-				if (mob.Length < 4)
-				{
-					MessageBox.Show("The mobile object file is truncated or corrupt.",
-									"Error",
-									MessageBoxButtons.OK,
-									MessageBoxIcon.Error);
-					return;
-				}
+					data = r_mob.ReadUInt32();
+					if (data != 0x00000077)
+						throw new InvalidDataException("Object file format version mismatch!");
 
-				data = r_mob.ReadUInt32();
-				if (data != 0x00000077)
-				{
-					MessageBox.Show("Object file format version mismatch!",
-									"Error",
-									MessageBoxButtons.OK,
-									MessageBoxIcon.Error);
-					return;
-				}
+					data = r_mob.ReadUInt32(); // Not used, at least for now
+					data = r_mob.ReadUInt32(); // Not used, at least for now
+					data = r_mob.ReadUInt32(); // Proto ID
 
-				data = r_mob.ReadUInt32(); // Not used, at least for now
-				data = r_mob.ReadUInt32(); // Not used, at least for now
-
-				data = r_mob.ReadUInt32(); // Proto ID
-				for (int i = 0; i < Prototype.Items.Count; i++)
-				{
-					if (Prototype.Items[i].ToString().IndexOf("#" + data.ToString()) == Prototype.Items[i].ToString().Length - data.ToString().Length - 1) //!= -1
+					bool protoFound = false;
+					string protoSuffix = "#" + data.ToString();
+					for (int i = 0; i < Prototype.Items.Count; i++)
 					{
-						Prototype.SelectedIndex = i;
-						break;
+						if (Prototype.Items[i].ToString().EndsWith(protoSuffix, StringComparison.Ordinal))
+						{
+							Prototype.SelectedIndex = i;
+							protoFound = true;
+							break;
+						}
+					}
+					if (!protoFound)
+						throw new InvalidDataException("The mobile object uses a prototype ID (" + protoSuffix + ") that is not registered in PROTOS.TAB. Register the prototype or reload PROTOS.TAB before editing this object.");
+
+					MobileName.Text = o.FileToOpen;
+
+					data = r_mob.ReadUInt32(); // Not used, at least for now
+					data = r_mob.ReadUInt32(); // Not used, at least for now
+					data = r_mob.ReadUInt32(); // Not used, at least for now
+
+					MOB_GUID_BYTES = r_mob.ReadBytes(24); // GUID
+					if (MOB_GUID_BYTES.Length != 24)
+						throw new EndOfStreamException("The mobile object GUID is truncated.");
+
+					uint MOB_TYPE_F;
+					MOB_TYPE_F = r_mob.ReadUInt32(); // Type. Ignored due to being auto-set.
+					data_16 = r_mob.ReadUInt16(); // Number of properties. Ignored due to being auto-detected.
+
+					// Read the bitmap
+					// int BitmapSize = MobHelper.GetNumberofBitmapBlocks(GenHelper.GetMobileType(MobType.Text));
+					int BitmapSize = MobHelper.GetNumberofBitmapBlocks((MobType) MOB_TYPE_F);
+					int BitmapNoBytes = BitmapSize*4;
+					if (BitmapSize < 0 || r_mob.BaseStream.Position + BitmapNoBytes > r_mob.BaseStream.Length)
+						throw new EndOfStreamException();
+					var BitmapBytes = r_mob.ReadBytes(BitmapNoBytes);
+					if (BitmapBytes.Length != BitmapNoBytes)
+						throw new EndOfStreamException();
+					MOB_BITMAP = MobHelper.BytesToBitmap(BitmapBytes);
+
+					SetInterfaceState(true);
+
+					// Load properties
+					try
+					{
+						LOADING = true;
+						LoadMOB_Properties(r_mob, mobPath);
+						LOADING = false;
+					}
+					catch (Exception)
+					{
+						// Show an error message and unload the object in case
+						// there was a critical error parsing the properties.
+						LOADING = false;
+						MobileName.Text = "<NO OBJECT LOADED>";
+						SwitchOffCheckboxes();
+						SetInterfaceState(false);
+						MessageBox.Show(
+							"A critical error occurred trying to load this mobile object file. It means that this file contains properties that are not yet supported in ToEE World Builder (and, therefore, the file can't be loaded correctly). In order to avoid data corruption the loading of this mobile object has been canceled.",
+							"Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+						return;
 					}
 				}
-
-				data = r_mob.ReadUInt32(); // Not used, at least for now
-				data = r_mob.ReadUInt32(); // Not used, at least for now
-				data = r_mob.ReadUInt32(); // Not used, at least for now
-
-				MOB_GUID_BYTES = r_mob.ReadBytes(24); // GUID
-
-				uint MOB_TYPE_F;
-				MOB_TYPE_F = r_mob.ReadUInt32(); // Type. Ignored due to being auto-set.
-				data_16 = r_mob.ReadUInt16(); // Number of properties. Ignored due to being auto-detected.
-
-				// Read the bitmap
-				// int BitmapSize = MobHelper.GetNumberofBitmapBlocks(GenHelper.GetMobileType(MobType.Text));
-				int BitmapSize = MobHelper.GetNumberofBitmapBlocks((MobType) MOB_TYPE_F);
-				int BitmapNoBytes = BitmapSize*4;
-				if (BitmapSize < 0 || r_mob.BaseStream.Position + BitmapNoBytes > r_mob.BaseStream.Length)
-					throw new EndOfStreamException();
-				var BitmapBytes = r_mob.ReadBytes(BitmapNoBytes);
-				if (BitmapBytes.Length != BitmapNoBytes)
-					throw new EndOfStreamException();
-				MOB_BITMAP = MobHelper.BytesToBitmap(BitmapBytes);
-
-				SetInterfaceState(true);
-
-				// Load properties
-				try
-				{
-					LOADING = true;
-					LoadMOB_Properties(r_mob, mobPath);
-					LOADING = false;
-				}
-				catch (Exception)
-				{
-					// Show an error message and unload the object in case
-					// there was a critical error parsing the properties.
-					MessageBox.Show(
-						"A critical error occurred trying to load this mobile object file. It means that this file contains properties that are not yet supported in ToEE World Builder (and, therefore, the file can't be loaded correctly). In order to avoid data corruption the loading of this mobile object has been canceled.",
-						"Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-					LOADING = false;
-					MobileName.Text = "<NO OBJECT LOADED>";
-					SwitchOffCheckboxes();
-					SetInterfaceState(false);
-				}
-				}
-				catch (Exception)
-				{
-					MessageBox.Show("The mobile object file is truncated, corrupt or could not be read.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-					MobileName.Text = "<NO OBJECT LOADED>";
-					SwitchOffCheckboxes();
-					SetInterfaceState(false);
-				}
-				}
+			}
+			catch (Exception ex)
+			{
+				LOADING = false;
+				MobileName.Text = "<NO OBJECT LOADED>";
+				SwitchOffCheckboxes();
+				SetInterfaceState(false);
+				MessageBox.Show("The mobile object file is truncated, corrupt or could not be read.\n\n" + ex.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
 			}
 		}
 
@@ -2035,20 +2030,28 @@ namespace WorldBuilder.Forms
 			for (int i = 0; i < CONTAINER_INV_LIST_IDX; i++)
 			{
 				byte[] GUID = r_mob.ReadBytes(24);
+				if (GUID.Length != 24)
+					throw new EndOfStreamException();
 				string s_GUID = GenHelper.ConvertBytesToStringGuid(GUID);
 
+				string protoName = null;
 				try
 				{
-					var br = new BinaryReader(new FileStream("Mobiles\\" + s_GUID + ".mob", FileMode.Open));
-					br.BaseStream.Seek(0x0C, SeekOrigin.Begin);
-					short proto = br.ReadInt16(); //todo: everywhere else this is short
-					br.Close();
-					vChestInv.Items.Add(MobHelper.ProtoById[proto] + "\t\t\t\t" + s_GUID);
+					short proto;
+					using (var br = new BinaryReader(new FileStream(Path.Combine("Mobiles", s_GUID + ".mob"), FileMode.Open, FileAccess.Read, FileShare.Read)))
+					{
+						br.BaseStream.Seek(0x0C, SeekOrigin.Begin);
+						proto = br.ReadInt16(); //todo: everywhere else this is short
+					}
+					if (!MobHelper.ProtoById.TryGetValue(proto, out protoName))
+						protoName = "(UNKNOWN)";
 				}
 				catch (Exception)
 				{
 					MessageBox.Show("Error: Can't find the linked inventory mobile object file: \n" + s_GUID + ".mob", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 				}
+				if (protoName != null)
+					vChestInv.Items.Add(protoName + "\t\t\t\t" + s_GUID);
 			}
 
 			uint r_nument = r_mob.ReadUInt32();
@@ -2067,20 +2070,28 @@ namespace WorldBuilder.Forms
 			for (int i = 0; i < NPC_INV_LIST_IDX; i++)
 			{
 				byte[] GUID = r_mob.ReadBytes(24);
+				if (GUID.Length != 24)
+					throw new EndOfStreamException();
 				string s_GUID = GenHelper.ConvertBytesToStringGuid(GUID);
 
+				string protoName = null;
 				try
 				{
-					var br = new BinaryReader(new FileStream("Mobiles\\" + s_GUID + ".mob", FileMode.Open));
-					br.BaseStream.Seek(0x0C, SeekOrigin.Begin);
-					short proto = br.ReadInt16(); //todo: here mob proto was also int
-					br.Close();
-					vNpcInv.Items.Add(MobHelper.ProtoById[proto] + "\t\t\t\t" + s_GUID);
+					short proto;
+					using (var br = new BinaryReader(new FileStream(Path.Combine("Mobiles", s_GUID + ".mob"), FileMode.Open, FileAccess.Read, FileShare.Read)))
+					{
+						br.BaseStream.Seek(0x0C, SeekOrigin.Begin);
+						proto = br.ReadInt16(); //todo: here mob proto was also int
+					}
+					if (!MobHelper.ProtoById.TryGetValue(proto, out protoName))
+						protoName = "(UNKNOWN)";
 				}
 				catch (Exception)
 				{
 					MessageBox.Show("Error: Can't find the linked inventory mobile object file: \n" + s_GUID + ".mob", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 				}
+				if (protoName != null)
+					vNpcInv.Items.Add(protoName + "\t\t\t\t" + s_GUID);
 			}
 
 			uint r_nument = r_mob.ReadUInt32();
@@ -4566,6 +4577,79 @@ namespace WorldBuilder.Forms
 			return false;
 		}
 
+		private static bool ContainsBytes(byte[] haystack, byte[] needle)
+		{
+			if (haystack == null || needle == null || needle.Length == 0 || haystack.Length < needle.Length)
+				return false;
+			for (int i = 0; i <= haystack.Length - needle.Length; i++)
+			{
+				bool match = true;
+				for (int j = 0; j < needle.Length; j++)
+				{
+					if (haystack[i + j] != needle[j])
+					{
+						match = false;
+						break;
+					}
+				}
+				if (match)
+					return true;
+			}
+			return false;
+		}
+
+		private static bool IsMobReferencedByOtherParent(string mobObject)
+		{
+			if (!Helper.IsSafeFileName(mobObject))
+				return true;
+
+			string mobilesDir = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "Mobiles");
+			string childPath = Path.Combine(mobilesDir, mobObject + ".mob");
+			if (!File.Exists(childPath))
+				return false;
+
+			byte[] guidBytes = new byte[24];
+			try
+			{
+				using (var fs = new FileStream(childPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+				{
+					if (fs.Length < 0x1C + 24)
+						return true;
+					fs.Seek(0x1C, SeekOrigin.Begin);
+					int read = 0;
+					while (read < 24)
+					{
+						int n = fs.Read(guidBytes, read, 24 - read);
+						if (n <= 0)
+							return true;
+						read += n;
+					}
+				}
+
+				string[] mobFiles = Directory.GetFiles(mobilesDir, "*.mob");
+				foreach (string mobFile in mobFiles)
+				{
+					if (string.Equals(Path.GetFileName(mobFile), mobObject + ".mob", StringComparison.OrdinalIgnoreCase))
+						continue;
+					try
+					{
+						if (ContainsBytes(File.ReadAllBytes(mobFile), guidBytes))
+							return true;
+					}
+					catch (Exception)
+					{
+						// Ownership cannot be established; retain the child.
+						return true;
+					}
+				}
+			}
+			catch (Exception)
+			{
+				return true;
+			}
+			return false;
+		}
+
 		private void btnRemoveChestInv_Click(object sender, EventArgs e)
 		{
 			if (vChestInv.SelectedIndex == -1)
@@ -4594,7 +4678,8 @@ namespace WorldBuilder.Forms
 			}
 
 			if (pChestInvDel.Checked && Helper.IsSafeFileName(MOB_OBJECT) &&
-				!InventoryReferencesObject(vChestInv.Items, MOB_OBJECT))
+				!InventoryReferencesObject(vChestInv.Items, MOB_OBJECT) &&
+				!IsMobReferencedByOtherParent(MOB_OBJECT))
 			{
 				string child = Path.Combine("Mobiles", MOB_OBJECT + ".mob");
 				try
@@ -5003,7 +5088,8 @@ namespace WorldBuilder.Forms
 			}
 
 			if (pNpcInvDel.Checked && Helper.IsSafeFileName(MOB_OBJECT) &&
-				!InventoryReferencesObject(vNpcInv.Items, MOB_OBJECT))
+				!InventoryReferencesObject(vNpcInv.Items, MOB_OBJECT) &&
+				!IsMobReferencedByOtherParent(MOB_OBJECT))
 			{
 				string child = Path.Combine("Mobiles", MOB_OBJECT + ".mob");
 				try
@@ -5548,8 +5634,17 @@ namespace WorldBuilder.Forms
 						w_embed.Flush();
 					}
 
-					// Phase 4: delete the temporary object data file
-					File.Delete(tempobj);
+					// Phase 4: delete the temporary object data file after the append succeeded.
+					// Cleanup failure must not report the already-committed embed as failed.
+					try
+					{
+						if (File.Exists(tempobj))
+							File.Delete(tempobj);
+					}
+					catch (Exception ex)
+					{
+						MessageBox.Show("The object was embedded successfully, but the temporary object file could not be deleted:\n\n" + tempobj + "\n\n" + ex.Message + "\n\nYou can delete this file manually.", "Warning", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+					}
 
 					MessageBox.Show("Object embedded successfully.", "Done", MessageBoxButtons.OK, MessageBoxIcon.Information);
 				}
@@ -9013,6 +9108,11 @@ namespace WorldBuilder.Forms
 						btnDelObjects.Enabled = false;
 						btnResetTiles.Enabled = false;
 						tabSectorEd.Enabled = false;
+						if (AUTO_CALLBACK)
+						{
+							AUTO_CALLBACK = false;
+							chkAutoTile.Checked = true;
+						}
 						MessageBox.Show("The SVB file is truncated or corrupt and cannot be loaded. The sector is read-only until another sector is opened.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
 						return;
 					}
@@ -9051,6 +9151,11 @@ namespace WorldBuilder.Forms
 						btnDelObjects.Enabled = false;
 						btnResetTiles.Enabled = false;
 						tabSectorEd.Enabled = false;
+						if (AUTO_CALLBACK)
+						{
+							AUTO_CALLBACK = false;
+							chkAutoTile.Checked = true;
+						}
 						MessageBox.Show("The HSD file is truncated or corrupt and cannot be loaded. The sector is read-only until another sector is opened.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
 						return;
 					}
@@ -9301,6 +9406,9 @@ namespace WorldBuilder.Forms
 					w_sec.Flush();
 				}
 				ReplaceFileAtomically(tempSec, SecFile);
+				// SEC replacement is on disk; invalidate cached blocked-tile maps before
+				// any sidecar operation can fail and return early.
+				PathNodeHelper.ClearCache();
 
 				// Saving the SVB file
 				if (SVB_Bitmap.IndexOf("1") == -1 && cfgDelEmpty.Checked)
@@ -9349,7 +9457,6 @@ namespace WorldBuilder.Forms
 				return;
 			}
 
-			PathNodeHelper.ClearCache();
 			MessageBox.Show("Sector saved.", "Done", MessageBoxButtons.OK, MessageBoxIcon.Information);
 		}
 
@@ -10628,35 +10735,10 @@ namespace WorldBuilder.Forms
 
 		#region System Message Queue Processor
 
-		private bool INTEROP_POLLING_ENABLED = true;
-		private bool INTEROP_CLEANUP_WARNING_SHOWN = false;
-
-		private bool TryDeleteInteropFile()
-		{
-			try
-			{
-				if (File.Exists(MobHelper.InteropPath))
-					File.Delete(MobHelper.InteropPath);
-				return true;
-			}
-			catch (Exception)
-			{
-				INTEROP_POLLING_ENABLED = false;
-				if (!INTEROP_CLEANUP_WARNING_SHOWN)
-				{
-					INTEROP_CLEANUP_WARNING_SHOWN = true;
-					MessageBox.Show("The ToEE-to-WB Bridge file could not be cleared:\n\n" + MobHelper.InteropPath + "\n\nBridge message polling has been disabled. Remove the file or fix its permissions, then restart ToEE World Builder.", "Bridge cleanup failed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-				}
-				return false;
-			}
-		}
-
-		// The system message heartbeat, parsed every 1ms or so
-		// Must be maximally optimized in order not to screw things up
 		private void WM_SysMsg_Tick(object sender, EventArgs e)
 		{
 			// v2.0.0: Interoperability with ToEE console support
-			if (INTEROP_POLLING_ENABLED && File.Exists(MobHelper.InteropPath))
+			if (MobHelper.InteropPollingEnabled && File.Exists(MobHelper.InteropPath))
 			{
 				bool DATA_PASS_ON = false;
 				string wbl_data = "";
@@ -10672,6 +10754,9 @@ namespace WorldBuilder.Forms
 				}
 				if (!string.IsNullOrEmpty(wbl_data))
 				{
+					string rawInteropMessage = wbl_data;
+					if (!MobHelper.IsStaleInteropMessage(rawInteropMessage))
+					{
 					string[] wbl_data_arr = wbl_data.Split(' ');
 					wbl_data = "";
 					try
@@ -10686,7 +10771,7 @@ namespace WorldBuilder.Forms
 							}
 							else
 							{
-								TryDeleteInteropFile();
+								MobHelper.CompleteInteropMessage(rawInteropMessage);
 								MessageBox.Show("Please create or open an object first! (e.g. click 'New' or 'Open')", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 								return;
 							}
@@ -10702,7 +10787,7 @@ namespace WorldBuilder.Forms
 							}
 							else
 							{
-								TryDeleteInteropFile();
+								MobHelper.CompleteInteropMessage(rawInteropMessage);
 								MessageBox.Show("Please create or open an object first! (e.g. click 'New' or 'Open')", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 								return;
 							}
@@ -10716,7 +10801,7 @@ namespace WorldBuilder.Forms
 							}
 							else
 							{
-								TryDeleteInteropFile();
+								MobHelper.CompleteInteropMessage(rawInteropMessage);
 								MessageBox.Show("Please create a waypoints entry first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 								return;
 							}
@@ -10735,7 +10820,7 @@ namespace WorldBuilder.Forms
 							}
 							else
 							{
-								TryDeleteInteropFile();
+								MobHelper.CompleteInteropMessage(rawInteropMessage);
 								MessageBox.Show("Please create a waypoints entry first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 								return;
 							}
@@ -10750,7 +10835,7 @@ namespace WorldBuilder.Forms
 							}
 							else
 							{
-								TryDeleteInteropFile();
+								MobHelper.CompleteInteropMessage(rawInteropMessage);
 								MessageBox.Show("Please create a standpoints entry first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 								return;
 							}
@@ -10764,7 +10849,7 @@ namespace WorldBuilder.Forms
 							}
 							else
 							{
-								TryDeleteInteropFile();
+								MobHelper.CompleteInteropMessage(rawInteropMessage);
 								MessageBox.Show("Please create a standpoints entry first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 								return;
 							}
@@ -10778,7 +10863,7 @@ namespace WorldBuilder.Forms
 							}
 							else
 							{
-								TryDeleteInteropFile();
+								MobHelper.CompleteInteropMessage(rawInteropMessage);
 								MessageBox.Show("Please create a scout standpoint entry first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 								return;
 							}
@@ -10796,7 +10881,7 @@ namespace WorldBuilder.Forms
 							}
 							else
 							{
-								TryDeleteInteropFile();
+								MobHelper.CompleteInteropMessage(rawInteropMessage);
 								MessageBox.Show("Please open a jump point file first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 								return;
 							}
@@ -10806,18 +10891,12 @@ namespace WorldBuilder.Forms
 							break;
 					}
 					if (!DATA_PASS_ON)
-						TryDeleteInteropFile();
+						MobHelper.CompleteInteropMessage(rawInteropMessage);
 					}
 					catch (Exception)
 					{
-						try
-						{
-							if (File.Exists(MobHelper.InteropPath))
-								TryDeleteInteropFile();
-						}
-						catch (Exception)
-						{
-						}
+						MobHelper.CompleteInteropMessage(rawInteropMessage);
+					}
 					}
 				}
 			}

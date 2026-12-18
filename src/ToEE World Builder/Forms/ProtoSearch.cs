@@ -168,7 +168,19 @@ namespace WorldBuilder.Forms
 						continue;
 					string s_description;
 					if (!MobHelper.ProtoById.TryGetValue(proto_ID, out s_description))
+					{
 						s_description = "(UNKNOWN)";
+						string selectorSuffix = " -> #" + proto_ID.ToString();
+						for (int p = 0; p < protos.Count; p++)
+						{
+							string label = protos[p].ToString();
+							if (label.EndsWith(selectorSuffix, StringComparison.Ordinal))
+							{
+								s_description = label.Substring(0, label.Length - selectorSuffix.Length);
+								break;
+							}
+						}
+					}
 
 
 					//23 - name ID
@@ -303,7 +315,7 @@ namespace WorldBuilder.Forms
 					if (s_description.ToUpperInvariant().Contains(psDescriptionSearch.Text.ToUpperInvariant()) &&
 						s_Proto_ID.Contains(psProtoSearch.Text.ToUpperInvariant()))
 					{
-						lstResult.Items.Add(s_description + " -> #" + proto_details[0]);
+						lstResult.Items.Add(s_description + " -> #" + proto_ID.ToString());
 					}
 				}
 

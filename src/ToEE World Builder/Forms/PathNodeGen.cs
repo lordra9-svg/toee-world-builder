@@ -14,6 +14,7 @@ namespace WorldBuilder.Forms
 		private readonly Stopwatch progressTimer = new Stopwatch();
 		private readonly Tuple<ToolStripMenuItem, double>[] vicinitySwitch;
 		private bool isDirty;
+		private bool generationIncomplete;
 		private PathNodeCollection nodeCollection = new PathNodeCollection();
 		private double vicinity = 22d; // Tolerance for detecting neighboring nodes, in tiles (experimental, other possible values are 22.5 and 21.5)
 
@@ -43,6 +44,7 @@ namespace WorldBuilder.Forms
 			lstNodes.Items.Clear();
 			lstLinks.Items.Clear();
 			nodeCollection = PathNodeCollection.Read(OpenPND.FileName);
+			generationIncomplete = false;
 			foreach (PathNode node in nodeCollection.SortedValues)
 				lstNodes.Items.Add(node);
 			EnableInterface(true);
@@ -67,10 +69,18 @@ namespace WorldBuilder.Forms
 					return;
 			}
 
+			if (generationIncomplete)
+			{
+				if (MessageBox.Show("The current path node data was generated from truncated or unreadable sector data and may be incomplete. Save anyway?",
+									"Incomplete path node generation", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.No)
+					return;
+			}
+
 			SavePND.FileName = "pathnode.pnd";
 			if (SavePND.ShowDialog() != DialogResult.OK) return;
 
 			nodeCollection.Save(SavePND.FileName);
+			generationIncomplete = false;
 			MessageBox.Show("Path Node Data Saved.", "Done", MessageBoxButtons.OK, MessageBoxIcon.Information);
 		}
 
@@ -86,6 +96,7 @@ namespace WorldBuilder.Forms
 			lstNodes.Items.Clear();
 			lstLinks.Items.Clear();
 			nodeCollection = new PathNodeCollection();
+			generationIncomplete = false;
 			EnableInterface(true);
 		}
 
@@ -268,20 +279,25 @@ namespace WorldBuilder.Forms
 			if (autoGenDlg.ShowDialog() != DialogResult.OK || autoGenDlg.Step <= 0) return;
 
 			EnableInterface(false);
-			lstNodes.Items.Clear();
-			lstLinks.Items.Clear();
 			progressTimer.Start();
 			progressBar1.Visible = true;
 			try
 			{
-				nodeCollection = PathNodeCollection.AutoGenerate(autoGenDlg.FromX, autoGenDlg.ToX, autoGenDlg.FromY, autoGenDlg.ToY, autoGenDlg.Step, vicinity, OnAutoGenProgress);
+				PathNodeCollection generated = PathNodeCollection.AutoGenerate(autoGenDlg.FromX, autoGenDlg.ToX, autoGenDlg.FromY, autoGenDlg.ToY, autoGenDlg.Step, vicinity, OnAutoGenProgress);
+				generationIncomplete = PathNodeHelper.HasTruncatedSectorData;
+				nodeCollection = generated;
+				lstNodes.Items.Clear();
+				lstLinks.Items.Clear();
 				foreach (PathNode node in nodeCollection.SortedValues)
 					lstNodes.Items.Add(node);
-				MessageBox.Show("Automated generation complete."); //todo: there were some numbers here
+				if (generationIncomplete)
+					MessageBox.Show("Automated generation finished, but one or more sector files were truncated. The generated path nodes may be incomplete; review them before saving.", "Automated generation incomplete", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+				else
+					MessageBox.Show("Automated generation complete."); //todo: there were some numbers here
 			}
 			catch (Exception ex)
 			{
-				MessageBox.Show("Automated generation did not finish because a sector file could not be read.\n\n" + ex.Message + "\n\nReview the generated nodes before saving.", "Automated generation incomplete", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+				MessageBox.Show("Automated generation did not finish because a sector file could not be read.\n\n" + ex.Message + "\n\nThe previous path node data was left unchanged.", "Automated generation incomplete", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 			}
 			finally
 			{
@@ -303,16 +319,26 @@ namespace WorldBuilder.Forms
 			}
 		}
 
+		private void ConsumeBridgeMessage(string rawMessage)
+		{
+			MobHelper.CompleteInteropMessage(rawMessage);
+			if (MobHelper.InteropStaleMessage != null)
+				timer.Enabled = false;
+		}
+
 		private void OnTimerTick(object sender, EventArgs e)
 		{
 			// v2.0.0: Interoperability with ToEE console support
+			if (!MobHelper.InteropPollingEnabled) return;
 			if (!File.Exists(MobHelper.InteropPath)) return;
 
 			string worldBuilderLogData = null;
-			try { worldBuilderLogData = File.ReadLines(MobHelper.InteropPath).FirstOrDefault(); } catch {}
+			try { worldBuilderLogData = File.ReadLines(MobHelper.InteropPath).FirstOrDefault(); } catch { }
 			if (string.IsNullOrEmpty(worldBuilderLogData)) return;
+			if (MobHelper.IsStaleInteropMessage(worldBuilderLogData)) return;
 
-			string[] logPart = worldBuilderLogData.Split(' ');
+			string rawMessage = worldBuilderLogData;
+			string[] logPart = rawMessage.Split(' ');
 			switch (logPart[0])
 			{
 				case "PNDLOC": // location -> created path node
@@ -328,7 +354,7 @@ namespace WorldBuilder.Forms
 							MessageBox.Show("Please create a path node file first! (e.g. click 'New' or 'Open')",
 											"Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
 					}
-					try { File.Delete(MobHelper.InteropPath); } catch {}
+					ConsumeBridgeMessage(rawMessage);
 					return;
 			}
 		}

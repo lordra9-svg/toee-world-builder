@@ -9,6 +9,55 @@ namespace WorldBuilder.Helpers
 	{
 		public static string LastOpenedMob = ""; // v1.7.5s1: For Cerulean the Blue: a string of last opened MOB file
 		public static string InteropPath = "C:\\wb200_il.lri"; // interoperability support for v2.0.0
+		public static bool InteropPollingEnabled = true;
+		public static bool InteropCleanupWarningShown = false;
+		public static string InteropStaleMessage = null;
+
+		public static bool TryDeleteInteropFile()
+		{
+			try
+			{
+				if (File.Exists(InteropPath))
+					File.Delete(InteropPath);
+				return true;
+			}
+			catch (Exception ex)
+			{
+				if (!InteropCleanupWarningShown)
+				{
+					InteropCleanupWarningShown = true;
+					System.Windows.Forms.MessageBox.Show(
+						"The ToEE-to-WB Bridge file could not be removed:\n\n" + InteropPath +
+						"\n\nBridge message polling is limited or disabled until the file can be removed.\n\n" + ex.Message,
+						"Bridge cleanup failed",
+						System.Windows.Forms.MessageBoxButtons.OK,
+						System.Windows.Forms.MessageBoxIcon.Warning);
+				}
+				return false;
+			}
+		}
+
+		public static bool IsStaleInteropMessage(string message)
+		{
+			if (InteropStaleMessage == null || !string.Equals(InteropStaleMessage, message, StringComparison.Ordinal))
+				return false;
+			if (TryDeleteInteropFile())
+				InteropStaleMessage = null;
+			return true;
+		}
+
+		public static void CompleteInteropMessage(string message)
+		{
+			if (TryDeleteInteropFile())
+			{
+				if (string.Equals(InteropStaleMessage, message, StringComparison.Ordinal))
+					InteropStaleMessage = null;
+			}
+			else
+			{
+				InteropStaleMessage = message;
+			}
+		}
 		public static readonly Dictionary<short, string> ProtoById = new Dictionary<short, string>();
 		public static string SectorName = "NOT_DETECTED";
 		public static bool EmbedMode;
@@ -403,6 +452,8 @@ namespace WorldBuilder.Helpers
 			if (sa_mem_indexA > 0x1BFF) sa_mem_indexA = 0x1661;
 
 			string temp_path = sarc_path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+			string backup_path = sarc_path + "." + Guid.NewGuid().ToString("N") + ".bak";
+			bool targetExisted = File.Exists(sarc_path);
 			try
 			{
 				using (var sw = new StreamWriter(temp_path))
@@ -415,13 +466,43 @@ namespace WorldBuilder.Helpers
 					sw.Flush();
 				}
 
-				if (File.Exists(sarc_path))
-					File.Replace(temp_path, sarc_path, null);
+				if (targetExisted)
+				{
+					File.Replace(temp_path, sarc_path, backup_path);
+					try
+					{
+						if (File.Exists(backup_path))
+							File.Delete(backup_path);
+					}
+					catch (Exception)
+					{
+					}
+				}
 				else
+				{
 					File.Move(temp_path, sarc_path);
+				}
 			}
 			catch (Exception)
 			{
+				if (targetExisted)
+				{
+					try
+					{
+						if (!File.Exists(sarc_path))
+						{
+							if (File.Exists(backup_path))
+								File.Move(backup_path, sarc_path);
+						}
+						else if (File.Exists(backup_path))
+						{
+							File.Delete(backup_path);
+						}
+					}
+					catch (Exception)
+					{
+					}
+				}
 				try
 				{
 					if (File.Exists(temp_path))

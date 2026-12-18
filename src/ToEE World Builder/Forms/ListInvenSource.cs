@@ -9,10 +9,41 @@ namespace WorldBuilder.Forms
 	public partial class ListInvenSource : Form
 	{
 		public ArrayList ITEMS = new ArrayList();
+		private readonly ArrayList sourceItems = new ArrayList();
 
 		public ListInvenSource()
 		{
 			InitializeComponent();
+		}
+
+		private static bool TryResolveAmount(Random r, string param2, out string amount)
+		{
+			amount = "";
+			if (param2.IndexOf('-') == -1)
+			{
+				amount = param2;
+				return true;
+			}
+
+			string[] range = param2.Split('-');
+			int low, high;
+			if (range.Length != 2 || !int.TryParse(range[0], out low) || !int.TryParse(range[1], out high) || low > high)
+				return false;
+
+			if (low == high)
+			{
+				amount = low.ToString();
+				return true;
+			}
+
+			long span = (long)high - low + 1;
+			if (span <= 0)
+				return false;
+			long pick = low + (long)(r.NextDouble() * span);
+			if (pick > high)
+				pick = high;
+			amount = pick.ToString();
+			return true;
 		}
 
 		private void btnOK_Click(object sender, EventArgs e)
@@ -24,7 +55,9 @@ namespace WorldBuilder.Forms
 			if (lstInvSrc.SelectedIndex == -1)
 				return;
 
-			string inven = lstInvSrc.Items[lstInvSrc.SelectedIndex].ToString().Split('{', '}')[3].Split(':')[1].Trim();
+			if (lstInvSrc.SelectedIndex < 0 || lstInvSrc.SelectedIndex >= sourceItems.Count)
+				return;
+			string inven = sourceItems[lstInvSrc.SelectedIndex].ToString();
 			string[] i_Items = inven.Split(' ');
 
 			foreach (string item in i_Items)
@@ -52,65 +85,29 @@ namespace WorldBuilder.Forms
 					{
 						PROTO_ID = "7003";
 
-						if (param2.IndexOf("-") == -1)
-							AMOUNT = param2;
-						else
-						{
-							// Random amount
-							int low, high;
-							string[] range = param2.Split('-');
-							if (range.Length < 2 || !int.TryParse(range[0], out low) || !int.TryParse(range[1], out high) || low > high)
-								continue;
-							AMOUNT = r.Next(low, high + 1).ToString();
-						}
+						if (!TryResolveAmount(r, param2, out AMOUNT))
+							continue;
 					}
 					else if (param1 == "gold")
 					{
 						PROTO_ID = "7002";
 
-						if (param2.IndexOf("-") == -1)
-							AMOUNT = param2;
-						else
-						{
-							// Random amount
-							int low, high;
-							string[] range = param2.Split('-');
-							if (range.Length < 2 || !int.TryParse(range[0], out low) || !int.TryParse(range[1], out high) || low > high)
-								continue;
-							AMOUNT = r.Next(low, high + 1).ToString();
-						}
+						if (!TryResolveAmount(r, param2, out AMOUNT))
+							continue;
 					}
 					else if (param1 == "silver")
 					{
 						PROTO_ID = "7001";
 
-						if (param2.IndexOf("-") == -1)
-							AMOUNT = param2;
-						else
-						{
-							// Random amount
-							int low, high;
-							string[] range = param2.Split('-');
-							if (range.Length < 2 || !int.TryParse(range[0], out low) || !int.TryParse(range[1], out high) || low > high)
-								continue;
-							AMOUNT = r.Next(low, high + 1).ToString();
-						}
+						if (!TryResolveAmount(r, param2, out AMOUNT))
+							continue;
 					}
 					else if (param1 == "copper")
 					{
 						PROTO_ID = "7000";
 
-						if (param2.IndexOf("-") == -1)
-							AMOUNT = param2;
-						else
-						{
-							// Random amount
-							int low, high;
-							string[] range = param2.Split('-');
-							if (range.Length < 2 || !int.TryParse(range[0], out low) || !int.TryParse(range[1], out high) || low > high)
-								continue;
-							AMOUNT = r.Next(low, high + 1).ToString();
-						}
+						if (!TryResolveAmount(r, param2, out AMOUNT))
+							continue;
 					}
 					else
 					{
@@ -145,15 +142,30 @@ namespace WorldBuilder.Forms
 			if (!File.Exists(path))
 				return;
 
+			lstInvSrc.Items.Clear();
+			sourceItems.Clear();
 			using (var sr = new StreamReader(path))
 			{
 				string str = "";
 
 				while ((str = sr.ReadLine()) != null)
 				{
-					if (str.Trim().Length > 1)
-						if ((str[0] == '{') && (str[str.Length - 1] == '}'))
-							lstInvSrc.Items.Add(str);
+					string line = str.Trim();
+					if (line.Length <= 1 || line[0] != '{' || line[line.Length - 1] != '}')
+						continue;
+
+					string[] recordParts = line.Split('{', '}');
+					if (recordParts.Length < 4)
+						continue;
+					string[] fieldParts = recordParts[3].Split(':');
+					if (fieldParts.Length < 2)
+						continue;
+					string itemField = fieldParts[1].Trim();
+					if (itemField.Length == 0)
+						continue;
+
+					sourceItems.Add(itemField);
+					lstInvSrc.Items.Add(line);
 				}
 			}
 		}

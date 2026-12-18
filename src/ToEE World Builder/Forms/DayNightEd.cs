@@ -67,6 +67,25 @@ namespace WorldBuilder.Forms
 
 		private const int NXD_SIZE = 68;
 
+		private void SetEditorEnabled(bool enabled)
+		{
+			btnAddNXD.Enabled = enabled;
+			btnDeleteNXD.Enabled = enabled;
+			btnUpdateNXD.Enabled = enabled;
+			btnSaveNXD.Enabled = enabled;
+			DefMap.Enabled = enabled;
+			DayX.Enabled = enabled;
+			DayY.Enabled = enabled;
+			DayOfsX.Enabled = enabled;
+			DayOfsY.Enabled = enabled;
+			DayMap.Enabled = enabled;
+			NightX.Enabled = enabled;
+			NightY.Enabled = enabled;
+			NightOfsX.Enabled = enabled;
+			NightOfsY.Enabled = enabled;
+			NightMap.Enabled = enabled;
+		}
+
 		private void btnOpenNXD_Click(object sender, EventArgs e)
 		{
 			if (openFileDialog1.ShowDialog() == DialogResult.OK)
@@ -91,27 +110,14 @@ namespace WorldBuilder.Forms
 					}
 
 					nxd_file = openFileDialog1.FileName;
-					btnAddNXD.Enabled = true;
-					btnDeleteNXD.Enabled = true;
-					btnUpdateNXD.Enabled = true;
-					btnSaveNXD.Enabled = true;
-					DefMap.Enabled = true;
-					DayX.Enabled = true;
-					DayY.Enabled = true;
-					DayOfsX.Enabled = true;
-					DayOfsY.Enabled = true;
-					DayMap.Enabled = true;
-					NightX.Enabled = true;
-					NightY.Enabled = true;
-					NightOfsX.Enabled = true;
-					NightOfsY.Enabled = true;
-					NightMap.Enabled = true;
+					SetEditorEnabled(true);
 				}
 				catch (Exception)
 				{
 					nxd_nodes.Clear();
 					lstMOBs.Items.Clear();
 					nxd_file = "";
+					SetEditorEnabled(false);
 					MessageBox.Show("Failed to read the transition file. The file may be corrupt or inaccessible.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
 				}
 			}
@@ -255,76 +261,87 @@ namespace WorldBuilder.Forms
 			return true;
 		}
 
+		private void ConsumeBridgeMessage(string rawMessage)
+		{
+			MobHelper.CompleteInteropMessage(rawMessage);
+			if (MobHelper.InteropStaleMessage != null)
+				tmrDNE.Enabled = false;
+		}
+
 		private void tmrDNE_Tick(object sender, EventArgs e)
 		{
 			// v2.0.0: Interoperability with ToEE console support
-			if (File.Exists(MobHelper.InteropPath))
-			{
-				string wbl_data = "";
-				bool DATA_PASS_ON = false;
-				try
-				{
-					using (var sr = new StreamReader(MobHelper.InteropPath))
-						wbl_data = sr.ReadLine();
-				}
-				catch (Exception)
-				{
-				}
-				if (!string.IsNullOrEmpty(wbl_data))
-				{
-					string[] wbl_data_arr = wbl_data.Split(' ');
-					wbl_data = "";
-					switch (wbl_data_arr[0])
-					{
-						case "DAYLOC": // location -> day node
-							if (wbl_data_arr.Length >= 4)
-							{
-								if (DayX.Enabled)
-								{
-									try { File.Delete(MobHelper.InteropPath); } catch (Exception) { }
-									DayX.Text = wbl_data_arr[1];
-									DayY.Text = wbl_data_arr[2];
-									DayMap.Text = wbl_data_arr[3];
-									return;
-								}
-								else
-								{
-									try { File.Delete(MobHelper.InteropPath); } catch (Exception) { }
-									MessageBox.Show("Please open a transition file first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-									return;
-								}
-							}
-							DATA_PASS_ON = true;
-							break;
-						case "NGTLOC": // location -> night node
-							if (wbl_data_arr.Length >= 4)
-							{
-								if (NightX.Enabled)
-								{
-									try { File.Delete(MobHelper.InteropPath); } catch (Exception) { }
-									NightX.Text = wbl_data_arr[1];
-									NightY.Text = wbl_data_arr[2];
-									NightMap.Text = wbl_data_arr[3];
-									return;
-								}
-								else
-								{
-									try { File.Delete(MobHelper.InteropPath); } catch (Exception) { }
-									MessageBox.Show("Please open a transition file first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-									return;
-								}
-							}
-							DATA_PASS_ON = true;
-							break;
-						default:
-							DATA_PASS_ON = true;
-							break;
-					}
+			if (!MobHelper.InteropPollingEnabled)
+				return;
+			if (!File.Exists(MobHelper.InteropPath))
+				return;
 
-					if (!DATA_PASS_ON)
-						try { File.Delete(MobHelper.InteropPath); } catch (Exception) { }
-				}
+			string wbl_data = "";
+			try
+			{
+				using (var sr = new StreamReader(MobHelper.InteropPath))
+					wbl_data = sr.ReadLine();
 			}
+			catch (Exception)
+			{
+			}
+			if (string.IsNullOrEmpty(wbl_data))
+				return;
+			if (MobHelper.IsStaleInteropMessage(wbl_data))
+				return;
+
+			string rawMessage = wbl_data;
+			string[] wbl_data_arr = rawMessage.Split(' ');
+			bool DATA_PASS_ON = false;
+			switch (wbl_data_arr[0])
+			{
+				case "DAYLOC": // location -> day node
+					if (wbl_data_arr.Length >= 4)
+					{
+						if (DayX.Enabled)
+						{
+							ConsumeBridgeMessage(rawMessage);
+							DayX.Text = wbl_data_arr[1];
+							DayY.Text = wbl_data_arr[2];
+							DayMap.Text = wbl_data_arr[3];
+							return;
+						}
+						else
+						{
+							ConsumeBridgeMessage(rawMessage);
+							MessageBox.Show("Please open a transition file first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+							return;
+						}
+					}
+					DATA_PASS_ON = true;
+					break;
+				case "NGTLOC": // location -> night node
+					if (wbl_data_arr.Length >= 4)
+					{
+						if (NightX.Enabled)
+						{
+							ConsumeBridgeMessage(rawMessage);
+							NightX.Text = wbl_data_arr[1];
+							NightY.Text = wbl_data_arr[2];
+							NightMap.Text = wbl_data_arr[3];
+							return;
+						}
+						else
+						{
+							ConsumeBridgeMessage(rawMessage);
+							MessageBox.Show("Please open a transition file first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+							return;
+						}
+					}
+					DATA_PASS_ON = true;
+					break;
+				default:
+					DATA_PASS_ON = true;
+					break;
+			}
+
+			if (!DATA_PASS_ON)
+				ConsumeBridgeMessage(rawMessage);
 		}
 
 		private void DayNightEd_Load(object sender, EventArgs e)

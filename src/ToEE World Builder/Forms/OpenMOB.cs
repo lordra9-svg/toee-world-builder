@@ -14,6 +14,7 @@ namespace WorldBuilder.Forms
 		public OpenMOB()
 		{
 			InitializeComponent();
+			btnOpen.DialogResult = DialogResult.None;
 		}
 
 		private void OpenMOB_Load(object sender, EventArgs e)
@@ -78,8 +79,20 @@ namespace WorldBuilder.Forms
 			}
 		}
 
+		private bool IsSelectedMobKnown(out string[] fields)
+		{
+			fields = null;
+			if (MOB_LIST.SelectedIndex == -1)
+				return false;
+			fields = MOB_LIST.Items[MOB_LIST.SelectedIndex].ToString().Split('\t');
+			if (fields.Length < 5 || !Helper.IsSafeFileName(fields[0]))
+				return false;
+			return fields[4] != "(UNKNOWN)";
+		}
+
 		private void MOB_LIST_SelectedIndexChanged(object sender, EventArgs e)
 		{
+			string[] fields;
 			if (MOB_LIST.SelectedIndex == -1)
 			{
 				btnOpen.Enabled = false;
@@ -87,23 +100,29 @@ namespace WorldBuilder.Forms
 			}
 			else
 			{
-				btnOpen.Enabled = true;
+				btnOpen.Enabled = IsSelectedMobKnown(out fields);
 				btnDeleteMOB.Enabled = true;
 			}
 		}
 
 		private void btnOpen_Click(object sender, EventArgs e)
 		{
-			if (MOB_LIST.SelectedIndex == -1)
+			string[] fields;
+			if (MOB_LIST.SelectedIndex == -1 || !IsSelectedMobKnown(out fields))
+			{
+				this.DialogResult = DialogResult.None;
 				return;
+			}
 
 			MobHelper.LastOpenedMob = MOB_LIST.Items[MOB_LIST.SelectedIndex].ToString();
-			FileToOpen = MOB_LIST.Items[MOB_LIST.SelectedIndex].ToString().Split('\t')[0];
+			FileToOpen = fields[0];
+			this.DialogResult = DialogResult.OK;
 		}
 
 		private void chkForce_CheckedChanged(object sender, EventArgs e)
 		{
-			btnOpen.Enabled = MOB_LIST.SelectedIndex != -1;
+			string[] fields;
+			btnOpen.Enabled = IsSelectedMobKnown(out fields);
 		}
 
 		private void btnDeleteMOB_Click(object sender, EventArgs e)

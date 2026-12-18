@@ -17,6 +17,7 @@ namespace WorldBuilder.Forms
 		public CreateNewSector()
 		{
 			InitializeComponent();
+			btnOK.DialogResult = DialogResult.None;
 		}
 
 		private void btnOK_Click(object sender, EventArgs e)
@@ -30,6 +31,7 @@ namespace WorldBuilder.Forms
 					MessageBox.Show("Illegal object coordinates entered! X must be in range [0..16383] and Y in range [0..4095].",
 									"Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 					FileToOpen = "";
+					this.DialogResult = DialogResult.None;
 					return;
 				}
 
@@ -44,6 +46,7 @@ namespace WorldBuilder.Forms
 					MessageBox.Show("Illegal value entered for sector coordinates! (Note: in ToEE the sector coordinates usually don't go past 15)",
 									"Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 					FileToOpen = "";
+					this.DialogResult = DialogResult.None;
 					return;
 				}
 
@@ -55,8 +58,14 @@ namespace WorldBuilder.Forms
 			{
 				if (MessageBox.Show("Warning: the sector file you specified already exists. It will be overwritten. Are you sure you want to continue?",
 									"Please confirm operation", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.No)
+				{
 					FileToOpen = "";
+					this.DialogResult = DialogResult.None;
+					return;
+				}
 			}
+
+			this.DialogResult = DialogResult.OK;
 		}
 	}
 }
