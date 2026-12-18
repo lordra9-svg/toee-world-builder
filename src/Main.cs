@@ -12824,14 +12824,21 @@ namespace ToEE_World_Builder
 								// We could not read the original message to establish a baseline
 								// (for example, a lock blocked both reading and deletion).  Do not
 								// mistake an unreadable file for a newly arrived message or delete
-								// an unidentified file; keep polling disabled and require the user
-								// to remove it explicitly.
+								// an unidentified file; keep polling disabled unless the operator
+								// explicitly chooses to keep/adopt the current file as pending work.
 								INTEROP_POLLING_ENABLED = false;
-								if (MessageBox.Show("The existing ToEE-to-WB Bridge file could not be read to verify whether it is the stale message.\n\n" + Helper.InteropPath + "\n\nBridge message polling is disabled. Remove this file manually, then choose Retry.", "Bridge cleanup failed", MessageBoxButtons.RetryCancel, MessageBoxIcon.Warning) != DialogResult.Retry)
+								DialogResult unreadableChoice = MessageBox.Show("The existing ToEE-to-WB Bridge file could not be read to verify whether it is the stale message.\n\n" + Helper.InteropPath + "\n\nRemove this file manually and choose Retry. Choose Ignore to keep the current file as a pending Bridge message and enable polling. Choose Abort to leave polling disabled.", "Bridge cleanup failed", MessageBoxButtons.AbortRetryIgnore, MessageBoxIcon.Warning);
+								if (unreadableChoice == DialogResult.Ignore)
+								{
+									INTEROP_POLLING_ENABLED = true;
 									break;
-								continue;
+								}
+								if (unreadableChoice == DialogResult.Retry)
+									continue;
+								break;
 							}
 							bool sameStaleFile = false;
+							bool comparisonFailed = false;
 							try
 							{
 								FileInfo currentInfo = new FileInfo(Helper.InteropPath);
@@ -12852,6 +12859,22 @@ namespace ToEE_World_Builder
 							}
 							catch (Exception)
 							{
+								comparisonFailed = true;
+							}
+							if (comparisonFailed)
+							{
+								// A read failure during comparison is not evidence of a new
+								// message.  Keep polling disabled and report the unverified file.
+								INTEROP_POLLING_ENABLED = false;
+								DialogResult unreadableChoice = MessageBox.Show("The existing ToEE-to-WB Bridge file could not be read to verify whether it is the stale message.\n\n" + Helper.InteropPath + "\n\nRemove this file manually and choose Retry. Choose Ignore to keep the current file as a pending Bridge message and enable polling. Choose Abort to leave polling disabled.", "Bridge cleanup failed", MessageBoxButtons.AbortRetryIgnore, MessageBoxIcon.Warning);
+								if (unreadableChoice == DialogResult.Ignore)
+								{
+									INTEROP_POLLING_ENABLED = true;
+									break;
+								}
+								if (unreadableChoice == DialogResult.Retry)
+									continue;
+								break;
 							}
 							if (!sameStaleFile)
 							{
@@ -23220,8 +23243,11 @@ namespace ToEE_World_Builder
 
 			string mob_target = Path.Combine("Mobiles", guid + ".mob");
 
-			// The MOB target already exists
-			if (File.Exists(mob_target))
+			// The MOB target already exists.  Record this decision once: if it did
+			// not exist at confirmation, never overwrite a file another editor
+			// publishes while we stage the temporary extraction file.
+			bool mob_target_existed = File.Exists(mob_target);
+			if (mob_target_existed)
 			{
 				if (MessageBox.Show("Warning: the MOB file with the following GUID already exists:\n" + guid + ".mob" + "\n\nAre you sure you want to extract the new MOB, thus overwriting the old one?", "The MOB Target Already Exists", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
 					return;
@@ -23239,7 +23265,25 @@ namespace ToEE_World_Builder
 						mob_ex.Write((byte)Helper.SectorObjects[(int)ptr]);
 					mob_ex.Flush();
 				}
-				ReplaceFileAtomically(mob_temp, mob_target);
+				if (mob_target_existed)
+				{
+					ReplaceFileAtomically(mob_temp, mob_target);
+				}
+				else
+				{
+					try
+					{
+						// Non-overwriting move: if another editor creates this target
+						// while extraction is staged, fail instead of replacing it.
+						File.Move(mob_temp, mob_target);
+					}
+					catch (IOException)
+					{
+						if (File.Exists(mob_target))
+							throw new IOException("The destination MOB file appeared while extraction was in progress and was not overwritten. Extract again if you want to replace it.");
+						throw;
+					}
+				}
 			}
 			catch (Exception ex)
 			{
