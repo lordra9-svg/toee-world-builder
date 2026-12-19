@@ -737,14 +737,16 @@ namespace ToEE_World_Builder
                         case "LGTLOC": // location -> light coords
                             if (PriX.Enabled)
                             {
-                                File.Delete(Helper.InteropPath);
+                                if (!Helper.TryDeleteInteropFile())
+                                    return;
                                 PriX.Text = wbl_data_arr[1];
                                 PriY.Text = wbl_data_arr[2];
                                 return;
                             }
                             else
                             {
-                                File.Delete(Helper.InteropPath);
+                                if (!Helper.TryDeleteInteropFile())
+                                    return;
                                 MessageBox.Show("Please open a sector file in the light editor first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                                 return;
                             }
@@ -754,7 +756,7 @@ namespace ToEE_World_Builder
                     }
 
                     if (!DATA_PASS_ON)
-                        File.Delete(Helper.InteropPath);
+                        Helper.TryDeleteInteropFile();
                 }
             }
         }

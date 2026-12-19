@@ -91,6 +91,27 @@ namespace ToEE_World_Builder
 
         public static string InteropPath = "C:\\wb200_il.lri"; // interoperability support for v2.0.0
         public static bool InteropPollingEnabled = true;
+        public static bool InteropDeleteWarningShown = false;
+
+        public static bool TryDeleteInteropFile()
+        {
+            try
+            {
+                if (File.Exists(InteropPath))
+                    File.Delete(InteropPath);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                InteropPollingEnabled = false;
+                if (!InteropDeleteWarningShown)
+                {
+                    InteropDeleteWarningShown = true;
+                    System.Windows.Forms.MessageBox.Show("The ToEE-to-WB Bridge file could not be cleared:\n\n" + InteropPath + "\n\n" + ex.Message + "\n\nBridge message polling has been disabled. Remove the file or fix its permissions, then restart ToEE World Builder.", "Bridge cleanup failed", System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Warning);
+                }
+                return false;
+            }
+        }
 
         public static Hashtable Proto_By_ID = new Hashtable();
         public static string SectorName = "NOT_DETECTED";

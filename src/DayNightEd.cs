@@ -257,7 +257,8 @@ namespace ToEE_World_Builder
                         case "DAYLOC": // location -> day node
                             if (DayX.Enabled)
                             {
-                                File.Delete(Helper.InteropPath);
+                                if (!Helper.TryDeleteInteropFile())
+                                    return;
                                 DayX.Text = wbl_data_arr[1];
                                 DayY.Text = wbl_data_arr[2];
                                 DayMap.Text = wbl_data_arr[3];
@@ -265,14 +266,16 @@ namespace ToEE_World_Builder
                             }
                             else
                             {
-                                File.Delete(Helper.InteropPath);
+                                if (!Helper.TryDeleteInteropFile())
+                                    return;
                                 MessageBox.Show("Please open a transition file first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                                 return;
                             }
                         case "NGTLOC": // location -> night node
                             if (NightX.Enabled)
                             {
-                                File.Delete(Helper.InteropPath);
+                                if (!Helper.TryDeleteInteropFile())
+                                    return;
                                 NightX.Text = wbl_data_arr[1];
                                 NightY.Text = wbl_data_arr[2];
                                 NightMap.Text = wbl_data_arr[3];
@@ -280,7 +283,8 @@ namespace ToEE_World_Builder
                             }
                             else
                             {
-                                File.Delete(Helper.InteropPath);
+                                if (!Helper.TryDeleteInteropFile())
+                                    return;
                                 MessageBox.Show("Please open a transition file first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                                 return;
                             }
@@ -290,7 +294,7 @@ namespace ToEE_World_Builder
                     }
 
                     if (!DATA_PASS_ON)
-                        File.Delete(Helper.InteropPath);
+                        Helper.TryDeleteInteropFile();
                 }
             }
         }

@@ -1253,7 +1253,8 @@ namespace ToEE_World_Builder
                         case "PNDLOC": // location -> created path node
                             if (btnAddNode.Enabled)
                             {
-                                File.Delete(Helper.InteropPath);
+                                if (!Helper.TryDeleteInteropFile())
+                                    return;
                                 NodeX.Text = wbl_data_arr[1];
                                 NodeY.Text = wbl_data_arr[2];
                                 btnAddNode_Click(null, null);
@@ -1261,7 +1262,8 @@ namespace ToEE_World_Builder
                             }
                             else
                             {
-                                File.Delete(Helper.InteropPath);
+                                if (!Helper.TryDeleteInteropFile())
+                                    return;
                                 MessageBox.Show("Please create a path node file first! (e.g. click 'New' or 'Open')", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                                 return;
                             }
@@ -1272,7 +1274,7 @@ namespace ToEE_World_Builder
                     }
 
                     if (!DATA_PASS_ON)
-                        File.Delete(Helper.InteropPath);
+                        Helper.TryDeleteInteropFile();
                 }
             }
         }

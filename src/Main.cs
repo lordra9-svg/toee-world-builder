@@ -12868,13 +12868,20 @@ namespace ToEE_World_Builder
 						{
 							string preservedPath = TryRestoreClaimedBridgeFile(claimPath);
 							INTEROP_POLLING_ENABLED = false;
-							DialogResult unreadableChoice = MessageBox.Show("The existing ToEE-to-WB Bridge file could not be read to verify whether it is the stale message.\n\n" + Helper.InteropPath + (preservedPath == null ? "" : "\n\nThe unverified Bridge file was preserved at:\n\n" + preservedPath) + "\n\nRemove this file manually and choose Retry. Choose Ignore to keep the current file as a pending Bridge message and enable polling. Choose Abort to leave polling disabled.", "Bridge cleanup failed", MessageBoxButtons.AbortRetryIgnore, MessageBoxIcon.Warning);
-							if (unreadableChoice == DialogResult.Ignore)
+							if (preservedPath == null)
 							{
-								INTEROP_POLLING_ENABLED = true;
+								DialogResult unreadableChoice = MessageBox.Show("The existing ToEE-to-WB Bridge file could not be read to verify whether it is the stale message.\n\n" + Helper.InteropPath + "\n\nRemove this file manually and choose Retry. Choose Ignore to keep the current file as a pending Bridge message and enable polling. Choose Abort to leave polling disabled.", "Bridge cleanup failed", MessageBoxButtons.AbortRetryIgnore, MessageBoxIcon.Warning);
+								if (unreadableChoice == DialogResult.Ignore)
+								{
+									INTEROP_POLLING_ENABLED = true;
+									break;
+								}
+								if (unreadableChoice == DialogResult.Retry)
+									continue;
 								break;
 							}
-							if (unreadableChoice == DialogResult.Retry)
+							DialogResult preservedChoice = MessageBox.Show("The existing ToEE-to-WB Bridge file could not be read to verify whether it is the stale message.\n\nThe unverified Bridge file was preserved at:\n\n" + preservedPath + "\n\nReturn that file to:\n\n" + Helper.InteropPath + "\n\nor remove it manually, then choose Retry. Choose Cancel to leave polling disabled.", "Bridge cleanup failed", MessageBoxButtons.RetryCancel, MessageBoxIcon.Warning);
+							if (preservedChoice == DialogResult.Retry)
 								continue;
 							break;
 						}
@@ -13582,8 +13589,9 @@ namespace ToEE_World_Builder
 						}
 						else if (File.Exists(backup_target))
 						{
-							// The replacement is complete; the backup only holds the old copy.
-							File.Delete(backup_target);
+							// A file now occupies the target path; keep the previous file's
+							// backup instead of deleting the only recoverable copy.
+							restoreError = "Another file now occupies the target path; the previous file was not restored.";
 						}
 					}
 					catch (Exception restoreEx)
@@ -17427,14 +17435,29 @@ namespace ToEE_World_Builder
 			if (IS_MONEY)
 				ProtoName += " (" + tChestMoneyAmt.Text + ")";
 
+			bool useChestInvSlot = pChestInvSlot.Checked;
+			int chestSlotValue = 0;
+			if (useChestInvSlot && !Int32.TryParse(vChestInvSlot.Text, out chestSlotValue))
+			{
+				MessageBox.Show("The specific inventory slot must be a whole number.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+				return InventoryAddResult.Refused;
+			}
+			UInt32 chestMoneyValue = 0;
+			if (IS_MONEY && !UInt32.TryParse(tChestMoneyAmt.Text, out chestMoneyValue))
+			{
+				MessageBox.Show("The money quantity must be a non-negative whole number.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+				return InventoryAddResult.Refused;
+			}
+
 			// + Generate a mobile object for the given item +
 			string ITEM_GUID = "";
 			byte[] ITEM_GUID_BYTES = new byte[24];
 			Helper.MOB_GenerateGUID(out ITEM_GUID, out ITEM_GUID_BYTES);
 			ProtoName += "\t\t\t\t" + ITEM_GUID;
 
-			FileStream mob = new FileStream("Mobiles\\"+ITEM_GUID+".mob", FileMode.Create);
-			BinaryWriter w_mob = new BinaryWriter(mob);
+			using (FileStream mob = new FileStream("Mobiles\\"+ITEM_GUID+".mob", FileMode.Create))
+			using (BinaryWriter w_mob = new BinaryWriter(mob))
+			{
 
 			Int16 proto = Int16.Parse(ChestInvProtos.Text.Split('#')[1]);
 
@@ -17472,17 +17495,14 @@ namespace ToEE_World_Builder
 			w_mob.Write((byte)0x01);
 			w_mob.Write(MOB_GUID_BYTES);
 			// obj_f_item_inv_slot
-			bool useChestInvSlot = pChestInvSlot.Checked;
 			if (!useChestInvSlot)
 				w_mob.Write((Int32)vChestInv.Items.Count);
 			else
-				w_mob.Write(Int32.Parse(vChestInvSlot.Text));
+				w_mob.Write(chestSlotValue);
 			// obj_f_money_quantity
 			if (IS_MONEY)
-				w_mob.Write(UInt32.Parse(tChestMoneyAmt.Text));
-
-			w_mob.Close();
-			mob.Close();
+				w_mob.Write(chestMoneyValue);
+			}
 			// - Generate a mobile object for the given item -
 
 			vChestInv.Items.Add(ProtoName);
@@ -17779,14 +17799,29 @@ namespace ToEE_World_Builder
 			if (IS_MONEY)
 				ProtoName += " (" + tNpcMoneyAmt.Text + ")";
 
+			bool useNpcInvSlot = pNpcInvSlot.Checked;
+			int npcSlotValue = 0;
+			if (useNpcInvSlot && !Int32.TryParse(vNpcInvSlot.Text, out npcSlotValue))
+			{
+				MessageBox.Show("The specific inventory slot must be a whole number.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+				return InventoryAddResult.Refused;
+			}
+			UInt32 npcMoneyValue = 0;
+			if (IS_MONEY && !UInt32.TryParse(tNpcMoneyAmt.Text, out npcMoneyValue))
+			{
+				MessageBox.Show("The money quantity must be a non-negative whole number.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+				return InventoryAddResult.Refused;
+			}
+
 			// + Generate a mobile object for the given item +
 			string ITEM_GUID = "";
 			byte[] ITEM_GUID_BYTES = new byte[24];
 			Helper.MOB_GenerateGUID(out ITEM_GUID, out ITEM_GUID_BYTES);
 			ProtoName += "\t\t\t\t" + ITEM_GUID;
 
-			FileStream mob = new FileStream("Mobiles\\"+ITEM_GUID+".mob", FileMode.Create);
-			BinaryWriter w_mob = new BinaryWriter(mob);
+			using (FileStream mob = new FileStream("Mobiles\\"+ITEM_GUID+".mob", FileMode.Create))
+			using (BinaryWriter w_mob = new BinaryWriter(mob))
+			{
 
 			Int16 proto = Int16.Parse(NpcInvProtos.Text.Split('#')[1]);
 
@@ -17824,17 +17859,14 @@ namespace ToEE_World_Builder
 			w_mob.Write((byte)0x01);
 			w_mob.Write(MOB_GUID_BYTES);
 			// obj_f_item_inv_slot
-			bool useNpcInvSlot = pNpcInvSlot.Checked;
 			if (!useNpcInvSlot)
 				w_mob.Write((Int32)vNpcInv.Items.Count);
 			else
-				w_mob.Write(Int32.Parse(vNpcInvSlot.Text));
+				w_mob.Write(npcSlotValue);
 			// obj_f_money_quantity
 			if (IS_MONEY)
-				w_mob.Write(UInt32.Parse(tNpcMoneyAmt.Text));
-
-			w_mob.Close();
-			mob.Close();
+				w_mob.Write(npcMoneyValue);
+			}
 			// - Generate a mobile object for the given item -
 
 			vNpcInv.Items.Add(ProtoName);	
@@ -21129,6 +21161,9 @@ namespace ToEE_World_Builder
 		{
 			// leading byte + header (12) + GUIDs (24 each) + post structure
 			EnsureBytes(pos, 13, payloadEnd);
+			uint headerLinkedCount = ReadUInt32LE(data, pos + 5);
+			if (headerLinkedCount != linkedCount)
+				throw new Exception("Linked inventory count does not match the inventory array header.");
 			pos += 13;
 			ulong guidBytes = (ulong)linkedCount * 24;
 			if (guidBytes > (ulong)payloadEnd)
@@ -21173,11 +21208,13 @@ namespace ToEE_World_Builder
 			ulong wayBytes = (ulong)numWay * 64;
 			if (wayBytes > (ulong)payloadEnd)
 				throw new Exception("Invalid waypoint data size.");
+			long totalSize = (long)numEnts * 8;
+			long bytesRead = 16L + (long)numWay * 64;
+			if (totalSize < bytesRead)
+				throw new Exception("Invalid waypoint data size: declared size is smaller than the parsed waypoint data.");
 			EnsureBytes(pos, (long)wayBytes, payloadEnd);
 			pos += (int)wayBytes;
 
-			long totalSize = (long)numEnts * 8;
-			long bytesRead = 16L + (long)numWay * 64;
 			long bytesToSkip = totalSize - bytesRead;
 			if (bytesToSkip > 0)
 			{
@@ -21941,7 +21978,8 @@ namespace ToEE_World_Builder
 						}
 						else if (File.Exists(backupFile))
 						{
-							File.Delete(backupFile);
+							// Preserve the backup when another file now occupies the target.
+							restoreError = "Another file now occupies the target path; the previous file was not restored.";
 						}
 					}
 					catch (Exception restoreEx)
@@ -21997,6 +22035,43 @@ namespace ToEE_World_Builder
 			return actual != null && string.Equals(actual, expectedHash, StringComparison.OrdinalIgnoreCase);
 		}
 
+		private static Mutex AcquireTargetFileLock(string targetPath)
+		{
+			string fullPath = Path.GetFullPath(targetPath).ToUpperInvariant();
+			string hash;
+			using (System.Security.Cryptography.SHA1Managed sha = new System.Security.Cryptography.SHA1Managed())
+			{
+				hash = BitConverter.ToString(sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(fullPath))).Replace("-", "");
+			}
+			Mutex targetMutex = new Mutex(false, "ToEEWorldBuilder_" + hash);
+			bool acquired = false;
+			try
+			{
+				try
+				{
+					acquired = targetMutex.WaitOne(5000);
+				}
+				catch (AbandonedMutexException)
+				{
+					acquired = true;
+				}
+				if (!acquired)
+					throw new IOException("Timed out waiting for another editor to finish with: " + targetPath);
+				return targetMutex;
+			}
+			catch (Exception)
+			{
+				try { targetMutex.Close(); } catch (Exception) { }
+				throw;
+			}
+		}
+
+		private static void ReleaseTargetFileLock(Mutex targetMutex)
+		{
+			try { targetMutex.ReleaseMutex(); } catch (Exception) { }
+			try { targetMutex.Close(); } catch (Exception) { }
+		}
+
 		private static void TryDeleteFileQuietly(string path)
 		{
 			try
@@ -22025,30 +22100,38 @@ namespace ToEE_World_Builder
 					op.CommittedHash = ComputeFileHash(op.TempPath);
 				try
 				{
-					if (op.IsDelete)
+					Mutex targetLock = AcquireTargetFileLock(op.TargetPath);
+					try
 					{
-						if (File.Exists(op.TargetPath))
+						if (op.IsDelete)
 						{
-							op.BackupPath = op.TargetPath + "." + Guid.NewGuid().ToString("N") + ".bak";
-							op.HadOriginal = true;
-							File.Move(op.TargetPath, op.BackupPath);
-						}
-						op.Committed = true;
-					}
-					else
-					{
-						if (File.Exists(op.TargetPath))
-						{
-							op.BackupPath = op.TargetPath + "." + Guid.NewGuid().ToString("N") + ".bak";
-							op.HadOriginal = true;
-							File.Replace(op.TempPath, op.TargetPath, op.BackupPath);
+							if (File.Exists(op.TargetPath))
+							{
+								op.BackupPath = op.TargetPath + "." + Guid.NewGuid().ToString("N") + ".bak";
+								op.HadOriginal = true;
+								File.Move(op.TargetPath, op.BackupPath);
+							}
+							op.Committed = true;
 						}
 						else
 						{
-							op.HadOriginal = false;
-							File.Move(op.TempPath, op.TargetPath);
+							if (File.Exists(op.TargetPath))
+							{
+								op.BackupPath = op.TargetPath + "." + Guid.NewGuid().ToString("N") + ".bak";
+								op.HadOriginal = true;
+								File.Replace(op.TempPath, op.TargetPath, op.BackupPath);
+							}
+							else
+							{
+								op.HadOriginal = false;
+								File.Move(op.TempPath, op.TargetPath);
+							}
+							op.Committed = true;
 						}
-						op.Committed = true;
+					}
+					finally
+					{
+						ReleaseTargetFileLock(targetLock);
 					}
 				}
 				catch (Exception ex)
@@ -22078,44 +22161,52 @@ namespace ToEE_World_Builder
 					continue;
 				try
 				{
-					if (op.IsDelete)
+					Mutex targetLock = AcquireTargetFileLock(op.TargetPath);
+					try
 					{
-						if (op.HadOriginal)
+						if (op.IsDelete)
+						{
+							if (op.HadOriginal)
+							{
+								if (!backupExists)
+									throw new IOException("Backup file is missing: " + op.BackupPath);
+								if (File.Exists(op.TargetPath))
+									throw new IOException("Rollback conflict: a file now exists at the target path and was left untouched; the original is preserved at " + op.BackupPath + ".");
+								File.Move(op.BackupPath, op.TargetPath);
+								op.BackupPath = null;
+							}
+						}
+						else if (op.HadOriginal)
 						{
 							if (!backupExists)
 								throw new IOException("Backup file is missing: " + op.BackupPath);
 							if (File.Exists(op.TargetPath))
-								throw new IOException("Rollback conflict: a file now exists at the target path and was left untouched; the original is preserved at " + op.BackupPath + ".");
-							File.Move(op.BackupPath, op.TargetPath);
+							{
+								if (!FileMatchesHash(op.TargetPath, op.CommittedHash))
+									throw new IOException("Rollback conflict: the target file was changed by another editor and was left untouched; the original is preserved at " + op.BackupPath + ".");
+								File.Replace(op.BackupPath, op.TargetPath, null);
+							}
+							else
+							{
+								File.Move(op.BackupPath, op.TargetPath);
+							}
 							op.BackupPath = null;
-						}
-					}
-					else if (op.HadOriginal)
-					{
-						if (!backupExists)
-							throw new IOException("Backup file is missing: " + op.BackupPath);
-						if (File.Exists(op.TargetPath))
-						{
-							if (!FileMatchesHash(op.TargetPath, op.CommittedHash))
-								throw new IOException("Rollback conflict: the target file was changed by another editor and was left untouched; the original is preserved at " + op.BackupPath + ".");
-							File.Replace(op.BackupPath, op.TargetPath, null);
 						}
 						else
 						{
-							File.Move(op.BackupPath, op.TargetPath);
+							// Original was absent before this save. Remove the new file only
+							// when it is still the exact file this save published.
+							if (File.Exists(op.TargetPath))
+							{
+								if (!FileMatchesHash(op.TargetPath, op.CommittedHash))
+									throw new IOException("Rollback conflict: a file published by another editor now exists at the target path and was left untouched.");
+								File.Delete(op.TargetPath);
+							}
 						}
-						op.BackupPath = null;
 					}
-					else
+					finally
 					{
-						// Original was absent before this save. Remove the new file only
-						// when it is still the exact file this save published.
-						if (File.Exists(op.TargetPath))
-						{
-							if (!FileMatchesHash(op.TargetPath, op.CommittedHash))
-								throw new IOException("Rollback conflict: a file published by another editor now exists at the target path and was left untouched.");
-							File.Delete(op.TargetPath);
-						}
+						ReleaseTargetFileLock(targetLock);
 					}
 					op.RolledBack = true;
 				}
@@ -23601,26 +23692,9 @@ namespace ToEE_World_Builder
 				return claimPath;
 			}
 		}
-		private bool INTEROP_CLEANUP_WARNING_SHOWN = false;
-
 		private bool TryDeleteInteropFile()
 		{
-			try
-			{
-				if (File.Exists(Helper.InteropPath))
-					File.Delete(Helper.InteropPath);
-				return true;
-			}
-			catch (Exception)
-			{
-				INTEROP_POLLING_ENABLED = false;
-				if (!INTEROP_CLEANUP_WARNING_SHOWN)
-				{
-					INTEROP_CLEANUP_WARNING_SHOWN = true;
-					MessageBox.Show("The ToEE-to-WB Bridge file could not be cleared:\n\n" + Helper.InteropPath + "\n\nBridge message polling has been disabled. Remove the file or fix its permissions, then restart ToEE World Builder.", "Bridge cleanup failed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-				}
-				return false;
-			}
+			return Helper.TryDeleteInteropFile();
 		}
 
 		// The system message heartbeat, parsed every 1ms or so
