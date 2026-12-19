@@ -1233,7 +1233,7 @@ namespace ToEE_World_Builder
         private void tmrPND_Tick(object sender, EventArgs e)
         {
             // v2.0.0: Interoperability with ToEE console support
-            if (File.Exists(Helper.InteropPath))
+            if (Helper.InteropPollingEnabled && File.Exists(Helper.InteropPath))
             {
                 string wbl_data = "";
                 bool DATA_PASS_ON = false;

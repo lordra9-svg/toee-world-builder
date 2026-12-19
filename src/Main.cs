@@ -12809,7 +12809,6 @@ namespace ToEE_World_Builder
 					{
 					}
 
-					bool firstAttempt = true;
 					while (true)
 					{
 						if (!File.Exists(Helper.InteropPath))
@@ -12817,86 +12816,119 @@ namespace ToEE_World_Builder
 							INTEROP_POLLING_ENABLED = true;
 							break;
 						}
-						if (!firstAttempt)
+						if (staleContent == null)
 						{
-							if (staleContent == null)
+							// We could not read the original message to establish a baseline
+							// (for example, a lock blocked both reading and deletion).  Do not
+							// mistake an unreadable file for a newly arrived message or delete
+							// an unidentified file; keep polling disabled unless the operator
+							// explicitly chooses to keep/adopt the current file as pending work.
+							INTEROP_POLLING_ENABLED = false;
+							DialogResult unreadableChoice = MessageBox.Show("The existing ToEE-to-WB Bridge file could not be read to verify whether it is the stale message.\n\n" + Helper.InteropPath + "\n\nRemove this file manually and choose Retry. Choose Ignore to keep the current file as a pending Bridge message and enable polling. Choose Abort to leave polling disabled.", "Bridge cleanup failed", MessageBoxButtons.AbortRetryIgnore, MessageBoxIcon.Warning);
+							if (unreadableChoice == DialogResult.Ignore)
 							{
-								// We could not read the original message to establish a baseline
-								// (for example, a lock blocked both reading and deletion).  Do not
-								// mistake an unreadable file for a newly arrived message or delete
-								// an unidentified file; keep polling disabled unless the operator
-								// explicitly chooses to keep/adopt the current file as pending work.
-								INTEROP_POLLING_ENABLED = false;
-								DialogResult unreadableChoice = MessageBox.Show("The existing ToEE-to-WB Bridge file could not be read to verify whether it is the stale message.\n\n" + Helper.InteropPath + "\n\nRemove this file manually and choose Retry. Choose Ignore to keep the current file as a pending Bridge message and enable polling. Choose Abort to leave polling disabled.", "Bridge cleanup failed", MessageBoxButtons.AbortRetryIgnore, MessageBoxIcon.Warning);
-								if (unreadableChoice == DialogResult.Ignore)
-								{
-									INTEROP_POLLING_ENABLED = true;
-									break;
-								}
-								if (unreadableChoice == DialogResult.Retry)
-									continue;
-								break;
-							}
-							bool sameStaleFile = false;
-							bool comparisonFailed = false;
-							try
-							{
-								FileInfo currentInfo = new FileInfo(Helper.InteropPath);
-								byte[] currentContent = File.ReadAllBytes(Helper.InteropPath);
-								if (staleContent != null && currentInfo.LastWriteTimeUtc == staleWriteTime &&
-									currentContent.Length == staleContent.Length)
-								{
-									sameStaleFile = true;
-									for (int bi = 0; bi < currentContent.Length; bi++)
-									{
-										if (currentContent[bi] != staleContent[bi])
-										{
-											sameStaleFile = false;
-											break;
-										}
-									}
-								}
-							}
-							catch (Exception)
-							{
-								comparisonFailed = true;
-							}
-							if (comparisonFailed)
-							{
-								// A read failure during comparison is not evidence of a new
-								// message.  Keep polling disabled and report the unverified file.
-								INTEROP_POLLING_ENABLED = false;
-								DialogResult unreadableChoice = MessageBox.Show("The existing ToEE-to-WB Bridge file could not be read to verify whether it is the stale message.\n\n" + Helper.InteropPath + "\n\nRemove this file manually and choose Retry. Choose Ignore to keep the current file as a pending Bridge message and enable polling. Choose Abort to leave polling disabled.", "Bridge cleanup failed", MessageBoxButtons.AbortRetryIgnore, MessageBoxIcon.Warning);
-								if (unreadableChoice == DialogResult.Ignore)
-								{
-									INTEROP_POLLING_ENABLED = true;
-									break;
-								}
-								if (unreadableChoice == DialogResult.Retry)
-									continue;
-								break;
-							}
-							if (!sameStaleFile)
-							{
-								// A new message appeared while cleanup was pending; never
-								// discard an unidentified Bridge file. Leave it for polling.
 								INTEROP_POLLING_ENABLED = true;
-								MessageBox.Show("A new ToEE-to-WB Bridge file appeared while cleanup was pending. It was left in place, and polling remains enabled so it can be processed.", "Bridge cleanup cancelled", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 								break;
 							}
+							if (unreadableChoice == DialogResult.Retry)
+								continue;
+							break;
 						}
-						firstAttempt = false;
+
+						// Claim the mailbox file by atomically moving it aside.  Only the
+						// claimed copy is inspected/deleted, so a replacement message
+						// published at Helper.InteropPath can never be deleted by cleanup.
+						string claimPath = Helper.InteropPath + "." + Guid.NewGuid().ToString("N") + ".claim";
 						try
 						{
-							File.Delete(Helper.InteropPath);
+							File.Move(Helper.InteropPath, claimPath);
+						}
+						catch (FileNotFoundException)
+						{
+							INTEROP_POLLING_ENABLED = true;
+							break;
+						}
+						catch (DirectoryNotFoundException)
+						{
 							INTEROP_POLLING_ENABLED = true;
 							break;
 						}
 						catch (Exception ex)
 						{
 							INTEROP_POLLING_ENABLED = false;
-							if (MessageBox.Show("The existing ToEE-to-WB Bridge file could not be cleared:\n\n" + Helper.InteropPath + "\n\n" + ex.Message + "\n\nBridge message polling is disabled. Fix the file permissions or remove the file, then choose Retry.", "Bridge cleanup failed", MessageBoxButtons.RetryCancel, MessageBoxIcon.Warning) != DialogResult.Retry)
+							if (MessageBox.Show("The existing ToEE-to-WB Bridge file could not be claimed for cleanup:\n\n" + Helper.InteropPath + "\n\n" + ex.Message + "\n\nBridge message polling is disabled. Fix the file permissions or remove the file, then choose Retry.", "Bridge cleanup failed", MessageBoxButtons.RetryCancel, MessageBoxIcon.Warning) != DialogResult.Retry)
 								break;
+							continue;
+						}
+
+						DateTime claimedWriteTime;
+						byte[] claimedContent;
+						bool claimedReadable = TryReadBridgeSnapshot(claimPath, out claimedWriteTime, out claimedContent);
+						if (!claimedReadable)
+						{
+							string preservedPath = TryRestoreClaimedBridgeFile(claimPath);
+							INTEROP_POLLING_ENABLED = false;
+							DialogResult unreadableChoice = MessageBox.Show("The existing ToEE-to-WB Bridge file could not be read to verify whether it is the stale message.\n\n" + Helper.InteropPath + (preservedPath == null ? "" : "\n\nThe unverified Bridge file was preserved at:\n\n" + preservedPath) + "\n\nRemove this file manually and choose Retry. Choose Ignore to keep the current file as a pending Bridge message and enable polling. Choose Abort to leave polling disabled.", "Bridge cleanup failed", MessageBoxButtons.AbortRetryIgnore, MessageBoxIcon.Warning);
+							if (unreadableChoice == DialogResult.Ignore)
+							{
+								INTEROP_POLLING_ENABLED = true;
+								break;
+							}
+							if (unreadableChoice == DialogResult.Retry)
+								continue;
+							break;
+						}
+						bool sameStaleFile = claimedWriteTime == staleWriteTime &&
+							claimedContent.Length == staleContent.Length;
+						if (sameStaleFile)
+						{
+							for (int bi = 0; bi < claimedContent.Length; bi++)
+							{
+								if (claimedContent[bi] != staleContent[bi])
+								{
+									sameStaleFile = false;
+									break;
+								}
+							}
+						}
+						if (sameStaleFile)
+						{
+							try
+							{
+								File.Delete(claimPath);
+								INTEROP_POLLING_ENABLED = true;
+								break;
+							}
+							catch (Exception ex)
+							{
+								INTEROP_POLLING_ENABLED = true;
+								MessageBox.Show("The stale ToEE-to-WB Bridge file was moved out of the mailbox but could not be deleted:\n\n" + claimPath + "\n\n" + ex.Message + "\n\nIt was preserved at that path; polling remains enabled for new mailbox messages.", "Bridge cleanup warning", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+								break;
+							}
+						}
+						else
+						{
+							// A new message was claimed before cleanup.  Put it back at the
+							// mailbox path if still vacant; otherwise preserve both files.
+							bool restored = false;
+							try
+							{
+								if (!File.Exists(Helper.InteropPath))
+								{
+									File.Move(claimPath, Helper.InteropPath);
+									restored = true;
+								}
+							}
+							catch (Exception)
+							{
+								restored = false;
+							}
+							INTEROP_POLLING_ENABLED = true;
+							if (restored)
+								MessageBox.Show("A new ToEE-to-WB Bridge file appeared while cleanup was pending. It was left in place, and polling remains enabled so it can be processed.", "Bridge cleanup cancelled", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+							else
+								MessageBox.Show("A new ToEE-to-WB Bridge file appeared while cleanup was pending. Another file now occupies the mailbox path, so the pending message was preserved at:\n\n" + claimPath + "\n\nPolling remains enabled for the file at:\n\n" + Helper.InteropPath, "Bridge cleanup cancelled", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+							break;
 						}
 					}
 				}
@@ -15083,7 +15115,10 @@ namespace ToEE_World_Builder
 			uint postCount = r_mob.ReadUInt32();
 			if (postCount > 1024)
 				throw new Exception("Invalid standpoint post-struct size.");
-			r_mob.ReadBytes(checked((int)(postCount * 4)));
+			int postBytes = checked((int)(postCount * 4));
+			byte[] postTrailer = r_mob.ReadBytes(postBytes);
+			if (postTrailer.Length != postBytes)
+				throw new Exception("The mobile object file is truncated (standpoint trailer).");
 		}
 
         private void LoadNPCFactions(BinaryReader r_mob)
@@ -20983,6 +21018,7 @@ namespace ToEE_World_Builder
 			btnDelLights.Enabled = false;
 			btnDelObjects.Enabled = false;
 			btnResetTiles.Enabled = false;
+			btnLightAdd.Enabled = false;
 			Helper.SectorLights.Clear();
 			Helper.SectorLightsChunk.Clear();
 			Helper.SectorTiles.Clear();
@@ -21485,6 +21521,7 @@ namespace ToEE_World_Builder
 				tv_0_Y.Text = String.Format("({0},{1})", minX, maxY);
 				tv_X_Y.Text = String.Format("({0},{1})", maxX, maxY);
 
+				bool LegacyOpaqueLights = false;
 				// Load the file
 				try
 				{
@@ -21563,6 +21600,7 @@ namespace ToEE_World_Builder
 							if (real_pos != approx_pos)
 							{
 								// v1.7.5c: Disabled the old light editor. The code remains for compatibility only.
+								LegacyOpaqueLights = true;
 								btnLightAdd.Enabled = false;
 								CanLoadLights = false;
 							}
@@ -21741,6 +21779,7 @@ namespace ToEE_World_Builder
 				btnDelLights.Enabled = true;
 				btnDelObjects.Enabled = true;
 				btnResetTiles.Enabled = true;
+				btnLightAdd.Enabled = !LegacyOpaqueLights;
 				tCurSector.Text = o.FileToOpen+".sec";
 				SVB_Bitmap = loadedSvbBitmap;
 				Helper.HSD_Tiles = loadedHsdTiles;
@@ -21928,9 +21967,34 @@ namespace ToEE_World_Builder
 			public bool IsDelete;
 			public bool HadOriginal;
 			public bool Committed;
+			public string CommittedHash;
 			public string BackupPath;
 			public bool RolledBack;
 			public string RollbackError;
+		}
+
+		private static string ComputeFileHash(string path)
+		{
+			try
+			{
+				using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+				using (System.Security.Cryptography.SHA256Managed sha = new System.Security.Cryptography.SHA256Managed())
+				{
+					return BitConverter.ToString(sha.ComputeHash(fs));
+				}
+			}
+			catch (Exception)
+			{
+				return null;
+			}
+		}
+
+		private static bool FileMatchesHash(string path, string expectedHash)
+		{
+			if (string.IsNullOrEmpty(expectedHash))
+				return false;
+			string actual = ComputeFileHash(path);
+			return actual != null && string.Equals(actual, expectedHash, StringComparison.OrdinalIgnoreCase);
 		}
 
 		private static void TryDeleteFileQuietly(string path)
@@ -21957,6 +22021,8 @@ namespace ToEE_World_Builder
 			for (int i = 0; i < ops.Count; i++)
 			{
 				SectorFileOperation op = (SectorFileOperation)ops[i];
+				if (!op.IsDelete && string.IsNullOrEmpty(op.CommittedHash))
+					op.CommittedHash = ComputeFileHash(op.TempPath);
 				try
 				{
 					if (op.IsDelete)
@@ -22019,32 +22085,36 @@ namespace ToEE_World_Builder
 							if (!backupExists)
 								throw new IOException("Backup file is missing: " + op.BackupPath);
 							if (File.Exists(op.TargetPath))
-								File.Delete(op.TargetPath);
+								throw new IOException("Rollback conflict: a file now exists at the target path and was left untouched; the original is preserved at " + op.BackupPath + ".");
 							File.Move(op.BackupPath, op.TargetPath);
 							op.BackupPath = null;
 						}
 					}
-					else
+					else if (op.HadOriginal)
 					{
-						if (op.HadOriginal)
+						if (!backupExists)
+							throw new IOException("Backup file is missing: " + op.BackupPath);
+						if (File.Exists(op.TargetPath))
 						{
-							if (!backupExists)
-								throw new IOException("Backup file is missing: " + op.BackupPath);
-							if (File.Exists(op.TargetPath))
-								File.Delete(op.TargetPath);
-							File.Move(op.BackupPath, op.TargetPath);
-							op.BackupPath = null;
-						}
-						else if (i == failedIndex)
-						{
-							// Target did not exist before this save; remove a partial new file if present.
-							if (File.Exists(op.TargetPath) && !File.Exists(op.TempPath))
-								File.Delete(op.TargetPath);
+							if (!FileMatchesHash(op.TargetPath, op.CommittedHash))
+								throw new IOException("Rollback conflict: the target file was changed by another editor and was left untouched; the original is preserved at " + op.BackupPath + ".");
+							File.Replace(op.BackupPath, op.TargetPath, null);
 						}
 						else
 						{
-							if (File.Exists(op.TargetPath))
-								File.Delete(op.TargetPath);
+							File.Move(op.BackupPath, op.TargetPath);
+						}
+						op.BackupPath = null;
+					}
+					else
+					{
+						// Original was absent before this save. Remove the new file only
+						// when it is still the exact file this save published.
+						if (File.Exists(op.TargetPath))
+						{
+							if (!FileMatchesHash(op.TargetPath, op.CommittedHash))
+								throw new IOException("Rollback conflict: a file published by another editor now exists at the target path and was left untouched.");
+							File.Delete(op.TargetPath);
 						}
 					}
 					op.RolledBack = true;
@@ -23492,7 +23562,45 @@ namespace ToEE_World_Builder
 
 		#region System Message Queue Processor
 
-		private bool INTEROP_POLLING_ENABLED = true;
+		private bool INTEROP_POLLING_ENABLED
+		{
+			get { return Helper.InteropPollingEnabled; }
+			set { Helper.InteropPollingEnabled = value; }
+		}
+
+		private static bool TryReadBridgeSnapshot(string path, out DateTime writeTime, out byte[] content)
+		{
+			writeTime = DateTime.MinValue;
+			content = null;
+			try
+			{
+				FileInfo info = new FileInfo(path);
+				writeTime = info.LastWriteTimeUtc;
+				content = File.ReadAllBytes(path);
+				return true;
+			}
+			catch (Exception)
+			{
+				return false;
+			}
+		}
+
+		// Returns null when the claimed file was moved back to Helper.InteropPath;
+		// otherwise returns the path where it was preserved.
+		private static string TryRestoreClaimedBridgeFile(string claimPath)
+		{
+			try
+			{
+				if (File.Exists(Helper.InteropPath))
+					return claimPath;
+				File.Move(claimPath, Helper.InteropPath);
+				return null;
+			}
+			catch (Exception)
+			{
+				return claimPath;
+			}
+		}
 		private bool INTEROP_CLEANUP_WARNING_SHOWN = false;
 
 		private bool TryDeleteInteropFile()

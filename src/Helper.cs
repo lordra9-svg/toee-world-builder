@@ -90,6 +90,7 @@ namespace ToEE_World_Builder
         public static string LastOpenedMOB = "";
 
         public static string InteropPath = "C:\\wb200_il.lri"; // interoperability support for v2.0.0
+        public static bool InteropPollingEnabled = true;
 
         public static Hashtable Proto_By_ID = new Hashtable();
         public static string SectorName = "NOT_DETECTED";
