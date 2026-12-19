@@ -1029,7 +1029,7 @@ namespace ToEE_World_Builder
             PathNodeAutoGen pWnd = new PathNodeAutoGen();
             if (pWnd.ShowDialog() == DialogResult.OK)
             {
-                if (pWnd.r_Step == -1)
+                if (pWnd.r_Step <= 0)
                     return;
 
                 // New PND file
@@ -1233,7 +1233,7 @@ namespace ToEE_World_Builder
         private void tmrPND_Tick(object sender, EventArgs e)
         {
             // v2.0.0: Interoperability with ToEE console support
-            if (File.Exists(Helper.InteropPath))
+            if (Helper.InteropPollingEnabled && File.Exists(Helper.InteropPath))
             {
                 string wbl_data = "";
                 bool DATA_PASS_ON = false;
@@ -1253,7 +1253,8 @@ namespace ToEE_World_Builder
                         case "PNDLOC": // location -> created path node
                             if (btnAddNode.Enabled)
                             {
-                                File.Delete(Helper.InteropPath);
+                                if (!Helper.TryDeleteInteropFile())
+                                    return;
                                 NodeX.Text = wbl_data_arr[1];
                                 NodeY.Text = wbl_data_arr[2];
                                 btnAddNode_Click(null, null);
@@ -1261,7 +1262,8 @@ namespace ToEE_World_Builder
                             }
                             else
                             {
-                                File.Delete(Helper.InteropPath);
+                                if (!Helper.TryDeleteInteropFile())
+                                    return;
                                 MessageBox.Show("Please create a path node file first! (e.g. click 'New' or 'Open')", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                                 return;
                             }
@@ -1272,7 +1274,7 @@ namespace ToEE_World_Builder
                     }
 
                     if (!DATA_PASS_ON)
-                        File.Delete(Helper.InteropPath);
+                        Helper.TryDeleteInteropFile();
                 }
             }
         }

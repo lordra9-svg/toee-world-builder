@@ -676,8 +676,8 @@ namespace ToEE_World_Builder
             if (colorDlg.ShowDialog() == DialogResult.OK)
             {
                 PriRed.Text = colorDlg.Color.R.ToString();
-                PriBlue.Text = colorDlg.Color.G.ToString();
-                PriGreen.Text = colorDlg.Color.B.ToString();
+                PriGreen.Text = colorDlg.Color.G.ToString();
+                PriBlue.Text = colorDlg.Color.B.ToString();
             }
         }
 
@@ -686,8 +686,8 @@ namespace ToEE_World_Builder
             if (colorDlg.ShowDialog() == DialogResult.OK)
             {
                 SecRed.Text = colorDlg.Color.R.ToString();
-                SecBlue.Text = colorDlg.Color.G.ToString();
-                SecGreen.Text = colorDlg.Color.B.ToString();
+                SecGreen.Text = colorDlg.Color.G.ToString();
+                SecBlue.Text = colorDlg.Color.B.ToString();
             }
         }
 
@@ -717,7 +717,7 @@ namespace ToEE_World_Builder
         private void tmrLGT_Tick(object sender, EventArgs e)
         {
             // v2.0.0: Interoperability with ToEE console support
-            if (File.Exists(Helper.InteropPath))
+            if (Helper.InteropPollingEnabled && File.Exists(Helper.InteropPath))
             {
                 string wbl_data = "";
                 bool DATA_PASS_ON = false;
@@ -737,14 +737,16 @@ namespace ToEE_World_Builder
                         case "LGTLOC": // location -> light coords
                             if (PriX.Enabled)
                             {
-                                File.Delete(Helper.InteropPath);
+                                if (!Helper.TryDeleteInteropFile())
+                                    return;
                                 PriX.Text = wbl_data_arr[1];
                                 PriY.Text = wbl_data_arr[2];
                                 return;
                             }
                             else
                             {
-                                File.Delete(Helper.InteropPath);
+                                if (!Helper.TryDeleteInteropFile())
+                                    return;
                                 MessageBox.Show("Please open a sector file in the light editor first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                                 return;
                             }
@@ -754,7 +756,7 @@ namespace ToEE_World_Builder
                     }
 
                     if (!DATA_PASS_ON)
-                        File.Delete(Helper.InteropPath);
+                        Helper.TryDeleteInteropFile();
                 }
             }
         }

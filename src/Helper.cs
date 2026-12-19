@@ -18,6 +18,7 @@
 using System;
 using System.Collections;
 using System.IO;
+using System.Security.Cryptography;
 
 namespace ToEE_World_Builder
 {
@@ -53,10 +54,76 @@ namespace ToEE_World_Builder
     {
         public Helper() { }
 
+        // Cryptographic RNG used to seed System.Random for identifier generation.
+        // A default-seeded System.Random only uses the clock tick as seed, so two
+        // instances created within the same tick yield identical sequences.
+        private static readonly RNGCryptoServiceProvider CryptoRng = new RNGCryptoServiceProvider();
+
+        // Returns a System.Random seeded from the OS cryptographic RNG.
+        public static Random NewRandom()
+        {
+            byte[] seed = new byte[4];
+            CryptoRng.GetBytes(seed);
+            return new Random(BitConverter.ToInt32(seed, 0));
+        }
+
+        // Returns true when the value is a plain file name (no directory separators,
+        // no invalid file name characters and not a relative path segment).
+        public static bool IsSafeFileName(string name)
+        {
+            if (name == null || name.Length == 0)
+                return false;
+
+            if (name == "." || name == "..")
+                return false;
+
+            if (name.IndexOf('\\') >= 0 || name.IndexOf('/') >= 0)
+                return false;
+
+            if (name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+                return false;
+
+            return true;
+        }
+
         // v1.7.5s1: For Cerulean the Blue: a string of last opened MOB file
         public static string LastOpenedMOB = "";
 
         public static string InteropPath = "C:\\wb200_il.lri"; // interoperability support for v2.0.0
+        public static bool InteropPollingEnabled = true;
+        public static bool InteropDeleteWarningShown = false;
+        public static Hashtable InteropDeleteRetryAfterByPath = new Hashtable(StringComparer.OrdinalIgnoreCase);
+
+        public static bool TryDeleteInteropFile()
+        {
+            return TryDeleteInteropFile(InteropPath);
+        }
+
+        public static bool TryDeleteInteropFile(string path)
+        {
+            if (string.IsNullOrEmpty(path))
+                return true;
+            object retryObj = InteropDeleteRetryAfterByPath[path];
+            if (retryObj is DateTime && DateTime.UtcNow < (DateTime)retryObj)
+                return false;
+            try
+            {
+                if (File.Exists(path))
+                    File.Delete(path);
+                InteropDeleteRetryAfterByPath.Remove(path);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                InteropDeleteRetryAfterByPath[path] = DateTime.UtcNow.AddSeconds(1);
+                if (!InteropDeleteWarningShown)
+                {
+                    InteropDeleteWarningShown = true;
+                    System.Windows.Forms.MessageBox.Show("The ToEE-to-WB Bridge file could not be cleared:\n\n" + path + "\n\n" + ex.Message + "\n\nThe pending message was left in place. Bridge polling remains enabled and will retry automatically once the file can be cleared.", "Bridge cleanup failed", System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Warning);
+                }
+                return false;
+            }
+        }
 
         public static Hashtable Proto_By_ID = new Hashtable();
         public static string SectorName = "NOT_DETECTED";
@@ -64,7 +131,6 @@ namespace ToEE_World_Builder
 
         public static void MOB_GenerateGUID(out string s_GUID, out byte[] GUID)
         {
-            Random r = new Random();
             byte[] generator = new byte[16];
             GUID = new byte[24];
 
@@ -78,7 +144,7 @@ namespace ToEE_World_Builder
             GUID[6] = 0x00;
             GUID[7] = 0x00;
 
-            r.NextBytes(generator);
+            CryptoRng.GetBytes(generator);
 
             GUID[11] = generator[0];
             GUID[10] = generator[1];
@@ -420,7 +486,7 @@ namespace ToEE_World_Builder
         public static byte[] MOB_GenerateObjID(byte[] header)
         {
             byte[] header_with_objid = header;
-            Random r = new Random();
+            Random r = NewRandom();
             int objid_mod_1 = r.Next(0x00010101, 0x00FFFFFF);
             int objid_mod_2 = r.Next(0x00010101, 0x00FFFFFF);
             short objid_mod_pre = (short)r.Next(short.MinValue, short.MaxValue);
@@ -497,7 +563,7 @@ namespace ToEE_World_Builder
                 sr.Close();
 
                 // modify and write back
-                UInt32 sa_mem_indexA = sa_mem_index + (UInt32)(new Random().Next(5, 8));
+                UInt32 sa_mem_indexA = sa_mem_index + (UInt32)(NewRandom().Next(5, 8));
                 if (sa_mem_indexA > 0x1BFF) sa_mem_indexA = 0x1661;
 
                 StreamWriter sw = new StreamWriter("ToEE World Builder.sar");
@@ -867,7 +933,7 @@ namespace ToEE_World_Builder
         {
             byte[] HSD = new byte[36864];
 
-            for (int i = 0; i < HSD.GetUpperBound(0); i++)
+            for (int i = 0; i < HSD.Length; i++)
                 HSD[i] = 0x00; // initialize
 
             return HSD;
@@ -875,7 +941,7 @@ namespace ToEE_World_Builder
 
         public static bool HSD_CheckIsSaveNecessary()
         {
-            for (int i = 0; i < HSD_Tiles.GetUpperBound(0); i++)
+            for (int i = 0; i < HSD_Tiles.Length; i++)
             {
                 if (HSD_Tiles[i] != 0x00) // it's necessary to save
                     return true;
