@@ -92,7 +92,7 @@ namespace ToEE_World_Builder
         public static string InteropPath = "C:\\wb200_il.lri"; // interoperability support for v2.0.0
         public static bool InteropPollingEnabled = true;
         public static bool InteropDeleteWarningShown = false;
-        public static DateTime InteropDeleteRetryAfterUtc = DateTime.MinValue;
+        public static Hashtable InteropDeleteRetryAfterByPath = new Hashtable(StringComparer.OrdinalIgnoreCase);
 
         public static bool TryDeleteInteropFile()
         {
@@ -103,18 +103,19 @@ namespace ToEE_World_Builder
         {
             if (string.IsNullOrEmpty(path))
                 return true;
-            if (DateTime.UtcNow < InteropDeleteRetryAfterUtc)
+            object retryObj = InteropDeleteRetryAfterByPath[path];
+            if (retryObj is DateTime && DateTime.UtcNow < (DateTime)retryObj)
                 return false;
             try
             {
                 if (File.Exists(path))
                     File.Delete(path);
-                InteropDeleteRetryAfterUtc = DateTime.MinValue;
+                InteropDeleteRetryAfterByPath.Remove(path);
                 return true;
             }
             catch (Exception ex)
             {
-                InteropDeleteRetryAfterUtc = DateTime.UtcNow.AddSeconds(1);
+                InteropDeleteRetryAfterByPath[path] = DateTime.UtcNow.AddSeconds(1);
                 if (!InteropDeleteWarningShown)
                 {
                     InteropDeleteWarningShown = true;

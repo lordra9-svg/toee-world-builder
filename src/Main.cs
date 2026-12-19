@@ -12780,14 +12780,10 @@ namespace ToEE_World_Builder
                         MessageBox.Show("Your configuration file may be outdated. Please check your WB configuration (ENSURE THAT THE PATH TO TOEE-TO-WB BRIDGE IS NOT EMPTY!) and save it again.", "Obsolete configuration format", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                         tWBBridge.Text = "C:\\";
                     }
-                    string bridgeDir = tWBBridge.Text;
-                    if (!Path.IsPathRooted(bridgeDir))
-                    {
-                        string appDir = Path.GetDirectoryName(Application.ExecutablePath);
-                        if (!string.IsNullOrEmpty(appDir))
-                            bridgeDir = Path.Combine(appDir, bridgeDir);
-                    }
-                    Helper.InteropPath = Path.Combine(bridgeDir, "wb200_il.lri");
+                    if (tWBBridge.Text[tWBBridge.Text.Length - 1] == '\\')
+                        Helper.InteropPath = tWBBridge.Text + "wb200_il.lri";
+                    else
+                        Helper.InteropPath = tWBBridge.Text + "\\wb200_il.lri";
                 }
                 catch (Exception)
                 {
@@ -13518,32 +13514,35 @@ namespace ToEE_World_Builder
 					MOB_GUID_BYTES[0]=0x02;
 				}
 
-				// Serialize the whole object in memory first so that an error in any
-				// property cannot truncate or corrupt the existing .mob file.
-				byte[] mob_data;
-				using (MemoryStream mem = new MemoryStream())
-				{
-					using (BinaryWriter w_mob = new BinaryWriter(mem))
-					{
-						w_mob.Write(Helper.MOB_ReturnHeader(proto, true, /*chkObjIDGen.Checked*/ true));
-						w_mob.Write(MOB_GUID_BYTES);
-						w_mob.Write((Int32)Helper.GEN_GetMobileType(MobType.Text));
-						w_mob.Write((Int16)Helper.MOB_GetNumberOfProperties(MOB_BITMAP));
-
-						ArrayList BitmapBytes = Helper.MOB_BitmapToBytes(MOB_BITMAP);
-						foreach (object block in BitmapBytes)
-							w_mob.Write((byte)block);
-
-						// Save all the properties
-						SaveMOB_Properties(w_mob);
-						w_mob.Flush();
-					}
-					mob_data = mem.ToArray();
-				}
-
 				using (FileStream mob = new FileStream(temp_target, FileMode.CreateNew))
 				{
+					// Serialize the whole object in memory first so that an error in any
+					// property cannot truncate or corrupt the existing .mob file.
+					// Opening the staging file first also makes staging failures happen
+					// before serialization can advance shared SARC allocation state.
+					byte[] mob_data;
+					using (MemoryStream mem = new MemoryStream())
+					{
+						using (BinaryWriter w_mob = new BinaryWriter(mem))
+						{
+							w_mob.Write(Helper.MOB_ReturnHeader(proto, true, /*chkObjIDGen.Checked*/ true));
+							w_mob.Write(MOB_GUID_BYTES);
+							w_mob.Write((Int32)Helper.GEN_GetMobileType(MobType.Text));
+							w_mob.Write((Int16)Helper.MOB_GetNumberOfProperties(MOB_BITMAP));
+
+							ArrayList BitmapBytes = Helper.MOB_BitmapToBytes(MOB_BITMAP);
+							foreach (object block in BitmapBytes)
+								w_mob.Write((byte)block);
+
+							// Save all the properties
+							SaveMOB_Properties(w_mob);
+							w_mob.Flush();
+						}
+						mob_data = mem.ToArray();
+					}
+
 					mob.Write(mob_data, 0, mob_data.Length);
+					mob.Flush();
 				}
 
 				if (targetExisted)
@@ -18176,64 +18175,67 @@ namespace ToEE_World_Builder
 				if (e_sect.FileName == "")
 					return;
 
-				// Phase 1: save the temporary object file
-				string tempobj = Path.GetDirectoryName(Application.ExecutablePath)+"\\temp.obj";
-				__MOB_OVERRIDE_NAME = tempobj;
-				Helper.EmbedMode = true; // R1.3: Embed mode to set guid type 0x00
-				if (!SaveMOB())
-					return;
-
-				Mutex sectorLock = null;
+				// Phase 1: save the temporary object file (unique per invocation)
+				string tempobj = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), Guid.NewGuid().ToString("N") + ".embed.tmp");
 				try
 				{
-					sectorLock = AcquireSectorFileLock(e_sect.FileName);
-				}
-				catch (Exception lockEx)
-				{
-					TryDeleteFileQuietly(tempobj);
-					MessageBox.Show("Could not lock the sector file because another editor is using it or the lock failed.\n\n" + lockEx.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-					return;
-				}
+					__MOB_OVERRIDE_NAME = tempobj;
+					Helper.EmbedMode = true; // R1.3: Embed mode to set guid type 0x00
+					if (!SaveMOB())
+						return;
 
-				try
-				{
-					// If the sector doesn't exist yet, create an empty one
-					if (!File.Exists(e_sect.FileName))
+					Mutex sectorLock = null;
+					try
 					{
-						BinaryWriter w_sec = new BinaryWriter(new FileStream(e_sect.FileName, FileMode.Create));
-						Helper.SEC_CreateEmptySectorFile(w_sec);
-						w_sec.Close();
+						sectorLock = AcquireSectorFileLock(e_sect.FileName);
+					}
+					catch (Exception lockEx)
+					{
+						MessageBox.Show("Could not lock the sector file because another editor is using it or the lock failed.\n\n" + lockEx.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+						return;
 					}
 
-					// Phase 2: Find out the total number of objects in the sector file
-					uint CURRENT_NUM_OF_OBJS;
-					BinaryReader r_obj0 = new BinaryReader(new FileStream(e_sect.FileName, FileMode.Open));
-					r_obj0.BaseStream.Seek(-4, SeekOrigin.End);
-					CURRENT_NUM_OF_OBJS = r_obj0.ReadUInt32();
-					r_obj0.Close();
-					CURRENT_NUM_OF_OBJS++; // increase the number of object entries
+					try
+					{
+						// If the sector doesn't exist yet, create an empty one
+						if (!File.Exists(e_sect.FileName))
+						{
+							BinaryWriter w_sec = new BinaryWriter(new FileStream(e_sect.FileName, FileMode.Create));
+							Helper.SEC_CreateEmptySectorFile(w_sec);
+							w_sec.Close();
+						}
 
-					// Phase 3: write the temporary object data to the sector file
-					BinaryReader r_obj = new BinaryReader(new FileStream(tempobj, FileMode.Open));
-					BinaryWriter w_embed = new BinaryWriter(new FileStream(e_sect.FileName, FileMode.Open));
-					w_embed.BaseStream.Seek(-4, SeekOrigin.End);
+						// Phase 2: Find out the total number of objects in the sector file
+						uint CURRENT_NUM_OF_OBJS;
+						BinaryReader r_obj0 = new BinaryReader(new FileStream(e_sect.FileName, FileMode.Open));
+						r_obj0.BaseStream.Seek(-4, SeekOrigin.End);
+						CURRENT_NUM_OF_OBJS = r_obj0.ReadUInt32();
+						r_obj0.Close();
+						CURRENT_NUM_OF_OBJS++; // increase the number of object entries
 
-					while (r_obj.BaseStream.Position != r_obj.BaseStream.Length)
-						w_embed.Write(r_obj.ReadByte());
+						// Phase 3: write the temporary object data to the sector file
+						BinaryReader r_obj = new BinaryReader(new FileStream(tempobj, FileMode.Open));
+						BinaryWriter w_embed = new BinaryWriter(new FileStream(e_sect.FileName, FileMode.Open));
+						w_embed.BaseStream.Seek(-4, SeekOrigin.End);
 
-					w_embed.Write(CURRENT_NUM_OF_OBJS); // write the number of objects
-					r_obj.Close();
-					w_embed.Close();
+						while (r_obj.BaseStream.Position != r_obj.BaseStream.Length)
+							w_embed.Write(r_obj.ReadByte());
+
+						w_embed.Write(CURRENT_NUM_OF_OBJS); // write the number of objects
+						r_obj.Close();
+						w_embed.Close();
+					}
+					finally
+					{
+						ReleaseSectorFileLock(sectorLock);
+					}
+
+					MessageBox.Show("Object embedded successfully.", "Done", MessageBoxButtons.OK, MessageBoxIcon.Information);
 				}
 				finally
 				{
-					ReleaseSectorFileLock(sectorLock);
+					TryDeleteFileQuietly(tempobj);
 				}
-
-				// Phase 4: delete the temporary object data file
-				File.Delete(tempobj);
-                
-				MessageBox.Show("Object embedded successfully.", "Done", MessageBoxButtons.OK, MessageBoxIcon.Information);
 			}
 		}
 
@@ -21813,6 +21815,8 @@ namespace ToEE_World_Builder
 					catch (Exception)
 					{
 						InvalidateSectorEditor();
+						ReleaseSectorFileLock(sectorLock);
+						sectorLock = null;
 						MessageBox.Show("The sector file is truncated or corrupt and cannot be loaded.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
 						return;
 					}
@@ -21821,6 +21825,8 @@ namespace ToEE_World_Builder
 					if (!LoadStaticObjectsFromSector(out missingPrototypes))
 					{
 						InvalidateSectorEditor();
+						ReleaseSectorFileLock(sectorLock);
+						sectorLock = null;
 						MessageBox.Show("The static object data in this sector file is corrupt or truncated and cannot be parsed.", "Warning", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 						return;
 					}
@@ -21897,6 +21903,8 @@ namespace ToEE_World_Builder
 					catch (Exception)
 					{
 						InvalidateSectorEditor();
+						ReleaseSectorFileLock(sectorLock);
+						sectorLock = null;
 						MessageBox.Show("The sector companion file (SVB/HSD) is truncated or corrupt and cannot be loaded.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
 						return;
 					}
@@ -21914,7 +21922,8 @@ namespace ToEE_World_Builder
 				}
 				finally
 				{
-					ReleaseSectorFileLock(sectorLock);
+					if (sectorLock != null)
+						ReleaseSectorFileLock(sectorLock);
 				}
 
 				ShowMissingPrototypeWarnings(missingPrototypes);
@@ -22133,11 +22142,13 @@ namespace ToEE_World_Builder
 
 		private static Mutex AcquireSectorFileLock(string targetPath)
 		{
-			string fullPath = Path.GetFullPath(targetPath).ToUpperInvariant();
+			int sep = targetPath.LastIndexOfAny(new char[] { '\\', '/', Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar });
+			string fileName = sep >= 0 ? targetPath.Substring(sep + 1) : targetPath;
+			string lockKey = fileName.ToUpperInvariant();
 			string hash;
 			using (System.Security.Cryptography.SHA1Managed sha = new System.Security.Cryptography.SHA1Managed())
 			{
-				hash = BitConverter.ToString(sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(fullPath))).Replace("-", "");
+				hash = BitConverter.ToString(sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(lockKey))).Replace("-", "");
 			}
 			Mutex targetMutex = new Mutex(false, "ToEEWorldBuilder_" + hash);
 			bool acquired = false;
@@ -23880,7 +23891,7 @@ namespace ToEE_World_Builder
 			return Helper.TryDeleteInteropFile(path);
 		}
 
-		private string PENDING_BRIDGE_CLAIM_PATH = null;
+		private ArrayList PENDING_BRIDGE_CLAIM_PATHS = new ArrayList();
 
 		private bool IsMainBridgeCommand(string command)
 		{
@@ -23908,14 +23919,37 @@ namespace ToEE_World_Builder
 				MessageBox.Show("A pending ToEE-to-WB Bridge message could not be returned to the mailbox. It was preserved at:\n\n" + preservedPath + "\n\nThe mailbox is occupied by another file or could not be updated. Return the preserved file to:\n\n" + Helper.InteropPath + "\n\nwhen the mailbox path is available.", "Bridge cleanup warning", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 		}
 
+		private void PreserveInvalidBridgeClaim(string claimPath, string reason)
+		{
+			MessageBox.Show("A ToEE-to-WB Bridge command could not be applied because it is malformed or invalid.\n\n" + reason + "\n\nThe rejected message was preserved outside the polling mailbox at:\n\n" + claimPath + "\n\nRemove or correct that file manually if needed.", "Bridge command rejected", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+		}
+
+		private void RetryPendingBridgeClaimCleanup()
+		{
+			for (int i = PENDING_BRIDGE_CLAIM_PATHS.Count - 1; i >= 0; i--)
+			{
+				string pendingClaim = (string)PENDING_BRIDGE_CLAIM_PATHS[i];
+				if (TryDeleteInteropFile(pendingClaim))
+					PENDING_BRIDGE_CLAIM_PATHS.RemoveAt(i);
+			}
+		}
+
+		private void FinishBridgeClaim(string claimPath)
+		{
+			// Record the handled claim before attempting deletion so a reentrant
+			// tick during any warning does not dispatch it again.
+			if (!PENDING_BRIDGE_CLAIM_PATHS.Contains(claimPath))
+				PENDING_BRIDGE_CLAIM_PATHS.Add(claimPath);
+			if (TryDeleteInteropFile(claimPath))
+				PENDING_BRIDGE_CLAIM_PATHS.Remove(claimPath);
+		}
+
 		private void ProcessBridgeMessage()
 		{
-			if (PENDING_BRIDGE_CLAIM_PATH != null)
-			{
-				if (TryDeleteInteropFile(PENDING_BRIDGE_CLAIM_PATH))
-					PENDING_BRIDGE_CLAIM_PATH = null;
-				return;
-			}
+			// Retry cleanup of previously handled claims without blocking the
+			// current mailbox contents.
+			RetryPendingBridgeClaimCleanup();
+
 			if (!INTEROP_POLLING_ENABLED)
 				return;
 			if (!File.Exists(Helper.InteropPath))
@@ -23951,6 +23985,7 @@ namespace ToEE_World_Builder
 			}
 
 			string wbl_data = "";
+			bool claimReadable = true;
 			try
 			{
 				StreamReader sr = new StreamReader(claimPath);
@@ -23959,54 +23994,84 @@ namespace ToEE_World_Builder
 			}
 			catch (Exception)
 			{
-				wbl_data = "";
+				claimReadable = false;
+			}
+			if (!claimReadable)
+			{
+				// Reading can fail transiently without the message being invalid.
+				RestoreBridgeClaim(claimPath);
+				return;
 			}
 			if (string.IsNullOrEmpty(wbl_data))
 			{
-				RestoreBridgeClaim(claimPath);
+				PreserveInvalidBridgeClaim(claimPath, "The message is empty.");
 				return;
 			}
 
 			string[] wbl_data_arr = wbl_data.Split(' ');
 			bool recognizedBridgeCommand = true;
+			string currencySeparator = System.Globalization.NumberFormatInfo.CurrentInfo.CurrencyDecimalSeparator;
 			try
 			{
 				switch (wbl_data_arr[0])
 				{
 					case "OBJLOC": // location -> object editor
+					{
+						decimal coordX;
+						decimal coordY;
+						if (wbl_data_arr.Length < 3 || !decimal.TryParse(wbl_data_arr[1], out coordX) || !decimal.TryParse(wbl_data_arr[2], out coordY))
+						{
+							PreserveInvalidBridgeClaim(claimPath, "OBJLOC requires two numeric coordinates.");
+							return;
+						}
 						if (LocationX.Enabled)
 						{
-							LocationX.Value = decimal.Parse(wbl_data_arr[1]);
-							LocationY.Value = decimal.Parse(wbl_data_arr[2]);
+							LocationX.Value = coordX;
+							LocationY.Value = coordY;
 						}
 						else
 						{
-							PENDING_BRIDGE_CLAIM_PATH = claimPath;
-							if (TryDeleteInteropFile(claimPath))
-								PENDING_BRIDGE_CLAIM_PATH = null;
+							FinishBridgeClaim(claimPath);
 							MessageBox.Show("Please create or open an object first! (e.g. click 'New' or 'Open')", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 							return;
 						}
 						break;
+					}
 					case "OBJLOCR": // location -> object editor (with rotation)
+					{
+						decimal coordX;
+						decimal coordY;
+						float rotation;
+						string rotationText = wbl_data_arr.Length > 3 ? wbl_data_arr[3].Replace(".", currencySeparator) : "";
+						if (wbl_data_arr.Length < 4 || !decimal.TryParse(wbl_data_arr[1], out coordX) || !decimal.TryParse(wbl_data_arr[2], out coordY) || !float.TryParse(rotationText, out rotation))
+						{
+							PreserveInvalidBridgeClaim(claimPath, "OBJLOCR requires two numeric coordinates and a numeric rotation.");
+							return;
+						}
 						if (LocationX.Enabled)
 						{
-							LocationX.Value = decimal.Parse(wbl_data_arr[1]);
-							LocationY.Value = decimal.Parse(wbl_data_arr[2]);
+							LocationX.Value = coordX;
+							LocationY.Value = coordY;
 							pRotation.Checked = true;
-							wbl_data_arr[3] = wbl_data_arr[3].Replace(".",System.Globalization.NumberFormatInfo.CurrentInfo.CurrencyDecimalSeparator);
-							vRotation.Text = wbl_data_arr[3];
+							vRotation.Text = rotationText;
 						}
 						else
 						{
-							PENDING_BRIDGE_CLAIM_PATH = claimPath;
-							if (TryDeleteInteropFile(claimPath))
-								PENDING_BRIDGE_CLAIM_PATH = null;
+							FinishBridgeClaim(claimPath);
 							MessageBox.Show("Please create or open an object first! (e.g. click 'New' or 'Open')", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 							return;
 						}
 						break;
+					}
 					case "WAYLOC": // location -> object editor waypoint
+					{
+						uint wayX;
+						uint wayY;
+						if (wbl_data_arr.Length < 3 || !uint.TryParse(wbl_data_arr[1], out wayX) || !uint.TryParse(wbl_data_arr[2], out wayY))
+						{
+							PreserveInvalidBridgeClaim(claimPath, "WAYLOC requires two non-negative integer coordinates.");
+							return;
+						}
 						if (vWayX.Enabled)
 						{
 							vWayX.Text = wbl_data_arr[1];
@@ -24015,20 +24080,28 @@ namespace ToEE_World_Builder
 						}
 						else
 						{
-							PENDING_BRIDGE_CLAIM_PATH = claimPath;
-							if (TryDeleteInteropFile(claimPath))
-								PENDING_BRIDGE_CLAIM_PATH = null;
+							FinishBridgeClaim(claimPath);
 							MessageBox.Show("Please create a waypoints entry first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 							return;
 						}
 						break;
+					}
 					case "WAYLOCR": // location -> object editor waypoint with rotation
+					{
+						uint wayX;
+						uint wayY;
+						float rotation;
+						string rotationText = wbl_data_arr.Length > 3 ? wbl_data_arr[3].Replace(".", currencySeparator) : "";
+						if (wbl_data_arr.Length < 4 || !uint.TryParse(wbl_data_arr[1], out wayX) || !uint.TryParse(wbl_data_arr[2], out wayY) || !float.TryParse(rotationText, out rotation))
+						{
+							PreserveInvalidBridgeClaim(claimPath, "WAYLOCR requires two non-negative integer coordinates and a numeric rotation.");
+							return;
+						}
 						if (vWayX.Enabled)
 						{
 							vWayX.Text = wbl_data_arr[1];
 							vWayY.Text = wbl_data_arr[2];
-							wbl_data_arr[3] = wbl_data_arr[3].Replace(".", System.Globalization.NumberFormatInfo.CurrentInfo.CurrencyDecimalSeparator);
-							vWayRot.Text = wbl_data_arr[3];
+							vWayRot.Text = rotationText;
 							cRotWpt.Checked = true;
 							btnWayAdd_Click(null, null);
 							cRotWpt.Checked = false;
@@ -24036,15 +24109,22 @@ namespace ToEE_World_Builder
 						}
 						else
 						{
-							PENDING_BRIDGE_CLAIM_PATH = claimPath;
-							if (TryDeleteInteropFile(claimPath))
-								PENDING_BRIDGE_CLAIM_PATH = null;
+							FinishBridgeClaim(claimPath);
 							MessageBox.Show("Please create a waypoints entry first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 							return;
 						}
 						break;
-
+					}
 					case "STDDLOC": // location -> object editor day standpoint
+					{
+						uint standX;
+						uint standY;
+						uint standMap;
+						if (wbl_data_arr.Length < 4 || !uint.TryParse(wbl_data_arr[1], out standX) || !uint.TryParse(wbl_data_arr[2], out standY) || !uint.TryParse(wbl_data_arr[3], out standMap))
+						{
+							PreserveInvalidBridgeClaim(claimPath, "STDDLOC requires two non-negative integer coordinates and a non-negative integer map ID.");
+							return;
+						}
 						if (vDayX.Enabled)
 						{
 							vDayX.Text = wbl_data_arr[1];
@@ -24053,14 +24133,22 @@ namespace ToEE_World_Builder
 						}
 						else
 						{
-							PENDING_BRIDGE_CLAIM_PATH = claimPath;
-							if (TryDeleteInteropFile(claimPath))
-								PENDING_BRIDGE_CLAIM_PATH = null;
+							FinishBridgeClaim(claimPath);
 							MessageBox.Show("Please create a standpoints entry first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 							return;
 						}
 						break;
+					}
 					case "STDNLOC": // location -> object editor night standpoint
+					{
+						uint standX;
+						uint standY;
+						uint standMap;
+						if (wbl_data_arr.Length < 4 || !uint.TryParse(wbl_data_arr[1], out standX) || !uint.TryParse(wbl_data_arr[2], out standY) || !uint.TryParse(wbl_data_arr[3], out standMap))
+						{
+							PreserveInvalidBridgeClaim(claimPath, "STDNLOC requires two non-negative integer coordinates and a non-negative integer map ID.");
+							return;
+						}
 						if (vNightX.Enabled)
 						{
 							vNightX.Text = wbl_data_arr[1];
@@ -24069,14 +24157,22 @@ namespace ToEE_World_Builder
 						}
 						else
 						{
-							PENDING_BRIDGE_CLAIM_PATH = claimPath;
-							if (TryDeleteInteropFile(claimPath))
-								PENDING_BRIDGE_CLAIM_PATH = null;
+							FinishBridgeClaim(claimPath);
 							MessageBox.Show("Please create a standpoints entry first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 							return;
 						}
 						break;
+					}
 					case "STDSLOC": // location -> object editor scout standpoint
+					{
+						uint standX;
+						uint standY;
+						uint standMap;
+						if (wbl_data_arr.Length < 4 || !uint.TryParse(wbl_data_arr[1], out standX) || !uint.TryParse(wbl_data_arr[2], out standY) || !uint.TryParse(wbl_data_arr[3], out standMap))
+						{
+							PreserveInvalidBridgeClaim(claimPath, "STDSLOC requires two non-negative integer coordinates and a non-negative integer map ID.");
+							return;
+						}
 						if (vScoutX.Enabled)
 						{
 							vScoutX.Text = wbl_data_arr[1];
@@ -24085,18 +24181,37 @@ namespace ToEE_World_Builder
 						}
 						else
 						{
-							PENDING_BRIDGE_CLAIM_PATH = claimPath;
-							if (TryDeleteInteropFile(claimPath))
-								PENDING_BRIDGE_CLAIM_PATH = null;
+							FinishBridgeClaim(claimPath);
 							MessageBox.Show("Please create a scout standpoint entry first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 							return;
 						}
 						break;
+					}
 					case "SECLOC": // location -> sector editor
-						TX.Value = decimal.Parse(wbl_data_arr[1]);
-						TY.Value = decimal.Parse(wbl_data_arr[2]);
+					{
+						decimal sectX;
+						decimal sectY;
+						if (wbl_data_arr.Length < 3 || !decimal.TryParse(wbl_data_arr[1], out sectX) || !decimal.TryParse(wbl_data_arr[2], out sectY))
+						{
+							PreserveInvalidBridgeClaim(claimPath, "SECLOC requires two numeric coordinates.");
+							return;
+						}
+						if (sectX < TX.Minimum || sectX > TX.Maximum || sectY < TY.Minimum || sectY > TY.Maximum)
+						{
+							PreserveInvalidBridgeClaim(claimPath, "SECLOC coordinates are outside the loaded sector range.");
+							return;
+						}
+						TX.Value = sectX;
+						TY.Value = sectY;
 						break;
+					}
 					case "JMPLOC": // location -> jump point editor
+					{
+						if (wbl_data_arr.Length < 4)
+						{
+							PreserveInvalidBridgeClaim(claimPath, "JMPLOC requires X, Y, and map operands.");
+							return;
+						}
 						if (JPX.Enabled)
 						{
 							JPX.Text = wbl_data_arr[1];
@@ -24105,13 +24220,12 @@ namespace ToEE_World_Builder
 						}
 						else
 						{
-							PENDING_BRIDGE_CLAIM_PATH = claimPath;
-							if (TryDeleteInteropFile(claimPath))
-								PENDING_BRIDGE_CLAIM_PATH = null;
+							FinishBridgeClaim(claimPath);
 							MessageBox.Show("Please open a jump point file first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 							return;
 						}
 						break;
+					}
 					default:
 						recognizedBridgeCommand = false;
 						break;
@@ -24119,8 +24233,7 @@ namespace ToEE_World_Builder
 			}
 			catch (Exception ex)
 			{
-				RestoreBridgeClaim(claimPath);
-				MessageBox.Show("The ToEE-to-WB Bridge command could not be processed and was returned to the mailbox when possible.\n\n" + ex.Message, "Bridge cleanup warning", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+				PreserveInvalidBridgeClaim(claimPath, "The command could not be applied: " + ex.Message);
 				return;
 			}
 
@@ -24130,11 +24243,7 @@ namespace ToEE_World_Builder
 				return;
 			}
 
-			// Record the pending claim before deleting so a reentrant tick during
-			// any warning cannot apply the command twice.
-			PENDING_BRIDGE_CLAIM_PATH = claimPath;
-			if (TryDeleteInteropFile(claimPath))
-				PENDING_BRIDGE_CLAIM_PATH = null;
+			FinishBridgeClaim(claimPath);
 		}
 
 		// The system message heartbeat, parsed every 1ms or so
