@@ -21319,6 +21319,8 @@ namespace ToEE_World_Builder
 			yCoord = 0;
 			uint containerInvCount = 0;
 			uint npcInvCount = 0;
+			bool hasContainerInvArray = false;
+			bool hasNpcInvArray = false;
 
 			for (int prop = 0; prop < bitmapBits; prop++)
 			{
@@ -21345,9 +21347,11 @@ namespace ToEE_World_Builder
 						pos += 4;
 						break;
 					case 106:
+						hasContainerInvArray = true;
 						SkipLinkedObjects(data, ref pos, payloadEnd, containerInvCount);
 						break;
 					case 309:
+						hasNpcInvArray = true;
 						SkipLinkedObjects(data, ref pos, payloadEnd, npcInvCount);
 						break;
 					case 30:
@@ -21447,14 +21451,19 @@ namespace ToEE_World_Builder
 				}
 			}
 
+			if (containerInvCount != 0 && !hasContainerInvArray)
+				throw new Exception("Container inventory count has no linked inventory array.");
+			if (npcInvCount != 0 && !hasNpcInvArray)
+				throw new Exception("NPC inventory count has no linked inventory array.");
 			if (!hasLocation)
 				throw new Exception("Static object has no location.");
 			if (pos <= start || pos > payloadEnd)
 				throw new Exception("Invalid static object length.");
 		}
 
-		private bool LoadStaticObjectsFromSector()
+		private bool LoadStaticObjectsFromSector(out ArrayList missingProtoIds)
 		{
+			missingProtoIds = new ArrayList();
 			ClearStaticObjectLists();
 			SecObjList.Items.Clear();
 			SetStaticObjInterfaceState(false);
@@ -21500,7 +21509,8 @@ namespace ToEE_World_Builder
 					}
 					catch (Exception)
 					{
-						MessageBox.Show("The object embedded in this sector file has a proto ID that has been added recently (or that doesn't exist in PROTOS.TAB). Therefore, if the prototype was added recently, the PROTOS.TAB must be reloaded for this object to be parsed correctly. Please restart ToEE World Builder if you want the object name to be properly displayed.","Warning",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+						if (!missingProtoIds.Contains(protoId))
+							missingProtoIds.Add(protoId);
 						proto_name = "(NOT PARSABLE)";
 					}
 
@@ -21532,6 +21542,20 @@ namespace ToEE_World_Builder
 			return result;
 		}
 
+		private void ShowMissingPrototypeWarnings(ArrayList missingProtoIds)
+		{
+			if (missingProtoIds == null || missingProtoIds.Count == 0)
+				return;
+			string ids = "";
+			for (int i = 0; i < missingProtoIds.Count; i++)
+			{
+				if (i > 0)
+					ids += ", ";
+				ids += missingProtoIds[i].ToString();
+			}
+			MessageBox.Show("The object embedded in this sector file has a proto ID that has been added recently (or that doesn't exist in PROTOS.TAB). Prototype ID(s): " + ids + ".\n\nTherefore, if the prototype was added recently, the PROTOS.TAB must be reloaded for this object to be parsed correctly. Please restart ToEE World Builder if you want the object name to be properly displayed.", "Warning", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+		}
+
 		private void btnOpenSec_Click(object sender, System.EventArgs e)
 		{
 			if (SysMsg.SM_SAN_ENABLED)
@@ -21543,40 +21567,6 @@ namespace ToEE_World_Builder
 			OpenSEC o = new OpenSEC();
 			if (o.ShowDialog() == DialogResult.OK)
 			{
-				SEC_CALLBACK = true;
-
-				if (chkAutoTile.Checked)
-				{
-					chkAutoTile.Checked = false;
-					AUTO_CALLBACK = true;
-				}
-
-				// Safety: set the TX/TY min to 0 and max to 1000000
-				TX.Minimum = 0;
-				TY.Minimum = 0;
-				TX.Maximum = 1000000;
-				TY.Maximum = 1000000;
-				FromTX.Minimum = 0;
-				FromTY.Minimum = 0;
-				FromTX.Maximum = 1000000;
-				FromTY.Maximum = 1000000;
-				ToTX.Minimum = 0;
-				ToTY.Minimum = 0;
-				ToTX.Maximum = 1000000;
-				ToTY.Maximum = 1000000;
-				Light10_X.Minimum = 0;
-				Light10_X.Value = 0;
-				Light10_X.Maximum = 1000000;
-				Light11_Y.Minimum = 0;
-				Light11_Y.Value = 0;
-				Light11_Y.Maximum = 1000000;
-
-				// Lights cleanup
-				LightID.Minimum = 0;
-				LightID.Maximum = 0; // max = # lights created
-				LightID.Value = 0;
-				SetLightEdInterfaceState(0, new Helper.LightInfo());
-
 				// Load the sector file into local state; publish the new editor
 				// state only after the SEC and its companion files validate.
 				string loadedSecFile = "Sectors\\"+o.FileToOpen+".sec";
@@ -21592,8 +21582,43 @@ namespace ToEE_World_Builder
 					return;
 				}
 
+				ArrayList missingPrototypes = new ArrayList();
 				try
 				{
+					SEC_CALLBACK = true;
+
+					if (chkAutoTile.Checked)
+					{
+						chkAutoTile.Checked = false;
+						AUTO_CALLBACK = true;
+					}
+
+					// Safety: set the TX/TY min to 0 and max to 1000000
+					TX.Minimum = 0;
+					TY.Minimum = 0;
+					TX.Maximum = 1000000;
+					TY.Maximum = 1000000;
+					FromTX.Minimum = 0;
+					FromTY.Minimum = 0;
+					FromTX.Maximum = 1000000;
+					FromTY.Maximum = 1000000;
+					ToTX.Minimum = 0;
+					ToTY.Minimum = 0;
+					ToTX.Maximum = 1000000;
+					ToTY.Maximum = 1000000;
+					Light10_X.Minimum = 0;
+					Light10_X.Value = 0;
+					Light10_X.Maximum = 1000000;
+					Light11_Y.Minimum = 0;
+					Light11_Y.Value = 0;
+					Light11_Y.Maximum = 1000000;
+
+					// Lights cleanup
+					LightID.Minimum = 0;
+					LightID.Maximum = 0; // max = # lights created
+					LightID.Value = 0;
+					SetLightEdInterfaceState(0, new Helper.LightInfo());
+
 					int minX = -1;
 					int maxX = -1;
 					int minY = -1;
@@ -21778,7 +21803,7 @@ namespace ToEE_World_Builder
 					}
 					// + v1.1: Static object parser +
 
-					if (!LoadStaticObjectsFromSector())
+					if (!LoadStaticObjectsFromSector(out missingPrototypes))
 					{
 						InvalidateSectorEditor();
 						MessageBox.Show("The static object data in this sector file is corrupt or truncated and cannot be parsed.", "Warning", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -21876,6 +21901,8 @@ namespace ToEE_World_Builder
 				{
 					ReleaseSectorFileLock(sectorLock);
 				}
+
+				ShowMissingPrototypeWarnings(missingPrototypes);
 
 				btnLoadTile_Click(null, null); // Load the first tile
 
@@ -22029,8 +22056,6 @@ namespace ToEE_World_Builder
 						{
 							if (File.Exists(backupFile))
 								File.Move(backupFile, targetFile);
-							else if (File.Exists(tempFile))
-								File.Move(tempFile, targetFile);
 						}
 						else if (File.Exists(backupFile))
 						{
@@ -23580,13 +23605,15 @@ namespace ToEE_World_Builder
 				Helper.SectorObjects[nObj - 1] = (byte)(count >> 24);
 			}
 
-			if (!LoadStaticObjectsFromSector())
+			ArrayList missingPrototypes;
+			if (!LoadStaticObjectsFromSector(out missingPrototypes))
 			{
 				InvalidateSectorEditor();
 				MessageBox.Show("The static object data in this sector file is corrupt and could not be parsed.", "Warning", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 				return;
 			}
 
+			ShowMissingPrototypeWarnings(missingPrototypes);
 			btnDelObj.Enabled = false;
 			btnXtrObj.Enabled = false;
 			MessageBox.Show("Static object deleted.", "Done", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -23656,6 +23683,7 @@ namespace ToEE_World_Builder
 			}
 
 			MultiODLG.Filter = "Point to any file in your map folder|*.*";
+			string cleanupError = null;
 			if (MultiODLG.ShowDialog() == DialogResult.OK)
 			{
 				string path = Path.GetDirectoryName(MultiODLG.FileName);
@@ -23670,21 +23698,85 @@ namespace ToEE_World_Builder
 
 				if (chkSECSVB.Checked)
 				{
-					// clean up SEC/SVB files
+					// clean up SEC/SVB files while holding the same sector lock used by Save
 					string[] sec_files = Directory.GetFiles(path, "*.sec");
 					foreach (string sec in sec_files)
-						File.Delete(sec);
+					{
+						Mutex sectorLock = null;
+						try
+						{
+							sectorLock = AcquireSectorFileLock(sec);
+							if (File.Exists(sec))
+								File.Delete(sec);
+							string svb = Path.Combine(Path.GetDirectoryName(sec), Path.GetFileNameWithoutExtension(sec) + ".svb");
+							if (File.Exists(svb))
+								File.Delete(svb);
+						}
+						catch (Exception ex)
+						{
+							if (cleanupError == null)
+								cleanupError = sec + ": " + ex.Message;
+						}
+						finally
+						{
+							if (sectorLock != null)
+								ReleaseSectorFileLock(sectorLock);
+						}
+					}
 					string[] svb_files = Directory.GetFiles(path, "*.svb");
 					foreach (string svb in svb_files)
-						File.Delete(svb);
+					{
+						if (!File.Exists(svb))
+							continue;
+						Mutex sectorLock = null;
+						try
+						{
+							string sectorKey = Path.Combine(Path.GetDirectoryName(svb), Path.GetFileNameWithoutExtension(svb) + ".sec");
+							sectorLock = AcquireSectorFileLock(sectorKey);
+							if (File.Exists(svb))
+								File.Delete(svb);
+						}
+						catch (Exception ex)
+						{
+							if (cleanupError == null)
+								cleanupError = svb + ": " + ex.Message;
+						}
+						finally
+						{
+							if (sectorLock != null)
+								ReleaseSectorFileLock(sectorLock);
+						}
+					}
 				}
 
 				if (chkHSD.Checked)
 				{
-					// clean up HSD files
+					// clean up HSD files under the corresponding sector lock
 					string[] hsd_files = Directory.GetFiles(path, "*.hsd");
 					foreach (string hsd in hsd_files)
-						File.Delete(hsd);
+					{
+						Mutex sectorLock = null;
+						try
+						{
+							string name = Path.GetFileNameWithoutExtension(hsd);
+							string sectorKey = name.StartsWith("hsd", StringComparison.OrdinalIgnoreCase)
+								? Path.Combine(Path.GetDirectoryName(hsd), name.Substring(3) + ".sec")
+								: hsd;
+							sectorLock = AcquireSectorFileLock(sectorKey);
+							if (File.Exists(hsd))
+								File.Delete(hsd);
+						}
+						catch (Exception ex)
+						{
+							if (cleanupError == null)
+								cleanupError = hsd + ": " + ex.Message;
+						}
+						finally
+						{
+							if (sectorLock != null)
+								ReleaseSectorFileLock(sectorLock);
+						}
+					}
 				}
 
 				if (chkCLIPPING.Checked)
@@ -23718,7 +23810,10 @@ namespace ToEE_World_Builder
 				}
 			}
 
-			MessageBox.Show("Area cleaned up.","Done",MessageBoxButtons.OK,MessageBoxIcon.Information);
+			if (cleanupError != null)
+				MessageBox.Show("Some files could not be cleaned up:\n\n" + cleanupError, "Cleanup incomplete", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+			else
+				MessageBox.Show("Area cleaned up.","Done",MessageBoxButtons.OK,MessageBoxIcon.Information);
 		}
 		#endregion
 
@@ -23768,181 +23863,204 @@ namespace ToEE_World_Builder
 			return Helper.TryDeleteInteropFile();
 		}
 
+		private string LAST_APPLIED_BRIDGE_MESSAGE = null;
+		private DateTime LAST_APPLIED_BRIDGE_WRITE_UTC = DateTime.MinValue;
+
+		private void ClearLastAppliedBridgeMessage()
+		{
+			LAST_APPLIED_BRIDGE_MESSAGE = null;
+			LAST_APPLIED_BRIDGE_WRITE_UTC = DateTime.MinValue;
+		}
+
+		private void ProcessBridgeMessage()
+		{
+			// v2.0.0: Interoperability with ToEE console support
+			if (!INTEROP_POLLING_ENABLED)
+				return;
+			if (!File.Exists(Helper.InteropPath))
+			{
+				ClearLastAppliedBridgeMessage();
+				return;
+			}
+
+			string wbl_data = "";
+			DateTime bridgeWriteTime = DateTime.MinValue;
+			try
+			{
+				bridgeWriteTime = File.GetLastWriteTimeUtc(Helper.InteropPath);
+				StreamReader sr = new StreamReader(Helper.InteropPath);
+				wbl_data = sr.ReadLine();
+				sr.Close();
+			}
+			catch (Exception) { }
+			if (wbl_data == "")
+				return;
+
+			// A prior command was applied but its file could not be deleted yet.
+			// Retry only the deletion so it is not applied twice.
+			if (LAST_APPLIED_BRIDGE_MESSAGE == wbl_data && LAST_APPLIED_BRIDGE_WRITE_UTC == bridgeWriteTime)
+			{
+				if (TryDeleteInteropFile())
+					ClearLastAppliedBridgeMessage();
+				return;
+			}
+
+			string[] wbl_data_arr = wbl_data.Split(' ');
+			bool recognizedBridgeCommand = true;
+			switch (wbl_data_arr[0])
+			{
+				case "OBJLOC": // location -> object editor
+					if (LocationX.Enabled)
+					{
+						LocationX.Value = decimal.Parse(wbl_data_arr[1]);
+						LocationY.Value = decimal.Parse(wbl_data_arr[2]);
+					}
+					else
+					{
+						if (!TryDeleteInteropFile())
+							return;
+						MessageBox.Show("Please create or open an object first! (e.g. click 'New' or 'Open')", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+						return;
+					}
+					break;
+				case "OBJLOCR": // location -> object editor (with rotation)
+					if (LocationX.Enabled)
+					{
+						LocationX.Value = decimal.Parse(wbl_data_arr[1]);
+						LocationY.Value = decimal.Parse(wbl_data_arr[2]);
+						pRotation.Checked = true;
+						wbl_data_arr[3] = wbl_data_arr[3].Replace(".",System.Globalization.NumberFormatInfo.CurrentInfo.CurrencyDecimalSeparator);
+						vRotation.Text = wbl_data_arr[3];
+					}
+					else
+					{
+						if (!TryDeleteInteropFile())
+							return;
+						MessageBox.Show("Please create or open an object first! (e.g. click 'New' or 'Open')", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+						return;
+					}
+					break;
+				case "WAYLOC": // location -> object editor waypoint
+					if (vWayX.Enabled)
+					{
+						vWayX.Text = wbl_data_arr[1];
+						vWayY.Text = wbl_data_arr[2];
+						btnWayAdd_Click(null, null);
+					}
+					else
+					{
+						if (!TryDeleteInteropFile())
+							return;
+						MessageBox.Show("Please create a waypoints entry first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+						return;
+					}
+					break;
+				case "WAYLOCR": // location -> object editor waypoint with rotation
+					if (vWayX.Enabled)
+					{
+						vWayX.Text = wbl_data_arr[1];
+						vWayY.Text = wbl_data_arr[2];
+						wbl_data_arr[3] = wbl_data_arr[3].Replace(".", System.Globalization.NumberFormatInfo.CurrentInfo.CurrencyDecimalSeparator);
+						vWayRot.Text = wbl_data_arr[3];
+						cRotWpt.Checked = true;
+						btnWayAdd_Click(null, null);
+						cRotWpt.Checked = false;
+						vWayRot.Text = "0";
+					}
+					else
+					{
+						if (!TryDeleteInteropFile())
+							return;
+						MessageBox.Show("Please create a waypoints entry first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+						return;
+					}
+					break;
+
+				case "STDDLOC": // location -> object editor day standpoint
+					if (vDayX.Enabled)
+					{
+						vDayX.Text = wbl_data_arr[1];
+						vDayY.Text = wbl_data_arr[2];
+						vDayMap.Text = wbl_data_arr[3];
+					}
+					else
+					{
+						if (!TryDeleteInteropFile())
+							return;
+						MessageBox.Show("Please create a standpoints entry first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+						return;
+					}
+					break;
+				case "STDNLOC": // location -> object editor night standpoint
+					if (vNightX.Enabled)
+					{
+						vNightX.Text = wbl_data_arr[1];
+						vNightY.Text = wbl_data_arr[2];
+						vNightMap.Text = wbl_data_arr[3];
+					}
+					else
+					{
+						if (!TryDeleteInteropFile())
+							return;
+						MessageBox.Show("Please create a standpoints entry first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+						return;
+					}
+					break;
+				case "STDSLOC": // location -> object editor scout standpoint
+					if (vScoutX.Enabled)
+					{
+						vScoutX.Text = wbl_data_arr[1];
+						vScoutY.Text = wbl_data_arr[2];
+						vScoutMap.Text = wbl_data_arr[3];
+					}
+					else
+					{
+						if (!TryDeleteInteropFile())
+							return;
+						MessageBox.Show("Please create a scout standpoint entry first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+						return;
+					}
+					break;
+				case "SECLOC": // location -> sector editor
+					TX.Value = decimal.Parse(wbl_data_arr[1]);
+					TY.Value = decimal.Parse(wbl_data_arr[2]);
+					break;
+				case "JMPLOC": // location -> jump point editor
+					if (JPX.Enabled)
+					{
+						JPX.Text = wbl_data_arr[1];
+						JPY.Text = wbl_data_arr[2];
+						JPMap.Text = wbl_data_arr[3];
+					}
+					else
+					{
+						if (!TryDeleteInteropFile())
+							return;
+						MessageBox.Show("Please open a jump point file first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+						return;
+					}
+					break;
+				default:
+					recognizedBridgeCommand = false;
+					break;
+			}
+
+			if (!recognizedBridgeCommand)
+				return;
+			if (TryDeleteInteropFile())
+				ClearLastAppliedBridgeMessage();
+			else
+			{
+				LAST_APPLIED_BRIDGE_MESSAGE = wbl_data;
+				LAST_APPLIED_BRIDGE_WRITE_UTC = bridgeWriteTime;
+			}
+		}
+
 		// The system message heartbeat, parsed every 1ms or so
 		// Must be maximally optimized in order not to screw things up
 		private void WM_SysMsg_Tick(object sender, System.EventArgs e)
 		{
-            // v2.0.0: Interoperability with ToEE console support
-            if (INTEROP_POLLING_ENABLED && File.Exists(Helper.InteropPath))
-            {
-                string wbl_data = "";
-                try
-                {
-                    StreamReader sr = new StreamReader(Helper.InteropPath);
-                    wbl_data = sr.ReadLine();
-                    sr.Close();
-                }
-                catch (Exception) { }
-                if (wbl_data != "")
-                {
-                    string[] wbl_data_arr = wbl_data.Split(' ');
-                    wbl_data = "";
-                    switch (wbl_data_arr[0])
-                    {
-                        case "OBJLOC": // location -> object editor
-                            if (LocationX.Enabled)
-                            {
-                                if (!TryDeleteInteropFile())
-                                    return;
-                                LocationX.Value = decimal.Parse(wbl_data_arr[1]);
-                                LocationY.Value = decimal.Parse(wbl_data_arr[2]);
-                            }
-                            else
-                            {
-                                if (!TryDeleteInteropFile())
-                                    return;
-                                MessageBox.Show("Please create or open an object first! (e.g. click 'New' or 'Open')", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                                return;
-                            }
-                            break;
-                        case "OBJLOCR": // location -> object editor (with rotation)
-                            if (LocationX.Enabled)
-                            {
-                                if (!TryDeleteInteropFile())
-                                    return;
-                                LocationX.Value = decimal.Parse(wbl_data_arr[1]);
-                                LocationY.Value = decimal.Parse(wbl_data_arr[2]);
-                                pRotation.Checked = true;
-                                wbl_data_arr[3] = wbl_data_arr[3].Replace(".",System.Globalization.NumberFormatInfo.CurrentInfo.CurrencyDecimalSeparator);
-                                vRotation.Text = wbl_data_arr[3];
-                            }
-                            else
-                            {
-                                if (!TryDeleteInteropFile())
-                                    return;
-                                MessageBox.Show("Please create or open an object first! (e.g. click 'New' or 'Open')", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                                return;
-                            }
-                            break;
-                        case "WAYLOC": // location -> object editor waypoint
-                            if (vWayX.Enabled)
-                            {
-                                if (!TryDeleteInteropFile())
-                                    return;
-                                vWayX.Text = wbl_data_arr[1];
-                                vWayY.Text = wbl_data_arr[2];
-                                btnWayAdd_Click(null, null);
-                            }
-                            else
-                            {
-                                if (!TryDeleteInteropFile())
-                                    return;
-                                MessageBox.Show("Please create a waypoints entry first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                                return;
-                            }
-                            break;
-                        case "WAYLOCR": // location -> object editor waypoint with rotation
-                            if (vWayX.Enabled)
-                            {
-                                if (!TryDeleteInteropFile())
-                                    return;
-                                vWayX.Text = wbl_data_arr[1];
-                                vWayY.Text = wbl_data_arr[2];
-                                wbl_data_arr[3] = wbl_data_arr[3].Replace(".", System.Globalization.NumberFormatInfo.CurrentInfo.CurrencyDecimalSeparator);
-                                vWayRot.Text = wbl_data_arr[3];
-                                cRotWpt.Checked = true;
-                                btnWayAdd_Click(null, null);
-                                cRotWpt.Checked = false;
-                                vWayRot.Text = "0";
-                            }
-                            else
-                            {
-                                if (!TryDeleteInteropFile())
-                                    return;
-                                MessageBox.Show("Please create a waypoints entry first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                                return;
-                            }
-                            break;
-
-                        case "STDDLOC": // location -> object editor day standpoint
-                            if (vDayX.Enabled)
-                            {
-                                if (!TryDeleteInteropFile())
-                                    return;
-                                vDayX.Text = wbl_data_arr[1];
-                                vDayY.Text = wbl_data_arr[2];
-                                vDayMap.Text = wbl_data_arr[3];
-                            }
-                            else
-                            {
-                                if (!TryDeleteInteropFile())
-                                    return;
-                                MessageBox.Show("Please create a standpoints entry first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                                return;
-                            }
-                            break;
-                        case "STDNLOC": // location -> object editor night standpoint
-                            if (vNightX.Enabled)
-                            {
-                                if (!TryDeleteInteropFile())
-                                    return;
-                                vNightX.Text = wbl_data_arr[1];
-                                vNightY.Text = wbl_data_arr[2];
-                                vNightMap.Text = wbl_data_arr[3];
-                            }
-                            else
-                            {
-                                if (!TryDeleteInteropFile())
-                                    return;
-                                MessageBox.Show("Please create a standpoints entry first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                                return;
-                            }
-                            break;
-                        case "STDSLOC": // location -> object editor scout standpoint
-                            if (vScoutX.Enabled)
-                            {
-                                if (!TryDeleteInteropFile())
-                                    return;
-                                vScoutX.Text = wbl_data_arr[1];
-                                vScoutY.Text = wbl_data_arr[2];
-                                vScoutMap.Text = wbl_data_arr[3];
-                            }
-                            else
-                            {
-                                if (!TryDeleteInteropFile())
-                                    return;
-                                MessageBox.Show("Please create a scout standpoint entry first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                                return;
-                            }
-                            break;
-                        case "SECLOC": // location -> sector editor
-                            if (!TryDeleteInteropFile())
-                                return;
-                            TX.Value = decimal.Parse(wbl_data_arr[1]);
-                            TY.Value = decimal.Parse(wbl_data_arr[2]);
-                            break;
-                        case "JMPLOC": // location -> jump point editor
-                            if (JPX.Enabled)
-                            {
-                                if (!TryDeleteInteropFile())
-                                    return;
-                                JPX.Text = wbl_data_arr[1];
-                                JPY.Text = wbl_data_arr[2];
-                                JPMap.Text = wbl_data_arr[3];
-                            }
-                            else
-                            {
-                                if (!TryDeleteInteropFile())
-                                    return;
-                                MessageBox.Show("Please open a jump point file first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                                return;
-                            }
-                            break;
-                        default:
-                            break;
-                    }
-                }
-            }
+			ProcessBridgeMessage();
 
 			// MESSAGE:       SM_REMEMBER_COORDS
 			// QUEUE FORMAT:  X, Y
