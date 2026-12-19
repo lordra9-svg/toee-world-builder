@@ -12770,8 +12770,12 @@ namespace ToEE_World_Builder
 				tDialogs.Text = cfg.ReadLine();
 				tScripts.Text = cfg.ReadLine();
 				bool cfgBool;
-				cfgDelEmpty.Checked = bool.TryParse(cfg.ReadLine(), out cfgBool) && cfgBool;
-				chkObjIDGen.Checked = bool.TryParse(cfg.ReadLine(), out cfgBool) && cfgBool;
+				string cfgValue = cfg.ReadLine();
+				if (bool.TryParse(cfgValue, out cfgBool))
+					cfgDelEmpty.Checked = cfgBool;
+				cfgValue = cfg.ReadLine();
+				if (bool.TryParse(cfgValue, out cfgBool))
+					chkObjIDGen.Checked = cfgBool;
                 try
                 {
                     tWBBridge.Text = cfg.ReadLine();
@@ -13168,6 +13172,7 @@ namespace ToEE_World_Builder
 				MessageBoxButtons.YesNo,
 				MessageBoxIcon.Question) == DialogResult.No)
 				return;
+			ClearDeferredWaypointClaims("the object editor was replaced by a new object.");
 
 			SetInterfaceState(true);
 
@@ -13263,6 +13268,7 @@ namespace ToEE_World_Builder
 			OpenMOB o = new OpenMOB();
 			if (o.ShowDialog() == DialogResult.OK)
 			{
+				ClearDeferredWaypointClaims("another object was opened in the object editor.");
 				// Switch off checkboxes
 				SwitchOffCheckboxes();
 
@@ -18168,6 +18174,41 @@ namespace ToEE_World_Builder
 				data[offset + 6] == 0xAA && data[offset + 7] == 0x00;
 		}
 
+		private bool HasValidSectorObjectSection(byte[] data, int objectStart, int len)
+		{
+			if (data == null || len != data.Length || len < 4)
+				return false;
+			int payloadEnd = len - 4;
+			if (objectStart < 0 || objectStart > payloadEnd)
+				return false;
+			uint declaredCount = ReadUInt32LE(data, payloadEnd);
+			int pos = objectStart;
+			if (pos == payloadEnd)
+				return declaredCount == 0;
+			if (declaredCount == 0)
+				return false;
+			uint parsedCount = 0;
+			try
+			{
+				while (pos < payloadEnd)
+				{
+					if (parsedCount >= declaredCount)
+						return false;
+					short protoId;
+					uint xCoord;
+					uint yCoord;
+					string protoGuid;
+					ParseStaticObjectRecord(data, payloadEnd, ref pos, out protoId, out xCoord, out yCoord, out protoGuid);
+					parsedCount++;
+				}
+			}
+			catch (Exception)
+			{
+				return false;
+			}
+			return pos == payloadEnd && parsedCount == declaredCount;
+		}
+
 		private uint ValidateEmbedSectorFile(string sectorPath)
 		{
 			byte[] data = File.ReadAllBytes(sectorPath);
@@ -18208,6 +18249,8 @@ namespace ToEE_World_Builder
 							continue;
 						long chunkLength = candidate - (4096L * 16L);
 						if (chunkLength < 4)
+							continue;
+						if (!HasValidSectorObjectSection(data, (int)candidate + 48, len))
 							continue;
 						markerOffset = (int)candidate;
 						tileStart = (int)chunkLength;
@@ -21795,7 +21838,8 @@ namespace ToEE_World_Builder
 					// Load the file
 					try
 					{
-						using (BinaryReader r_sec = new BinaryReader(new FileStream(loadedSecFile, FileMode.Open, FileAccess.Read, FileShare.Read)))
+						byte[] sectorBytes = File.ReadAllBytes(loadedSecFile);
+						using (BinaryReader r_sec = new BinaryReader(new MemoryStream(sectorBytes, false)))
 						{
 							// Cleanup
 							Helper.SectorLights.Clear();
@@ -21838,8 +21882,8 @@ namespace ToEE_World_Builder
 								if (!marker_found)
 								{
 									// Legacy light layouts: scan candidates but require a
-									// complete 48-byte unknown empty area plus room for the
-									// 4-byte object trailer before accepting a boundary.
+									// complete 48-byte unknown empty area plus a valid object
+									// section before accepting a boundary.
 									for (long candidate = 4L + (4096L * 16);
 										candidate + 48 + 4 <= fileLength; candidate++)
 									{
@@ -21852,6 +21896,8 @@ namespace ToEE_World_Builder
 											continue;
 										long chunkLength = candidate - (4096L * 16);
 										if (chunkLength < 4)
+											continue;
+										if (!HasValidSectorObjectSection(sectorBytes, (int)candidate + 48, sectorBytes.Length))
 											continue;
 										real_pos = chunkLength - 4;
 										marker_found = true;
@@ -22008,38 +22054,62 @@ namespace ToEE_World_Builder
 					byte[] loadedHsdTiles = Helper.HSD_NewArray();
 					try
 					{
-						string SVBFile = "Sectors\\"+Path.GetFileNameWithoutExtension(loadedSecFile)+".svb";
-						if (File.Exists(SVBFile))
+						string SVBFile = Path.Combine("Sectors", Path.GetFileNameWithoutExtension(loadedSecFile) + ".svb");
+						FileStream svbStream = null;
+						try
 						{
-							FileInfo svbInfo = new FileInfo(SVBFile);
-							if (svbInfo.Length < 2304L * 8)
-								throw new Exception("The SVB file is truncated.");
-							string svbBitmap = "";
-							using (BinaryReader r_svb = new BinaryReader(new FileStream(SVBFile, FileMode.Open, FileAccess.Read, FileShare.Read)))
-							{
-								for (int i = 0; i < 2304; i++)
-									svbBitmap += Helper.GEN_UInt64_To_Bitmap(r_svb.ReadUInt64());
-							}
-							loadedSvbBitmap = svbBitmap;
+							svbStream = new FileStream(SVBFile, FileMode.Open, FileAccess.Read, FileShare.Read);
 						}
-						else
+						catch (FileNotFoundException)
 						{
 							loadedSvbBitmap = Helper.SVB_NewBitmap();
 						}
-
-						string HSDFile = "Sectors\\hsd"+Path.GetFileNameWithoutExtension(loadedSecFile)+".hsd";
-						if (File.Exists(HSDFile))
+						catch (DirectoryNotFoundException)
 						{
-							FileInfo hsdInfo = new FileInfo(HSDFile);
-							if (hsdInfo.Length < 4L + 36864)
-								throw new Exception("The HSD file is truncated.");
-							using (BinaryReader r_hsd = new BinaryReader(new FileStream(HSDFile, FileMode.Open, FileAccess.Read, FileShare.Read)))
+							loadedSvbBitmap = Helper.SVB_NewBitmap();
+						}
+						if (svbStream != null)
+						{
+							using (svbStream)
 							{
-								r_hsd.ReadInt32(); // version tag, skipping it
-								byte[] hsdBytes = r_hsd.ReadBytes(36864);
-								if (hsdBytes.Length != 36864)
+								if (svbStream.Length < 2304L * 8)
+									throw new Exception("The SVB file is truncated.");
+								string svbBitmap = "";
+								using (BinaryReader r_svb = new BinaryReader(svbStream))
+								{
+									for (int i = 0; i < 2304; i++)
+										svbBitmap += Helper.GEN_UInt64_To_Bitmap(r_svb.ReadUInt64());
+								}
+								loadedSvbBitmap = svbBitmap;
+							}
+						}
+
+						string HSDFile = Path.Combine("Sectors", "hsd" + Path.GetFileNameWithoutExtension(loadedSecFile) + ".hsd");
+						FileStream hsdStream = null;
+						try
+						{
+							hsdStream = new FileStream(HSDFile, FileMode.Open, FileAccess.Read, FileShare.Read);
+						}
+						catch (FileNotFoundException)
+						{
+						}
+						catch (DirectoryNotFoundException)
+						{
+						}
+						if (hsdStream != null)
+						{
+							using (hsdStream)
+							{
+								if (hsdStream.Length < 4L + 36864)
 									throw new Exception("The HSD file is truncated.");
-								Array.Copy(hsdBytes, loadedHsdTiles, 36864);
+								using (BinaryReader r_hsd = new BinaryReader(hsdStream))
+								{
+									r_hsd.ReadInt32(); // version tag, skipping it
+									byte[] hsdBytes = r_hsd.ReadBytes(36864);
+									if (hsdBytes.Length != 36864)
+										throw new Exception("The HSD file is truncated.");
+									Array.Copy(hsdBytes, loadedHsdTiles, 36864);
+								}
 							}
 						}
 					}
@@ -23866,6 +23936,7 @@ namespace ToEE_World_Builder
 
 			MultiODLG.Filter = "Point to any file in your map folder|*.*";
 			string cleanupError = null;
+			string cleanupSkipped = null;
 			if (MultiODLG.ShowDialog() == DialogResult.OK)
 			{
 				string path = Path.GetDirectoryName(MultiODLG.FileName);
@@ -23886,6 +23957,7 @@ namespace ToEE_World_Builder
 					// each sector key under a single sector lock.
 					Hashtable cleanupSecKeys = new Hashtable(StringComparer.OrdinalIgnoreCase);
 					Hashtable scannedSecKeys = new Hashtable(StringComparer.OrdinalIgnoreCase);
+					ArrayList otherHsdFiles = new ArrayList();
 					string[] sec_files = Directory.GetFiles(path, "*.sec");
 					foreach (string sec in sec_files)
 					{
@@ -23905,11 +23977,16 @@ namespace ToEE_World_Builder
 						foreach (string hsd in hsd_files)
 						{
 							string name = Path.GetFileNameWithoutExtension(hsd);
-							string secKey = name.StartsWith("hsd", StringComparison.OrdinalIgnoreCase)
-								? Path.Combine(Path.GetDirectoryName(hsd), name.Substring(3) + ".sec")
-								: hsd;
-							if (!cleanupSecKeys.ContainsKey(secKey))
-								cleanupSecKeys[secKey] = secKey;
+							if (name.StartsWith("hsd", StringComparison.OrdinalIgnoreCase))
+							{
+								string secKey = Path.Combine(Path.GetDirectoryName(hsd), name.Substring(3) + ".sec");
+								if (!cleanupSecKeys.ContainsKey(secKey))
+									cleanupSecKeys[secKey] = secKey;
+							}
+							else
+							{
+								otherHsdFiles.Add(hsd);
+							}
 						}
 					}
 					foreach (string sec in cleanupSecKeys.Keys)
@@ -23925,7 +24002,8 @@ namespace ToEE_World_Builder
 							if (!originallyScanned && File.Exists(sec))
 							{
 								// A sector appeared under a key derived only from an
-								// orphan SVB/HSD; leave the sector and companions intact.
+								// orphan SVB/HSD; leave it and its companions intact.
+								cleanupSkipped = (cleanupSkipped == null ? "" : cleanupSkipped + Environment.NewLine) + sec;
 								continue;
 							}
 							secPresent = originallyScanned && File.Exists(sec);
@@ -23951,6 +24029,26 @@ namespace ToEE_World_Builder
 						{
 							if (sectorLock != null)
 								ReleaseSectorFileLock(sectorLock);
+						}
+					}
+					foreach (string hsd in otherHsdFiles)
+					{
+						Mutex hsdLock = null;
+						try
+						{
+							hsdLock = AcquireSectorFileLock(hsd);
+							if (File.Exists(hsd))
+								File.Delete(hsd);
+						}
+						catch (Exception ex)
+						{
+							if (cleanupError == null)
+								cleanupError = hsd + ": " + ex.Message;
+						}
+						finally
+						{
+							if (hsdLock != null)
+								ReleaseSectorFileLock(hsdLock);
 						}
 					}
 				}
@@ -24017,6 +24115,8 @@ namespace ToEE_World_Builder
 
 			if (cleanupError != null)
 				MessageBox.Show("Some files could not be cleaned up:\n\n" + cleanupError, "Cleanup incomplete", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+			else if (cleanupSkipped != null)
+				MessageBox.Show("Cleanup skipped sectors that appeared after the scan:\n\n" + cleanupSkipped, "Cleanup skipped", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 			else
 				MessageBox.Show("Area cleaned up.","Done",MessageBoxButtons.OK,MessageBoxIcon.Information);
 		}
@@ -24184,43 +24284,58 @@ namespace ToEE_World_Builder
 
 		private void DeferWaypointBridgeClaim(string claimPath, bool commandProvidesRotation)
 		{
+			DeferWaypointBridgeClaim(claimPath, commandProvidesRotation, "A ToEE-to-WB Bridge waypoint command is waiting for the waypoint editor fields to become valid before it can be applied. The command is preserved outside the shared mailbox; correct the waypoint fields (for example delay or animation values) to retry it on this object.");
+		}
+
+		private void DeferWaypointBridgeClaim(string claimPath, bool commandProvidesRotation, string notice)
+		{
 			DeferredWaypointClaim deferred = new DeferredWaypointClaim();
 			deferred.ClaimPath = claimPath;
 			deferred.ObjectKey = GetWaypointBridgeObjectKey();
 			deferred.CommandProvidesRotation = commandProvidesRotation;
 			DEFERRED_WAYPOINT_CLAIMS.Add(deferred);
-			MessageBox.Show("A ToEE-to-WB Bridge waypoint command is waiting for the waypoint editor fields to become valid before it can be applied. The command is preserved outside the shared mailbox; correct the waypoint fields (for example delay or animation values) to retry it on this object.", "Bridge command deferred", MessageBoxButtons.OK, MessageBoxIcon.Information);
+			MessageBox.Show(notice, "Bridge command deferred", MessageBoxButtons.OK, MessageBoxIcon.Information);
 		}
 
-		private void RetryDeferredWaypointClaims()
+		private string TakeReadyDeferredWaypointClaim()
 		{
-			for (int i = DEFERRED_WAYPOINT_CLAIMS.Count - 1; i >= 0; i--)
+			for (int i = 0; i < DEFERRED_WAYPOINT_CLAIMS.Count; i++)
 			{
 				DeferredWaypointClaim deferred = (DeferredWaypointClaim)DEFERRED_WAYPOINT_CLAIMS[i];
 				if (!File.Exists(deferred.ClaimPath))
 				{
 					DEFERRED_WAYPOINT_CLAIMS.RemoveAt(i);
+					i--;
 					continue;
 				}
 				if (!vWayX.Enabled || !string.Equals(GetWaypointBridgeObjectKey(), deferred.ObjectKey, StringComparison.Ordinal))
 				{
 					DEFERRED_WAYPOINT_CLAIMS.RemoveAt(i);
 					PreserveInvalidBridgeClaim(deferred.ClaimPath, "The active object or waypoint editor state changed before the deferred command could be applied.");
+					i--;
 					continue;
 				}
 				if (!IsWaypointEditorFieldsValid(deferred.CommandProvidesRotation))
-					continue;
-				if (File.Exists(Helper.InteropPath))
-					continue;
-				try
-				{
-					File.Move(deferred.ClaimPath, Helper.InteropPath);
-					DEFERRED_WAYPOINT_CLAIMS.RemoveAt(i);
-				}
-				catch (Exception)
-				{
-				}
+					return null;
+				DEFERRED_WAYPOINT_CLAIMS.RemoveAt(i);
+				return deferred.ClaimPath;
 			}
+			return null;
+		}
+
+		private void ClearDeferredWaypointClaims(string reason)
+		{
+			if (DEFERRED_WAYPOINT_CLAIMS.Count == 0)
+				return;
+			string preserved = "";
+			foreach (DeferredWaypointClaim deferred in DEFERRED_WAYPOINT_CLAIMS)
+			{
+				if (File.Exists(deferred.ClaimPath))
+					preserved += deferred.ClaimPath + Environment.NewLine;
+			}
+			DEFERRED_WAYPOINT_CLAIMS.Clear();
+			if (preserved.Length > 0)
+				MessageBox.Show("Pending ToEE-to-WB Bridge waypoint commands could not be applied because " + reason + "\n\nThe rejected message(s) were preserved outside the polling mailbox at:\n\n" + preserved + "\nRemove or correct those files manually if needed.", "Bridge command rejected", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 		}
 
 		private void ProcessBridgeMessage()
@@ -24231,7 +24346,13 @@ namespace ToEE_World_Builder
 
 			if (!INTEROP_POLLING_ENABLED)
 				return;
-			RetryDeferredWaypointClaims();
+
+			// Apply the oldest ready deferred waypoint claim directly from its
+			// private file so another poller cannot take it from the mailbox.
+			string deferredClaimPath = TakeReadyDeferredWaypointClaim();
+			if (deferredClaimPath != null)
+				ProcessClaimedBridgeMessage(deferredClaimPath, true);
+
 			if (!File.Exists(Helper.InteropPath))
 				return;
 
@@ -24265,6 +24386,11 @@ namespace ToEE_World_Builder
 				return;
 			}
 
+			ProcessClaimedBridgeMessage(claimPath, false);
+		}
+
+		private void ProcessClaimedBridgeMessage(string claimPath, bool fromDeferredWaypoint)
+		{
 			string wbl_data = "";
 			bool claimReadable = true;
 			try
@@ -24369,6 +24495,11 @@ namespace ToEE_World_Builder
 							PreserveInvalidBridgeClaim(claimPath, "WAYLOC requires two non-negative integer coordinates.");
 							return;
 						}
+						if (DEFERRED_WAYPOINT_CLAIMS.Count > 0 && !fromDeferredWaypoint)
+						{
+							DeferWaypointBridgeClaim(claimPath, false, "A ToEE-to-WB Bridge waypoint command is queued behind an earlier pending waypoint command. It is preserved outside the shared mailbox and will be applied in submission order.");
+							return;
+						}
 						if (vWayX.Enabled)
 						{
 							if (!IsWaypointEditorFieldsValid(false))
@@ -24403,6 +24534,11 @@ namespace ToEE_World_Builder
 						if (wbl_data_arr.Length < 4 || !uint.TryParse(wbl_data_arr[1], out wayX) || !uint.TryParse(wbl_data_arr[2], out wayY) || !float.TryParse(rotationText, out rotation))
 						{
 							PreserveInvalidBridgeClaim(claimPath, "WAYLOCR requires two non-negative integer coordinates and a numeric rotation.");
+							return;
+						}
+						if (DEFERRED_WAYPOINT_CLAIMS.Count > 0 && !fromDeferredWaypoint)
+						{
+							DeferWaypointBridgeClaim(claimPath, true, "A ToEE-to-WB Bridge waypoint command is queued behind an earlier pending waypoint command. It is preserved outside the shared mailbox and will be applied in submission order.");
 							return;
 						}
 						if (vWayX.Enabled)
@@ -24581,6 +24717,7 @@ namespace ToEE_World_Builder
 
 			FinishBridgeClaim(claimPath);
 		}
+
 
 		// The system message heartbeat, parsed every 1ms or so
 		// Must be maximally optimized in order not to screw things up

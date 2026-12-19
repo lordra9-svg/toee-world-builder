@@ -431,6 +431,7 @@ namespace ToEE_World_Builder
 
                 byte[] sectorBytes = null;
                 string sectorHash = null;
+                string readError = null;
                 try
                 {
                     sectorBytes = File.ReadAllBytes(sectorPath);
@@ -441,12 +442,16 @@ namespace ToEE_World_Builder
                 }
                 catch (Exception ex)
                 {
-                    MessageBox.Show("Could not read the sector file.\n\n" + ex.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                    return;
+                    readError = ex.Message;
                 }
                 finally
                 {
                     Worlded.ReleaseSectorFileLock(loadLock);
+                }
+                if (readError != null)
+                {
+                    MessageBox.Show("Could not read the sector file.\n\n" + readError, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
                 }
 
                 cur_sector = sectorPath;
@@ -648,41 +653,54 @@ namespace ToEE_World_Builder
             }
 
             string tempSector = null;
+            string resultTitle = null;
+            string resultMessage = null;
+            MessageBoxIcon resultIcon = MessageBoxIcon.Information;
             try
             {
                 if (!File.Exists(cur_sector))
                 {
-                    MessageBox.Show("The sector file no longer exists on disk. Reopen it before saving.", "Sector changed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                    return;
+                    resultTitle = "Sector changed";
+                    resultMessage = "The sector file no longer exists on disk. Reopen it before saving.";
+                    resultIcon = MessageBoxIcon.Warning;
                 }
-                string currentHash = ComputeSectorFileHash(cur_sector);
-                if (string.IsNullOrEmpty(loadedSectorHash) || currentHash == null ||
-                    !string.Equals(currentHash, loadedSectorHash, StringComparison.OrdinalIgnoreCase))
+                else
                 {
-                    MessageBox.Show("The sector file changed on disk since it was loaded. Reopen the sector before saving so newer changes are not overwritten.", "Sector changed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                    return;
+                    string currentHash = ComputeSectorFileHash(cur_sector);
+                    if (string.IsNullOrEmpty(loadedSectorHash) || currentHash == null ||
+                        !string.Equals(currentHash, loadedSectorHash, StringComparison.OrdinalIgnoreCase))
+                    {
+                        resultTitle = "Sector changed";
+                        resultMessage = "The sector file changed on disk since it was loaded. Reopen the sector before saving so newer changes are not overwritten.";
+                        resultIcon = MessageBoxIcon.Warning;
+                    }
+                    else
+                    {
+                        string sectorDir = Path.GetDirectoryName(cur_sector);
+                        if (string.IsNullOrEmpty(sectorDir))
+                            sectorDir = ".";
+                        tempSector = Path.Combine(sectorDir, Guid.NewGuid().ToString("N") + ".tmp");
+                        using (FileStream fs = new FileStream(tempSector, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                        using (BinaryWriter bw = new BinaryWriter(fs))
+                        {
+                            SaveSectorLightInfo(bw);
+                            bw.Flush();
+                        }
+                        string tempHash = ComputeSectorFileHash(tempSector);
+                        if (string.IsNullOrEmpty(tempHash))
+                            throw new IOException("Could not verify the staged sector file before saving.");
+                        Worlded.ReplaceFileAtomically(tempSector, cur_sector);
+                        loadedSectorHash = tempHash;
+                        resultTitle = "Done";
+                        resultMessage = "Sector saved.";
+                    }
                 }
-
-                string sectorDir = Path.GetDirectoryName(cur_sector);
-                if (string.IsNullOrEmpty(sectorDir))
-                    sectorDir = ".";
-                tempSector = Path.Combine(sectorDir, Guid.NewGuid().ToString("N") + ".tmp");
-                using (FileStream fs = new FileStream(tempSector, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                using (BinaryWriter bw = new BinaryWriter(fs))
-                {
-                    SaveSectorLightInfo(bw);
-                    bw.Flush();
-                }
-                string tempHash = ComputeSectorFileHash(tempSector);
-                if (string.IsNullOrEmpty(tempHash))
-                    throw new IOException("Could not verify the staged sector file before saving.");
-                Worlded.ReplaceFileAtomically(tempSector, cur_sector);
-                loadedSectorHash = tempHash;
-                MessageBox.Show("Sector saved.", "Done", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             catch (Exception ex)
             {
-                MessageBox.Show("Could not save the sector file.\n\n" + ex.Message, "Save failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                resultTitle = "Save failed";
+                resultMessage = "Could not save the sector file.\n\n" + ex.Message;
+                resultIcon = MessageBoxIcon.Error;
             }
             finally
             {
@@ -699,6 +717,8 @@ namespace ToEE_World_Builder
                 }
                 Worlded.ReleaseSectorFileLock(sectorLock);
             }
+            if (resultMessage != null)
+                MessageBox.Show(resultMessage, resultTitle, MessageBoxButtons.OK, resultIcon);
         }
 
         private void btnAddLight_Click(object sender, EventArgs e)
