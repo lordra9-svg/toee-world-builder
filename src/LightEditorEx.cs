@@ -24,6 +24,7 @@ using System.Drawing;
 using System.Text;
 using System.Windows.Forms;
 using System.IO;
+using System.Threading;
 
 namespace ToEE_World_Builder
 {
@@ -34,6 +35,7 @@ namespace ToEE_World_Builder
         public bool int_state = false;             // interface state
         public Helper.LightEx light = new Helper.LightEx(); // a light to be edited
         public string cur_sector = "";             // current sector file to be edited
+        private string loadedSectorHash = null;    // SEC content hash when opened
 
         public LightEditorEx()
         {
@@ -394,17 +396,67 @@ namespace ToEE_World_Builder
             }
         }
 
+        private static string ComputeSectorFileHash(string path)
+        {
+            try
+            {
+                using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (System.Security.Cryptography.SHA256Managed sha = new System.Security.Cryptography.SHA256Managed())
+                {
+                    return BitConverter.ToString(sha.ComputeHash(fs));
+                }
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
         private void btnOpenSector_Click(object sender, EventArgs e)
         {
             OpenSEC oDlg = new OpenSEC();
             if (oDlg.ShowDialog() == DialogResult.OK)
             {
-                cur_sector = "Sectors\\" + oDlg.FileToOpen + ".sec";
-                CurSector.Text = oDlg.FileToOpen + ".sec";
+                string sectorPath = "Sectors\\" + oDlg.FileToOpen + ".sec";
+                Mutex loadLock = null;
+                try
+                {
+                    loadLock = Worlded.AcquireSectorFileLock(sectorPath);
+                }
+                catch (Exception lockEx)
+                {
+                    MessageBox.Show("Could not lock the sector file because another editor is using it or the lock failed.\n\n" + lockEx.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
 
-                BinaryReader r_sec = new BinaryReader(new FileStream(cur_sector, FileMode.Open));
-                LoadSectorLightInfo(r_sec);
-                r_sec.Close();
+                byte[] sectorBytes = null;
+                string sectorHash = null;
+                try
+                {
+                    sectorBytes = File.ReadAllBytes(sectorPath);
+                    using (System.Security.Cryptography.SHA256Managed sha = new System.Security.Cryptography.SHA256Managed())
+                    {
+                        sectorHash = BitConverter.ToString(sha.ComputeHash(sectorBytes));
+                    }
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show("Could not read the sector file.\n\n" + ex.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
+                finally
+                {
+                    Worlded.ReleaseSectorFileLock(loadLock);
+                }
+
+                cur_sector = sectorPath;
+                CurSector.Text = oDlg.FileToOpen + ".sec";
+                using (MemoryStream mem = new MemoryStream(sectorBytes))
+                using (BinaryReader r_sec = new BinaryReader(mem))
+                {
+                    LoadSectorLightInfo(r_sec);
+                }
+                loadedSectorHash = sectorHash;
 
                 SetLightEdInterfaceState(true);
 
@@ -422,7 +474,6 @@ namespace ToEE_World_Builder
                     CurLight.Maximum = lights.Count - 1;
                 else
                     CurLight.Maximum = 0;
-                r_sec.Close();
 
                 PriLightType.SelectedIndex = 1;
                 SecLightType.SelectedIndex = 1;
@@ -579,11 +630,72 @@ namespace ToEE_World_Builder
             if (MessageBox.Show("Are you sure you want to save the sector file?", "Please confirm operation", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.No)
                 return;
 
-            BinaryWriter bw = new BinaryWriter(new FileStream(cur_sector, FileMode.Create));
-            SaveSectorLightInfo(bw);
-            bw.Close();
+            if (string.IsNullOrEmpty(cur_sector))
+            {
+                MessageBox.Show("No sector file is open.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
 
-            MessageBox.Show("Sector saved.", "Done", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            Mutex sectorLock = null;
+            try
+            {
+                sectorLock = Worlded.AcquireSectorFileLock(cur_sector);
+            }
+            catch (Exception lockEx)
+            {
+                MessageBox.Show("Could not lock the sector file because another editor is using it or the lock failed.\n\n" + lockEx.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+
+            string tempSector = null;
+            try
+            {
+                if (!File.Exists(cur_sector))
+                {
+                    MessageBox.Show("The sector file no longer exists on disk. Reopen it before saving.", "Sector changed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                string currentHash = ComputeSectorFileHash(cur_sector);
+                if (string.IsNullOrEmpty(loadedSectorHash) || currentHash == null ||
+                    !string.Equals(currentHash, loadedSectorHash, StringComparison.OrdinalIgnoreCase))
+                {
+                    MessageBox.Show("The sector file changed on disk since it was loaded. Reopen the sector before saving so newer changes are not overwritten.", "Sector changed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+
+                string sectorDir = Path.GetDirectoryName(cur_sector);
+                if (string.IsNullOrEmpty(sectorDir))
+                    sectorDir = ".";
+                tempSector = Path.Combine(sectorDir, Guid.NewGuid().ToString("N") + ".tmp");
+                using (FileStream fs = new FileStream(tempSector, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                using (BinaryWriter bw = new BinaryWriter(fs))
+                {
+                    SaveSectorLightInfo(bw);
+                    bw.Flush();
+                }
+                Worlded.ReplaceFileAtomically(tempSector, cur_sector);
+                loadedSectorHash = ComputeSectorFileHash(cur_sector);
+                MessageBox.Show("Sector saved.", "Done", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("Could not save the sector file.\n\n" + ex.Message, "Save failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally
+            {
+                if (!string.IsNullOrEmpty(tempSector))
+                {
+                    try
+                    {
+                        if (File.Exists(tempSector))
+                            File.Delete(tempSector);
+                    }
+                    catch (Exception)
+                    {
+                    }
+                }
+                Worlded.ReleaseSectorFileLock(sectorLock);
+            }
         }
 
         private void btnAddLight_Click(object sender, EventArgs e)

@@ -18158,6 +18158,94 @@ namespace ToEE_World_Builder
 		}
 
 		// EMBED IN SECTORS
+		private static bool HasSectorMarkerBytes(byte[] data, int offset)
+		{
+			if (data == null || offset < 0 || offset + 8 > data.Length)
+				return false;
+			return data[offset] == 0x01 && data[offset + 1] == 0x00 &&
+				data[offset + 2] == 0x00 && data[offset + 3] == 0x00 &&
+				data[offset + 4] == 0x04 && data[offset + 5] == 0x00 &&
+				data[offset + 6] == 0xAA && data[offset + 7] == 0x00;
+		}
+
+		private uint ValidateEmbedSectorFile(string sectorPath)
+		{
+			byte[] data = File.ReadAllBytes(sectorPath);
+			int len = data.Length;
+			if (len < 4 + 4096 * 16 + 48 + 4)
+				throw new Exception("The sector file is too short for the fixed sector layout.");
+
+			uint lightCount = ReadUInt32LE(data, 0);
+			long approxPos = (long)lightCount * 108L;
+			int markerOffset = -1;
+			int tileStart = -1;
+			if (lightCount == 0)
+			{
+				tileStart = 4;
+				long markerPos = 4L + 4096L * 16L;
+				if (markerPos + 8 > len || !HasSectorMarkerBytes(data, (int)markerPos))
+					throw new Exception("The sector file does not contain the expected tile-data marker.");
+				markerOffset = (int)markerPos;
+			}
+			else
+			{
+				long standardMarker = 4L + approxPos + 4096L * 16L;
+				if (standardMarker >= 0 && standardMarker + 8 <= len && HasSectorMarkerBytes(data, (int)standardMarker))
+				{
+					markerOffset = (int)standardMarker;
+					tileStart = 4 + (int)approxPos;
+				}
+				else
+				{
+					long candidateStart = 4L + 4096L * 16L;
+					for (long candidate = candidateStart; candidate + 48 + 4 <= len; candidate++)
+					{
+						if (!HasSectorMarkerBytes(data, (int)candidate))
+							continue;
+						byte[] area = new byte[48];
+						Array.Copy(data, (int)candidate, area, 0, 48);
+						if (!IsSectorUnknownArea(area))
+							continue;
+						long chunkLength = candidate - (4096L * 16L);
+						if (chunkLength < 4)
+							continue;
+						markerOffset = (int)candidate;
+						tileStart = (int)chunkLength;
+						break;
+					}
+					if (markerOffset < 0)
+						throw new Exception("The sector file is truncated or corrupt (tile data marker not found).");
+				}
+			}
+
+			if (tileStart < 4 || (long)tileStart + 4096L * 16L != markerOffset)
+				throw new Exception("The sector tile layout is invalid.");
+			long objectStartLong = (long)markerOffset + 48L;
+			if (objectStartLong + 4 > len)
+				throw new Exception("The sector object section is truncated.");
+
+			int payloadEnd = len - 4;
+			uint declaredCount = ReadUInt32LE(data, payloadEnd);
+			int pos = (int)objectStartLong;
+			uint parsedCount = 0;
+			while (pos < payloadEnd)
+			{
+				if (parsedCount >= declaredCount)
+					throw new Exception("Object count exceeds trailer count.");
+				short protoId;
+				uint xCoord;
+				uint yCoord;
+				string protoGuid;
+				ParseStaticObjectRecord(data, payloadEnd, ref pos, out protoId, out xCoord, out yCoord, out protoGuid);
+				parsedCount++;
+			}
+			if (pos != payloadEnd)
+				throw new Exception("Object payload has trailing bytes.");
+			if (parsedCount != declaredCount)
+				throw new Exception("Parsed object count does not match trailer count.");
+			return declaredCount;
+		}
+
 		private void btnEmbed_Click(object sender, System.EventArgs e)
 		{
 			if (MobType.Text != "obj_t_scenery" &&
@@ -18219,13 +18307,9 @@ namespace ToEE_World_Builder
 								}
 							}
 
-							// Phase 2: Find out the total number of objects in the staged sector
-							uint CURRENT_NUM_OF_OBJS;
-							using (BinaryReader r_obj0 = new BinaryReader(new FileStream(sectorTemp, FileMode.Open, FileAccess.Read)))
-							{
-								r_obj0.BaseStream.Seek(-4, SeekOrigin.End);
-								CURRENT_NUM_OF_OBJS = r_obj0.ReadUInt32();
-							}
+							// Phase 2: validate the fixed sector layout and object section,
+							// then read the object count from the staged sector.
+							uint CURRENT_NUM_OF_OBJS = ValidateEmbedSectorFile(sectorTemp);
 							CURRENT_NUM_OF_OBJS++; // increase the number of object entries
 
 							// Phase 3: append the embedded object and updated count to the staged sector
@@ -18257,6 +18341,11 @@ namespace ToEE_World_Builder
 									throw;
 								}
 							}
+						}
+						catch (Exception ex)
+						{
+							MessageBox.Show("The object could not be embedded into the sector file.\n\n" + ex.Message, "Embed failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
+							return;
 						}
 						finally
 						{
@@ -21964,8 +22053,6 @@ namespace ToEE_World_Builder
 						ReleaseSectorFileLock(sectorLock);
 				}
 
-				ShowMissingPrototypeWarnings(missingPrototypes);
-
 				btnLoadTile_Click(null, null); // Load the first tile
 
 				if (AUTO_CALLBACK)
@@ -21973,6 +22060,8 @@ namespace ToEE_World_Builder
 					AUTO_CALLBACK = false;
 					chkAutoTile.Checked = true;
 				}
+
+				ShowMissingPrototypeWarnings(missingPrototypes);
 			}
 		}
 
@@ -22092,7 +22181,7 @@ namespace ToEE_World_Builder
 			}
 		}
 
-		private bool ReplaceFileAtomically(string tempFile, string targetFile)
+		internal static bool ReplaceFileAtomically(string tempFile, string targetFile)
 		{
 			if (File.Exists(targetFile))
 			{
@@ -22178,9 +22267,21 @@ namespace ToEE_World_Builder
 			return actual != null && string.Equals(actual, expectedHash, StringComparison.OrdinalIgnoreCase);
 		}
 
-		private static Mutex AcquireSectorFileLock(string targetPath)
+		private static string GetNormalizedSectorPathKey(string targetPath)
 		{
-			string fullPath = Path.GetFullPath(targetPath).ToUpperInvariant();
+			try
+			{
+				return Path.GetFullPath(targetPath).ToUpperInvariant();
+			}
+			catch (Exception)
+			{
+				return targetPath.ToUpperInvariant();
+			}
+		}
+
+		internal static Mutex AcquireSectorFileLock(string targetPath)
+		{
+			string fullPath = GetNormalizedSectorPathKey(targetPath);
 			string hash;
 			using (System.Security.Cryptography.SHA1Managed sha = new System.Security.Cryptography.SHA1Managed())
 			{
@@ -22209,7 +22310,7 @@ namespace ToEE_World_Builder
 			}
 		}
 
-		private static void ReleaseSectorFileLock(Mutex targetMutex)
+		internal static void ReleaseSectorFileLock(Mutex targetMutex)
 		{
 			try { targetMutex.ReleaseMutex(); } catch (Exception) { }
 			try { targetMutex.Close(); } catch (Exception) { }
@@ -22443,9 +22544,12 @@ namespace ToEE_World_Builder
 			string SVBFile = Path.Combine("Sectors", sectorBase + ".svb");
 			string HSDFile = Path.Combine("Sectors", "hsd" + sectorBase + ".hsd");
 
-			string tempSec = SecFile + "." + Guid.NewGuid().ToString("N") + ".tmp";
-			string tempSvb = SVBFile + "." + Guid.NewGuid().ToString("N") + ".tmp";
-			string tempHsd = HSDFile + "." + Guid.NewGuid().ToString("N") + ".tmp";
+			string sectorDirForTemp = Path.GetDirectoryName(SecFile);
+			if (string.IsNullOrEmpty(sectorDirForTemp))
+				sectorDirForTemp = ".";
+			string tempSec = Path.Combine(sectorDirForTemp, Guid.NewGuid().ToString("N") + ".tmp");
+			string tempSvb = Path.Combine(sectorDirForTemp, Guid.NewGuid().ToString("N") + ".tmp");
+			string tempHsd = Path.Combine(sectorDirForTemp, Guid.NewGuid().ToString("N") + ".tmp");
 			bool deleteSvb = (SVB_Bitmap.IndexOf("1") == -1 && cfgDelEmpty.Checked);
 			bool saveHsd = (Helper.HSD_CheckIsSaveNecessary() || !cfgDelEmpty.Checked);
 
@@ -23746,6 +23850,7 @@ namespace ToEE_World_Builder
 
 			MultiODLG.Filter = "Point to any file in your map folder|*.*";
 			string cleanupError = null;
+			Hashtable failedSecCleanupBases = new Hashtable(StringComparer.OrdinalIgnoreCase);
 			if (MultiODLG.ShowDialog() == DialogResult.OK)
 			{
 				string path = Path.GetDirectoryName(MultiODLG.FileName);
@@ -23763,9 +23868,13 @@ namespace ToEE_World_Builder
 					// Build one cleanup operation per sector key and hold its lock
 					// across the SEC and paired SVB deletion.
 					Hashtable cleanupSecKeys = new Hashtable(StringComparer.OrdinalIgnoreCase);
+					Hashtable scannedSecKeys = new Hashtable(StringComparer.OrdinalIgnoreCase);
 					string[] sec_files = Directory.GetFiles(path, "*.sec");
 					foreach (string sec in sec_files)
+					{
 						cleanupSecKeys[sec] = sec;
+						scannedSecKeys[sec] = sec;
+					}
 					string[] svb_files = Directory.GetFiles(path, "*.svb");
 					foreach (string svb in svb_files)
 					{
@@ -23775,22 +23884,34 @@ namespace ToEE_World_Builder
 					}
 					foreach (string sec in cleanupSecKeys.Keys)
 					{
+						bool originallyScanned = scannedSecKeys.ContainsKey(sec);
 						string svb = Path.Combine(Path.GetDirectoryName(sec), Path.GetFileNameWithoutExtension(sec) + ".svb");
 						Mutex sectorLock = null;
+						bool secPresent = false;
+						bool secDeleted = false;
 						try
 						{
 							sectorLock = AcquireSectorFileLock(sec);
-							bool secExists = File.Exists(sec);
-							if (secExists)
+							if (!originallyScanned && File.Exists(sec))
+							{
+								// A sector appeared under a key derived only from an
+								// orphan SVB; leave both files untouched.
+								continue;
+							}
+							secPresent = File.Exists(sec);
+							if (secPresent)
 							{
 								File.Delete(sec);
-								secExists = false;
+								secDeleted = true;
+								secPresent = false;
 							}
-							if (!secExists && File.Exists(svb))
+							if (!secPresent && File.Exists(svb))
 								File.Delete(svb);
 						}
 						catch (Exception ex)
 						{
+							if (secPresent && !secDeleted)
+								failedSecCleanupBases[GetNormalizedSectorPathKey(sec)] = sec;
 							if (cleanupError == null)
 								cleanupError = sec + ": " + ex.Message;
 						}
@@ -23815,6 +23936,8 @@ namespace ToEE_World_Builder
 							string sectorKey = name.StartsWith("hsd", StringComparison.OrdinalIgnoreCase)
 								? Path.Combine(Path.GetDirectoryName(hsd), name.Substring(3) + ".sec")
 								: hsd;
+							if (failedSecCleanupBases.ContainsKey(GetNormalizedSectorPathKey(sectorKey)))
+								continue;
 							sectorLock = AcquireSectorFileLock(sectorKey);
 							if (File.Exists(hsd))
 								File.Delete(hsd);
@@ -24058,7 +24181,7 @@ namespace ToEE_World_Builder
 			if (preview_arr[0] == "WAYLOC" || preview_arr[0] == "WAYLOCR")
 			{
 				bool withRotation = preview_arr[0] == "WAYLOCR";
-				if (AreWaypointBridgeOperandsValid(preview_arr, withRotation) && !IsWaypointEditorFieldsValid(withRotation))
+				if (vWayX.Enabled && AreWaypointBridgeOperandsValid(preview_arr, withRotation) && !IsWaypointEditorFieldsValid(withRotation))
 					return;
 			}
 
