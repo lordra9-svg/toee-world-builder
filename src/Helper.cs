@@ -96,12 +96,19 @@ namespace ToEE_World_Builder
 
         public static bool TryDeleteInteropFile()
         {
+            return TryDeleteInteropFile(InteropPath);
+        }
+
+        public static bool TryDeleteInteropFile(string path)
+        {
+            if (string.IsNullOrEmpty(path))
+                return true;
             if (DateTime.UtcNow < InteropDeleteRetryAfterUtc)
                 return false;
             try
             {
-                if (File.Exists(InteropPath))
-                    File.Delete(InteropPath);
+                if (File.Exists(path))
+                    File.Delete(path);
                 InteropDeleteRetryAfterUtc = DateTime.MinValue;
                 return true;
             }
@@ -111,7 +118,7 @@ namespace ToEE_World_Builder
                 if (!InteropDeleteWarningShown)
                 {
                     InteropDeleteWarningShown = true;
-                    System.Windows.Forms.MessageBox.Show("The ToEE-to-WB Bridge file could not be cleared:\n\n" + InteropPath + "\n\n" + ex.Message + "\n\nThe pending message was left in place. Bridge polling remains enabled and will retry automatically once the file can be cleared.", "Bridge cleanup failed", System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Warning);
+                    System.Windows.Forms.MessageBox.Show("The ToEE-to-WB Bridge file could not be cleared:\n\n" + path + "\n\n" + ex.Message + "\n\nThe pending message was left in place. Bridge polling remains enabled and will retry automatically once the file can be cleared.", "Bridge cleanup failed", System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Warning);
                 }
                 return false;
             }
