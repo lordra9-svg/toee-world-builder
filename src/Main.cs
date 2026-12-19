@@ -13502,8 +13502,14 @@ namespace ToEE_World_Builder
 				__MOB_OVERRIDE_NAME = "";
 			}
 
-			string temp_target = target + "." + Guid.NewGuid().ToString("N") + ".tmp";
-			string backup_target = target + "." + Guid.NewGuid().ToString("N") + ".bak";
+			string targetDir = Path.GetDirectoryName(target);
+			if (string.IsNullOrEmpty(targetDir))
+			{
+				int sep = target.LastIndexOf('\\');
+				targetDir = sep >= 0 ? target.Substring(0, sep) : ".";
+			}
+			string temp_target = Path.Combine(targetDir, Guid.NewGuid().ToString("N") + ".tmp");
+			string backup_target = Path.Combine(targetDir, Guid.NewGuid().ToString("N") + ".bak");
 			bool targetExisted = File.Exists(target);
 
 			try
@@ -17455,53 +17461,66 @@ namespace ToEE_World_Builder
 			Helper.MOB_GenerateGUID(out ITEM_GUID, out ITEM_GUID_BYTES);
 			ProtoName += "\t\t\t\t" + ITEM_GUID;
 
-			using (FileStream mob = new FileStream("Mobiles\\"+ITEM_GUID+".mob", FileMode.Create))
-			using (BinaryWriter w_mob = new BinaryWriter(mob))
+			string childPath = Path.Combine("Mobiles", ITEM_GUID + ".mob");
+			string childTempPath = Path.Combine("Mobiles", Guid.NewGuid().ToString("N") + ".tmp");
+			try
 			{
+				Int16 proto = Int16.Parse(ChestInvProtos.Text.Split('#')[1]);
+				int ITEM_INDEX_TO_MOBTYPE = MobType.Items.IndexOf(Proto_Types[ChestInvProtos.Items[ChestInvProtos.SelectedIndex]].ToString());
+				string ITEM_TYPE = MobType.Items[ITEM_INDEX_TO_MOBTYPE].ToString();
+				string ITEM_BITMAP = Helper.MOB_CreateBitmap(Helper.GEN_GetMobileType(ITEM_TYPE));
+				UInt32 loc_x = UInt32.Parse(LocationX.Text);
+				UInt32 loc_y = UInt32.Parse(LocationY.Text);
 
-			Int16 proto = Int16.Parse(ChestInvProtos.Text.Split('#')[1]);
+				using (FileStream mob = new FileStream(childTempPath, FileMode.CreateNew))
+				using (BinaryWriter w_mob = new BinaryWriter(mob))
+				{
+					w_mob.Write(Helper.MOB_ReturnHeader(proto, true, /*chkObjIDGen.Checked*/ true));
+					w_mob.Write(ITEM_GUID_BYTES);
+					w_mob.Write((Int32)Helper.GEN_GetMobileType(ITEM_TYPE));
 
-			int ITEM_INDEX_TO_MOBTYPE = MobType.Items.IndexOf(Proto_Types[ChestInvProtos.Items[ChestInvProtos.SelectedIndex]].ToString());
-			string ITEM_TYPE = MobType.Items[ITEM_INDEX_TO_MOBTYPE].ToString();
-			string ITEM_BITMAP = Helper.MOB_CreateBitmap(Helper.GEN_GetMobileType(ITEM_TYPE));
+					ITEM_BITMAP = Helper.MOB_ModifyProperty(ITEM_BITMAP, 0, true); // Location
+					ITEM_BITMAP = Helper.MOB_ModifyProperty(ITEM_BITMAP, 21, true); // Flags
+					ITEM_BITMAP = Helper.MOB_ModifyProperty(ITEM_BITMAP, 152, true); // Parent object back-reference
+					ITEM_BITMAP = Helper.MOB_ModifyProperty(ITEM_BITMAP, 156, true); // Material slot
 
-			w_mob.Write(Helper.MOB_ReturnHeader(proto, true, /*chkObjIDGen.Checked*/ true));
-			w_mob.Write(ITEM_GUID_BYTES);
-			w_mob.Write((Int32)Helper.GEN_GetMobileType(ITEM_TYPE));
+					if (IS_MONEY)
+						ITEM_BITMAP = Helper.MOB_ModifyProperty(ITEM_BITMAP, 230, true); // Money quantity
 
-			ITEM_BITMAP = Helper.MOB_ModifyProperty(ITEM_BITMAP, 0, true); // Location
-			ITEM_BITMAP = Helper.MOB_ModifyProperty(ITEM_BITMAP, 21, true); // Flags
-			ITEM_BITMAP = Helper.MOB_ModifyProperty(ITEM_BITMAP, 152, true); // Parent object back-reference
-			ITEM_BITMAP = Helper.MOB_ModifyProperty(ITEM_BITMAP, 156, true); // Material slot
-			
-			if (IS_MONEY)
-				ITEM_BITMAP = Helper.MOB_ModifyProperty(ITEM_BITMAP, 230, true); // Money quantity
+					w_mob.Write((Int16)Helper.MOB_GetNumberOfProperties(ITEM_BITMAP));
+					ArrayList BitmapBytes = Helper.MOB_BitmapToBytes(ITEM_BITMAP);
+					foreach (object block in BitmapBytes)
+						w_mob.Write((byte)block);
 
-			w_mob.Write((Int16)Helper.MOB_GetNumberOfProperties(ITEM_BITMAP));
-			ArrayList BitmapBytes = Helper.MOB_BitmapToBytes(ITEM_BITMAP);
-			foreach (object block in BitmapBytes)
-				w_mob.Write((byte)block);
+					// Write properties
+					// obj_f_location
+					w_mob.Write((byte)0x01);
+					w_mob.Write(loc_x);
+					w_mob.Write(loc_y);
+					// obj_f_flags
+					w_mob.Write((Int32)5172); // Pre-defined flags for inventory object
+					// obj_f_item_parent
+					w_mob.Write((byte)0x01);
+					w_mob.Write(MOB_GUID_BYTES);
+					// obj_f_item_inv_slot
+					if (!useChestInvSlot)
+						w_mob.Write((Int32)vChestInv.Items.Count);
+					else
+						w_mob.Write(chestSlotValue);
+					// obj_f_money_quantity
+					if (IS_MONEY)
+						w_mob.Write(chestMoneyValue);
+					w_mob.Flush();
+				}
 
-			// Write properties
-			// obj_f_location
-			UInt32 loc_x = UInt32.Parse(LocationX.Text);
-			UInt32 loc_y = UInt32.Parse(LocationY.Text);
-			w_mob.Write((byte)0x01);
-			w_mob.Write(loc_x);
-			w_mob.Write(loc_y);
-			// obj_f_flags
-			w_mob.Write((Int32)5172); // Pre-defined flags for inventory object
-			// obj_f_item_parent
-			w_mob.Write((byte)0x01);
-			w_mob.Write(MOB_GUID_BYTES);
-			// obj_f_item_inv_slot
-			if (!useChestInvSlot)
-				w_mob.Write((Int32)vChestInv.Items.Count);
-			else
-				w_mob.Write(chestSlotValue);
-			// obj_f_money_quantity
-			if (IS_MONEY)
-				w_mob.Write(chestMoneyValue);
+				// Publish the child only after it has been written and closed.
+				File.Move(childTempPath, childPath);
+			}
+			catch (Exception ex)
+			{
+				TryDeleteFileQuietly(childTempPath);
+				MessageBox.Show("Could not create the inventory item's mobile object file. The item was not added.\n\n" + ex.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+				return InventoryAddResult.Failed;
 			}
 			// - Generate a mobile object for the given item -
 
@@ -17512,7 +17531,6 @@ namespace ToEE_World_Builder
 			{
 				vChestInv.Items.RemoveAt(vChestInv.Items.Count - 1);
 
-				string childPath = Path.Combine("Mobiles", ITEM_GUID + ".mob");
 				try
 				{
 					if (File.Exists(childPath))
@@ -17819,53 +17837,66 @@ namespace ToEE_World_Builder
 			Helper.MOB_GenerateGUID(out ITEM_GUID, out ITEM_GUID_BYTES);
 			ProtoName += "\t\t\t\t" + ITEM_GUID;
 
-			using (FileStream mob = new FileStream("Mobiles\\"+ITEM_GUID+".mob", FileMode.Create))
-			using (BinaryWriter w_mob = new BinaryWriter(mob))
+			string childPath = Path.Combine("Mobiles", ITEM_GUID + ".mob");
+			string childTempPath = Path.Combine("Mobiles", Guid.NewGuid().ToString("N") + ".tmp");
+			try
 			{
+				Int16 proto = Int16.Parse(NpcInvProtos.Text.Split('#')[1]);
+				int ITEM_INDEX_TO_MOBTYPE = MobType.Items.IndexOf(Proto_Types[NpcInvProtos.Items[NpcInvProtos.SelectedIndex]].ToString());
+				string ITEM_TYPE = MobType.Items[ITEM_INDEX_TO_MOBTYPE].ToString();
+				string ITEM_BITMAP = Helper.MOB_CreateBitmap(Helper.GEN_GetMobileType(ITEM_TYPE));
+				UInt32 loc_x = UInt32.Parse(LocationX.Text);
+				UInt32 loc_y = UInt32.Parse(LocationY.Text);
 
-			Int16 proto = Int16.Parse(NpcInvProtos.Text.Split('#')[1]);
+				using (FileStream mob = new FileStream(childTempPath, FileMode.CreateNew))
+				using (BinaryWriter w_mob = new BinaryWriter(mob))
+				{
+					w_mob.Write(Helper.MOB_ReturnHeader(proto, true, /*chkObjIDGen.Checked*/ true));
+					w_mob.Write(ITEM_GUID_BYTES);
+					w_mob.Write((Int32)Helper.GEN_GetMobileType(ITEM_TYPE));
 
-			int ITEM_INDEX_TO_MOBTYPE = MobType.Items.IndexOf(Proto_Types[NpcInvProtos.Items[NpcInvProtos.SelectedIndex]].ToString());
-			string ITEM_TYPE = MobType.Items[ITEM_INDEX_TO_MOBTYPE].ToString();
-			string ITEM_BITMAP = Helper.MOB_CreateBitmap(Helper.GEN_GetMobileType(ITEM_TYPE));
+					ITEM_BITMAP = Helper.MOB_ModifyProperty(ITEM_BITMAP, 0, true); // Location
+					ITEM_BITMAP = Helper.MOB_ModifyProperty(ITEM_BITMAP, 21, true); // Flags
+					ITEM_BITMAP = Helper.MOB_ModifyProperty(ITEM_BITMAP, 152, true); // Parent object back-reference
+					ITEM_BITMAP = Helper.MOB_ModifyProperty(ITEM_BITMAP, 156, true); // Material slot
 
-			w_mob.Write(Helper.MOB_ReturnHeader(proto, true, /*chkObjIDGen.Checked*/ true));
-			w_mob.Write(ITEM_GUID_BYTES);
-			w_mob.Write((Int32)Helper.GEN_GetMobileType(ITEM_TYPE));
+					if (IS_MONEY)
+						ITEM_BITMAP = Helper.MOB_ModifyProperty(ITEM_BITMAP, 230, true); // Money quantity
 
-			ITEM_BITMAP = Helper.MOB_ModifyProperty(ITEM_BITMAP, 0, true); // Location
-			ITEM_BITMAP = Helper.MOB_ModifyProperty(ITEM_BITMAP, 21, true); // Flags
-			ITEM_BITMAP = Helper.MOB_ModifyProperty(ITEM_BITMAP, 152, true); // Parent object back-reference
-			ITEM_BITMAP = Helper.MOB_ModifyProperty(ITEM_BITMAP, 156, true); // Material slot
-			
-			if (IS_MONEY)
-				ITEM_BITMAP = Helper.MOB_ModifyProperty(ITEM_BITMAP, 230, true); // Money quantity
+					w_mob.Write((Int16)Helper.MOB_GetNumberOfProperties(ITEM_BITMAP));
+					ArrayList BitmapBytes = Helper.MOB_BitmapToBytes(ITEM_BITMAP);
+					foreach (object block in BitmapBytes)
+						w_mob.Write((byte)block);
 
-			w_mob.Write((Int16)Helper.MOB_GetNumberOfProperties(ITEM_BITMAP));
-			ArrayList BitmapBytes = Helper.MOB_BitmapToBytes(ITEM_BITMAP);
-			foreach (object block in BitmapBytes)
-				w_mob.Write((byte)block);
+					// Write properties
+					// obj_f_location
+					w_mob.Write((byte)0x01);
+					w_mob.Write(loc_x);
+					w_mob.Write(loc_y);
+					// obj_f_flags
+					w_mob.Write((Int32)5172); // Pre-defined flags for inventory object
+					// obj_f_item_parent
+					w_mob.Write((byte)0x01);
+					w_mob.Write(MOB_GUID_BYTES);
+					// obj_f_item_inv_slot
+					if (!useNpcInvSlot)
+						w_mob.Write((Int32)vNpcInv.Items.Count);
+					else
+						w_mob.Write(npcSlotValue);
+					// obj_f_money_quantity
+					if (IS_MONEY)
+						w_mob.Write(npcMoneyValue);
+					w_mob.Flush();
+				}
 
-			// Write properties
-			// obj_f_location
-			UInt32 loc_x = UInt32.Parse(LocationX.Text);
-			UInt32 loc_y = UInt32.Parse(LocationY.Text);
-			w_mob.Write((byte)0x01);
-			w_mob.Write(loc_x);
-			w_mob.Write(loc_y);
-			// obj_f_flags
-			w_mob.Write((Int32)5172); // Pre-defined flags for inventory object
-			// obj_f_item_parent
-			w_mob.Write((byte)0x01);
-			w_mob.Write(MOB_GUID_BYTES);
-			// obj_f_item_inv_slot
-			if (!useNpcInvSlot)
-				w_mob.Write((Int32)vNpcInv.Items.Count);
-			else
-				w_mob.Write(npcSlotValue);
-			// obj_f_money_quantity
-			if (IS_MONEY)
-				w_mob.Write(npcMoneyValue);
+				// Publish the child only after it has been written and closed.
+				File.Move(childTempPath, childPath);
+			}
+			catch (Exception ex)
+			{
+				TryDeleteFileQuietly(childTempPath);
+				MessageBox.Show("Could not create the inventory item's mobile object file. The item was not added.\n\n" + ex.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+				return InventoryAddResult.Failed;
 			}
 			// - Generate a mobile object for the given item -
 
@@ -17876,7 +17907,6 @@ namespace ToEE_World_Builder
 			{
 				vNpcInv.Items.RemoveAt(vNpcInv.Items.Count - 1);
 
-				string childPath = Path.Combine("Mobiles", ITEM_GUID + ".mob");
 				try
 				{
 					if (File.Exists(childPath))
@@ -18314,6 +18344,7 @@ namespace ToEE_World_Builder
                             break;
                         }
                     }
+                    string previousNpcMoneyAmt = tNpcMoneyAmt.Text;
                     if (amount != "-1")
                         tNpcMoneyAmt.Text = amount;
 
@@ -18321,7 +18352,10 @@ namespace ToEE_World_Builder
                     if (npcAddResult == InventoryAddResult.Failed)
                         break;
                     if (npcAddResult == InventoryAddResult.Refused)
+                    {
+                        tNpcMoneyAmt.Text = previousNpcMoneyAmt;
                         continue;
+                    }
                     Thread.Sleep(100);
                 }
             }
@@ -18352,6 +18386,7 @@ namespace ToEE_World_Builder
                             break;
                         }
                     }
+                    string previousChestMoneyAmt = tChestMoneyAmt.Text;
                     if (amount != "-1")
                         tChestMoneyAmt.Text = amount;
 
@@ -18359,7 +18394,10 @@ namespace ToEE_World_Builder
                     if (chestAddResult == InventoryAddResult.Failed)
                         break;
                     if (chestAddResult == InventoryAddResult.Refused)
+                    {
+                        tChestMoneyAmt.Text = previousChestMoneyAmt;
                         continue;
+                    }
                     Thread.Sleep(100);
                 }
             }
@@ -21543,283 +21581,301 @@ namespace ToEE_World_Builder
 				// state only after the SEC and its companion files validate.
 				string loadedSecFile = "Sectors\\"+o.FileToOpen+".sec";
 
-				int minX = -1;
-				int maxX = -1;
-				int minY = -1;
-				int maxY = -1;
-
-				Helper.Sec_GetMinMax(o.FileToOpen, ref minY, ref maxY, ref minX, ref maxX);
-				tu_0_0.Text = String.Format("({0},{1})", minX, minY);
-				tu_X_0.Text = String.Format("({0},{1})", maxX, minY);
-				tu_0_Y.Text = String.Format("({0},{1})", minX, maxY);
-				tu_X_Y.Text = String.Format("({0},{1})", maxX, maxY);
-				tv_0_0.Text = String.Format("({0},{1})", minX, minY);
-				tv_X_0.Text = String.Format("({0},{1})", maxX, minY);
-				tv_0_Y.Text = String.Format("({0},{1})", minX, maxY);
-				tv_X_Y.Text = String.Format("({0},{1})", maxX, maxY);
-
-				bool LegacyOpaqueLights = false;
-				// Load the file
+				Mutex sectorLock = null;
 				try
 				{
-					using (BinaryReader r_sec = new BinaryReader(new FileStream(loadedSecFile, FileMode.Open, FileAccess.Read, FileShare.Read)))
+					sectorLock = AcquireSectorFileLock(loadedSecFile);
+				}
+				catch (Exception lockEx)
+				{
+					MessageBox.Show("Could not lock the sector files because another editor is using them or the lock failed.\n\n" + lockEx.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+					return;
+				}
+
+				try
+				{
+					int minX = -1;
+					int maxX = -1;
+					int minY = -1;
+					int maxY = -1;
+
+					Helper.Sec_GetMinMax(o.FileToOpen, ref minY, ref maxY, ref minX, ref maxX);
+					tu_0_0.Text = String.Format("({0},{1})", minX, minY);
+					tu_X_0.Text = String.Format("({0},{1})", maxX, minY);
+					tu_0_Y.Text = String.Format("({0},{1})", minX, maxY);
+					tu_X_Y.Text = String.Format("({0},{1})", maxX, maxY);
+					tv_0_0.Text = String.Format("({0},{1})", minX, minY);
+					tv_X_0.Text = String.Format("({0},{1})", maxX, minY);
+					tv_0_Y.Text = String.Format("({0},{1})", minX, maxY);
+					tv_X_Y.Text = String.Format("({0},{1})", maxX, maxY);
+
+					bool LegacyOpaqueLights = false;
+					// Load the file
+					try
 					{
-						// Cleanup
-						Helper.SectorLights.Clear();
-						Helper.SectorLightsChunk.Clear();
-						Helper.SectorTiles.Clear();
-						Helper.SectorObjects.Clear();
-
-						long fileLength = r_sec.BaseStream.Length;
-						if (fileLength < 4)
-							throw new Exception("The sector file is too short to be valid.");
-
-						// Load lights
-						uint LightCount = r_sec.ReadUInt32(); // the # of lights
-						Helper.LightInfo light = new Helper.LightInfo();
-
-						// Check if lights can be loaded
-						bool CanLoadLights = true;
-						long approx_pos = (long)LightCount * 108;
-						long real_pos = -1;
-
-						if (LightCount > 0)
+						using (BinaryReader r_sec = new BinaryReader(new FileStream(loadedSecFile, FileMode.Open, FileAccess.Read, FileShare.Read)))
 						{
-							long p_Stream = r_sec.BaseStream.Position;
-							long standardMarkerOffset = 4L + approx_pos + (4096L * 16);
-							bool marker_found = false;
+							// Cleanup
+							Helper.SectorLights.Clear();
+							Helper.SectorLightsChunk.Clear();
+							Helper.SectorTiles.Clear();
+							Helper.SectorObjects.Clear();
 
-							// Prefer the exact marker position implied by the standard
-							// light count + light records + tile layout. This avoids
-							// accepting marker-shaped bytes inside tile data.
-							if (standardMarkerOffset >= 0 && standardMarkerOffset + 8 <= fileLength)
+							long fileLength = r_sec.BaseStream.Length;
+							if (fileLength < 4)
+								throw new Exception("The sector file is too short to be valid.");
+
+							// Load lights
+							uint LightCount = r_sec.ReadUInt32(); // the # of lights
+							Helper.LightInfo light = new Helper.LightInfo();
+
+							// Check if lights can be loaded
+							bool CanLoadLights = true;
+							long approx_pos = (long)LightCount * 108;
+							long real_pos = -1;
+
+							if (LightCount > 0)
 							{
-								r_sec.BaseStream.Seek(standardMarkerOffset, SeekOrigin.Begin);
-								if (r_sec.ReadUInt64() == 0xAA000400000001)
+								long p_Stream = r_sec.BaseStream.Position;
+								long standardMarkerOffset = 4L + approx_pos + (4096L * 16);
+								bool marker_found = false;
+
+								// Prefer the exact marker position implied by the standard
+								// light count + light records + tile layout. This avoids
+								// accepting marker-shaped bytes inside tile data.
+								if (standardMarkerOffset >= 0 && standardMarkerOffset + 8 <= fileLength)
 								{
-									marker_found = true;
-									real_pos = approx_pos;
+									r_sec.BaseStream.Seek(standardMarkerOffset, SeekOrigin.Begin);
+									if (r_sec.ReadUInt64() == 0xAA000400000001)
+									{
+										marker_found = true;
+										real_pos = approx_pos;
+									}
 								}
-							}
 
-							if (!marker_found)
-							{
-								// Legacy light layouts: scan candidates but require a
-								// complete 48-byte unknown empty area plus room for the
-								// 4-byte object trailer before accepting a boundary.
-								for (long candidate = 4L + (4096L * 16);
-									candidate + 48 + 4 <= fileLength; candidate++)
+								if (!marker_found)
 								{
-									r_sec.BaseStream.Seek(candidate, SeekOrigin.Begin);
-									if (r_sec.ReadUInt64() != 0xAA000400000001)
-										continue;
-									r_sec.BaseStream.Seek(candidate, SeekOrigin.Begin);
-									byte[] area = r_sec.ReadBytes(48);
-									if (!IsSectorUnknownArea(area))
-										continue;
-									long chunkLength = candidate - (4096L * 16);
-									if (chunkLength < 4)
-										continue;
-									real_pos = chunkLength - 4;
-									marker_found = true;
-									break;
+									// Legacy light layouts: scan candidates but require a
+									// complete 48-byte unknown empty area plus room for the
+									// 4-byte object trailer before accepting a boundary.
+									for (long candidate = 4L + (4096L * 16);
+										candidate + 48 + 4 <= fileLength; candidate++)
+									{
+										r_sec.BaseStream.Seek(candidate, SeekOrigin.Begin);
+										if (r_sec.ReadUInt64() != 0xAA000400000001)
+											continue;
+										r_sec.BaseStream.Seek(candidate, SeekOrigin.Begin);
+										byte[] area = r_sec.ReadBytes(48);
+										if (!IsSectorUnknownArea(area))
+											continue;
+										long chunkLength = candidate - (4096L * 16);
+										if (chunkLength < 4)
+											continue;
+										real_pos = chunkLength - 4;
+										marker_found = true;
+										break;
+									}
 								}
-							}
 
-							if (!marker_found)
-								throw new Exception("The sector file is truncated or corrupt (tile data marker not found).");
+								if (!marker_found)
+									throw new Exception("The sector file is truncated or corrupt (tile data marker not found).");
 
-							if (real_pos < 0)
-								throw new Exception("The sector file is truncated or corrupt (invalid light data size).");
+								if (real_pos < 0)
+									throw new Exception("The sector file is truncated or corrupt (invalid light data size).");
 
-							r_sec.BaseStream.Seek(p_Stream, SeekOrigin.Begin);
+								r_sec.BaseStream.Seek(p_Stream, SeekOrigin.Begin);
 
-							if (real_pos != approx_pos)
-							{
-								// v1.7.5c: Disabled the old light editor. The code remains for compatibility only.
-								LegacyOpaqueLights = true;
-								btnLightAdd.Enabled = false;
-								CanLoadLights = false;
+								if (real_pos != approx_pos)
+								{
+									// v1.7.5c: Disabled the old light editor. The code remains for compatibility only.
+									LegacyOpaqueLights = true;
+									btnLightAdd.Enabled = false;
+									CanLoadLights = false;
+								}
+								else
+								{
+									btnLightAdd.Enabled = true;
+								}
 							}
 							else
 							{
-								btnLightAdd.Enabled = true;
+								real_pos = approx_pos;
 							}
+
+							if (CanLoadLights)
+							{
+								if (approx_pos < 0 || 4L + approx_pos > fileLength)
+									throw new Exception("The sector file is truncated (light data).");
+
+								for (int i = 0; i < LightCount; i++)
+								{
+									Helper.LoadLight(r_sec, ref light);
+									Helper.SectorLights.Add(light);
+									LightID.Maximum++;
+									SetLightEdInterfaceState(1, light); // light is passed on
+								}
+								if (Helper.SectorLights.Count > 0)
+								{
+									SetLightEdInterfaceState(1, new Helper.LightInfo());
+									LightID.Maximum--; // compensate for light #0
+									LightID_ValueChanged(null, null); // load light #0
+								}
+							}
+							else
+							{
+								// Load as one single chunk
+								if (real_pos < 0 || real_pos + 4 > fileLength)
+									throw new Exception("The sector file is truncated (light chunk).");
+								r_sec.BaseStream.Seek(0, SeekOrigin.Begin);
+								byte[] chunk = r_sec.ReadBytes((int)(real_pos + 4));
+								if (chunk.Length != (int)(real_pos + 4))
+									throw new Exception("The sector file is truncated (light chunk).");
+								Helper.SectorLightsChunk.Add(chunk);
+							}
+
+							// OLDER WAY OF LOADING LIGHTS, TO BE REMOVED
+							// Helper.SectorLights.Add(r_sec.ReadBytes(108));
+
+							// Validate the fixed-size tile data, the unknown empty area and the
+							// minimum 4-byte object trailer before reading any of them.
+							if (r_sec.BaseStream.Position + (4096L * 16) + 48 + 4 > fileLength)
+								throw new Exception("The sector file is truncated (tile/object data).");
+
+							// Load tiledata
+							for (int j = 0; j < 4096; j++)
+							{
+								byte[] tile = r_sec.ReadBytes(16);
+								if (tile.Length != 16)
+									throw new Exception("The sector file is truncated (tile data).");
+								Helper.SectorTiles.Add(tile);
+							}
+
+							// Skip past the unknown empty data
+							if (r_sec.ReadBytes(48).Length != 48)
+								throw new Exception("The sector file is truncated (unknown tile data area).");
+
+							// Load the unified block of objects
+							// (objects are loaded as a chunk of bytes, so that the
+							// array can be walked through later by sector object manager)
+							Helper.SectorObjects.Clear();
+							while (r_sec.BaseStream.Position < fileLength)
+							{
+								int objByte = r_sec.ReadByte();
+								if (objByte < 0)
+									throw new Exception("The sector file is truncated (object data).");
+								Helper.SectorObjects.Add((byte)objByte);
+							}
+
+							if (Helper.SectorObjects.Count < 4)
+								throw new Exception("The sector file is truncated (object trailer).");
+						}
+					}
+					catch (Exception)
+					{
+						InvalidateSectorEditor();
+						MessageBox.Show("The sector file is truncated or corrupt and cannot be loaded.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+						return;
+					}
+					// + v1.1: Static object parser +
+
+					if (!LoadStaticObjectsFromSector())
+					{
+						InvalidateSectorEditor();
+						MessageBox.Show("The static object data in this sector file is corrupt or truncated and cannot be parsed.", "Warning", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+						return;
+					}
+
+					// - v1.1: Static object parser -
+
+					// Set TX/TY to minimal possible X/Y for this sector
+					TX.Value = minX;
+					TY.Value = minY;
+					TX.Minimum = TX.Value;
+					TY.Minimum = TY.Value;
+					TX.Maximum = TX.Value + 63;
+					TY.Maximum = TY.Value + 63;
+					FromTX.Value = minX;
+					FromTY.Value = minY;
+					FromTX.Minimum = FromTX.Value;
+					FromTY.Minimum = FromTY.Value;
+					FromTX.Maximum = FromTX.Value + 63;
+					FromTY.Maximum = FromTY.Value + 63;
+					ToTX.Value = minX;
+					ToTY.Value = minY;
+					ToTX.Minimum = ToTX.Value;
+					ToTY.Minimum = ToTY.Value;
+					ToTX.Maximum = ToTX.Value + 63;
+					ToTY.Maximum = ToTY.Value + 63;
+					Light10_X.Value = minX;
+					Light11_Y.Value = minY;
+					Light10_X.Minimum = Light10_X.Value;
+					Light10_X.Maximum = Light10_X.Value + 63;
+					Light11_Y.Minimum = Light11_Y.Value;
+					Light11_Y.Maximum = Light11_Y.Value + 63;
+
+					// Load both companion files into local storage within the same
+					// validation boundary before publishing the new sector state.
+					string loadedSvbBitmap = null;
+					byte[] loadedHsdTiles = Helper.HSD_NewArray();
+					try
+					{
+						string SVBFile = "Sectors\\"+Path.GetFileNameWithoutExtension(loadedSecFile)+".svb";
+						if (File.Exists(SVBFile))
+						{
+							FileInfo svbInfo = new FileInfo(SVBFile);
+							if (svbInfo.Length < 2304L * 8)
+								throw new Exception("The SVB file is truncated.");
+							string svbBitmap = "";
+							using (BinaryReader r_svb = new BinaryReader(new FileStream(SVBFile, FileMode.Open, FileAccess.Read, FileShare.Read)))
+							{
+								for (int i = 0; i < 2304; i++)
+									svbBitmap += Helper.GEN_UInt64_To_Bitmap(r_svb.ReadUInt64());
+							}
+							loadedSvbBitmap = svbBitmap;
 						}
 						else
 						{
-							real_pos = approx_pos;
+							loadedSvbBitmap = Helper.SVB_NewBitmap();
 						}
 
-						if (CanLoadLights)
+						string HSDFile = "Sectors\\hsd"+Path.GetFileNameWithoutExtension(loadedSecFile)+".hsd";
+						if (File.Exists(HSDFile))
 						{
-							if (approx_pos < 0 || 4L + approx_pos > fileLength)
-								throw new Exception("The sector file is truncated (light data).");
-
-							for (int i = 0; i < LightCount; i++)
-							{
-								Helper.LoadLight(r_sec, ref light);
-								Helper.SectorLights.Add(light);
-								LightID.Maximum++;
-								SetLightEdInterfaceState(1, light); // light is passed on
-							}
-							if (Helper.SectorLights.Count > 0)
-							{
-								SetLightEdInterfaceState(1, new Helper.LightInfo());
-								LightID.Maximum--; // compensate for light #0
-								LightID_ValueChanged(null, null); // load light #0
-							}
-						}
-						else
-						{
-							// Load as one single chunk
-							if (real_pos < 0 || real_pos + 4 > fileLength)
-								throw new Exception("The sector file is truncated (light chunk).");
-							r_sec.BaseStream.Seek(0, SeekOrigin.Begin);
-							byte[] chunk = r_sec.ReadBytes((int)(real_pos + 4));
-							if (chunk.Length != (int)(real_pos + 4))
-								throw new Exception("The sector file is truncated (light chunk).");
-							Helper.SectorLightsChunk.Add(chunk);
-						}
-
-						// OLDER WAY OF LOADING LIGHTS, TO BE REMOVED
-						// Helper.SectorLights.Add(r_sec.ReadBytes(108));
-
-						// Validate the fixed-size tile data, the unknown empty area and the
-						// minimum 4-byte object trailer before reading any of them.
-						if (r_sec.BaseStream.Position + (4096L * 16) + 48 + 4 > fileLength)
-							throw new Exception("The sector file is truncated (tile/object data).");
-
-						// Load tiledata
-						for (int j = 0; j < 4096; j++)
-						{
-							byte[] tile = r_sec.ReadBytes(16);
-							if (tile.Length != 16)
-								throw new Exception("The sector file is truncated (tile data).");
-							Helper.SectorTiles.Add(tile);
-						}
-
-						// Skip past the unknown empty data
-						if (r_sec.ReadBytes(48).Length != 48)
-							throw new Exception("The sector file is truncated (unknown tile data area).");
-
-						// Load the unified block of objects
-						// (objects are loaded as a chunk of bytes, so that the
-						// array can be walked through later by sector object manager)
-						Helper.SectorObjects.Clear();
-						while (r_sec.BaseStream.Position < fileLength)
-						{
-							int objByte = r_sec.ReadByte();
-							if (objByte < 0)
-								throw new Exception("The sector file is truncated (object data).");
-							Helper.SectorObjects.Add((byte)objByte);
-						}
-
-						if (Helper.SectorObjects.Count < 4)
-							throw new Exception("The sector file is truncated (object trailer).");
-					}
-				}
-				catch (Exception)
-				{
-					InvalidateSectorEditor();
-					MessageBox.Show("The sector file is truncated or corrupt and cannot be loaded.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-					return;
-				}
-				// + v1.1: Static object parser +
-
-				if (!LoadStaticObjectsFromSector())
-				{
-					InvalidateSectorEditor();
-					MessageBox.Show("The static object data in this sector file is corrupt or truncated and cannot be parsed.", "Warning", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-					return;
-				}
-
-				// - v1.1: Static object parser -
-
-				// Set TX/TY to minimal possible X/Y for this sector
-				TX.Value = minX; 
-				TY.Value = minY; 
-				TX.Minimum = TX.Value;
-				TY.Minimum = TY.Value;
-				TX.Maximum = TX.Value + 63;
-				TY.Maximum = TY.Value + 63;
-				FromTX.Value = minX; 
-				FromTY.Value = minY; 
-				FromTX.Minimum = FromTX.Value;
-				FromTY.Minimum = FromTY.Value;
-				FromTX.Maximum = FromTX.Value + 63;
-				FromTY.Maximum = FromTY.Value + 63;
-				ToTX.Value = minX; 
-				ToTY.Value = minY; 
-				ToTX.Minimum = ToTX.Value;
-				ToTY.Minimum = ToTY.Value;
-				ToTX.Maximum = ToTX.Value + 63;
-				ToTY.Maximum = ToTY.Value + 63;
-				Light10_X.Value = minX;
-				Light11_Y.Value = minY;
-				Light10_X.Minimum = Light10_X.Value;
-				Light10_X.Maximum = Light10_X.Value + 63;
-				Light11_Y.Minimum = Light11_Y.Value;
-				Light11_Y.Maximum = Light11_Y.Value + 63;
-
-				// Load both companion files into local storage within the same
-				// validation boundary before publishing the new sector state.
-				string loadedSvbBitmap = null;
-				byte[] loadedHsdTiles = Helper.HSD_NewArray();
-				try
-				{
-					string SVBFile = "Sectors\\"+Path.GetFileNameWithoutExtension(loadedSecFile)+".svb";
-					if (File.Exists(SVBFile))
-					{
-						FileInfo svbInfo = new FileInfo(SVBFile);
-						if (svbInfo.Length < 2304L * 8)
-							throw new Exception("The SVB file is truncated.");
-						string svbBitmap = "";
-						using (BinaryReader r_svb = new BinaryReader(new FileStream(SVBFile, FileMode.Open, FileAccess.Read, FileShare.Read)))
-						{
-							for (int i = 0; i < 2304; i++)
-								svbBitmap += Helper.GEN_UInt64_To_Bitmap(r_svb.ReadUInt64());
-						}
-						loadedSvbBitmap = svbBitmap;
-					}
-					else
-					{
-						loadedSvbBitmap = Helper.SVB_NewBitmap();
-					}
-
-					string HSDFile = "Sectors\\hsd"+Path.GetFileNameWithoutExtension(loadedSecFile)+".hsd";
-					if (File.Exists(HSDFile))
-					{
-						FileInfo hsdInfo = new FileInfo(HSDFile);
-						if (hsdInfo.Length < 4L + 36864)
-							throw new Exception("The HSD file is truncated.");
-						using (BinaryReader r_hsd = new BinaryReader(new FileStream(HSDFile, FileMode.Open, FileAccess.Read, FileShare.Read)))
-						{
-							r_hsd.ReadInt32(); // version tag, skipping it
-							byte[] hsdBytes = r_hsd.ReadBytes(36864);
-							if (hsdBytes.Length != 36864)
+							FileInfo hsdInfo = new FileInfo(HSDFile);
+							if (hsdInfo.Length < 4L + 36864)
 								throw new Exception("The HSD file is truncated.");
-							Array.Copy(hsdBytes, loadedHsdTiles, 36864);
+							using (BinaryReader r_hsd = new BinaryReader(new FileStream(HSDFile, FileMode.Open, FileAccess.Read, FileShare.Read)))
+							{
+								r_hsd.ReadInt32(); // version tag, skipping it
+								byte[] hsdBytes = r_hsd.ReadBytes(36864);
+								if (hsdBytes.Length != 36864)
+									throw new Exception("The HSD file is truncated.");
+								Array.Copy(hsdBytes, loadedHsdTiles, 36864);
+							}
 						}
 					}
-				}
-				catch (Exception)
-				{
-					InvalidateSectorEditor();
-					MessageBox.Show("The sector companion file (SVB/HSD) is truncated or corrupt and cannot be loaded.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-					return;
-				}
+					catch (Exception)
+					{
+						InvalidateSectorEditor();
+						MessageBox.Show("The sector companion file (SVB/HSD) is truncated or corrupt and cannot be loaded.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+						return;
+					}
 
-				SecFile = loadedSecFile;
-				tabSectorEd.Enabled = true;
-				btnSaveSec.Enabled = true;
-				btnDelLights.Enabled = true;
-				btnDelObjects.Enabled = true;
-				btnResetTiles.Enabled = true;
-				btnLightAdd.Enabled = !LegacyOpaqueLights;
-				tCurSector.Text = o.FileToOpen+".sec";
-				SVB_Bitmap = loadedSvbBitmap;
-				Helper.HSD_Tiles = loadedHsdTiles;
+					SecFile = loadedSecFile;
+					tabSectorEd.Enabled = true;
+					btnSaveSec.Enabled = true;
+					btnDelLights.Enabled = true;
+					btnDelObjects.Enabled = true;
+					btnResetTiles.Enabled = true;
+					btnLightAdd.Enabled = !LegacyOpaqueLights;
+					tCurSector.Text = o.FileToOpen+".sec";
+					SVB_Bitmap = loadedSvbBitmap;
+					Helper.HSD_Tiles = loadedHsdTiles;
+				}
+				finally
+				{
+					ReleaseSectorFileLock(sectorLock);
+				}
 
 				btnLoadTile_Click(null, null); // Load the first tile
 
@@ -22035,7 +22091,7 @@ namespace ToEE_World_Builder
 			return actual != null && string.Equals(actual, expectedHash, StringComparison.OrdinalIgnoreCase);
 		}
 
-		private static Mutex AcquireTargetFileLock(string targetPath)
+		private static Mutex AcquireSectorFileLock(string targetPath)
 		{
 			string fullPath = Path.GetFullPath(targetPath).ToUpperInvariant();
 			string hash;
@@ -22056,7 +22112,7 @@ namespace ToEE_World_Builder
 					acquired = true;
 				}
 				if (!acquired)
-					throw new IOException("Timed out waiting for another editor to finish with: " + targetPath);
+					throw new IOException("Timed out waiting for another editor to finish with sector: " + targetPath);
 				return targetMutex;
 			}
 			catch (Exception)
@@ -22066,7 +22122,7 @@ namespace ToEE_World_Builder
 			}
 		}
 
-		private static void ReleaseTargetFileLock(Mutex targetMutex)
+		private static void ReleaseSectorFileLock(Mutex targetMutex)
 		{
 			try { targetMutex.ReleaseMutex(); } catch (Exception) { }
 			try { targetMutex.Close(); } catch (Exception) { }
@@ -22085,22 +22141,45 @@ namespace ToEE_World_Builder
 		}
 
 		// Stage all temp files before calling this. Operations are applied in
-		// order; if one fails, already-committed operations are rolled back from
-		// their backups and the report identifies each file's final state.
-		private bool CommitSectorFileOperations(ArrayList ops, out string failureReport)
+		// order under one sector lock; if one fails, already-committed operations
+		// are rolled back from their backups and the report identifies each file's
+		// final state.
+		private bool CommitSectorFileOperations(ArrayList ops, string sectorLockPath, out string failureReport)
 		{
 			failureReport = "";
 			int failedIndex = -1;
 			Exception failureEx = null;
 
-			for (int i = 0; i < ops.Count; i++)
+			Mutex sectorLock = null;
+			try
 			{
-				SectorFileOperation op = (SectorFileOperation)ops[i];
-				if (!op.IsDelete && string.IsNullOrEmpty(op.CommittedHash))
-					op.CommittedHash = ComputeFileHash(op.TempPath);
-				try
+				sectorLock = AcquireSectorFileLock(sectorLockPath);
+			}
+			catch (Exception lockEx)
+			{
+				failureReport = "Failure: could not lock the sector for saving: " + lockEx.Message + "\nNo sector files were changed.\n";
+				return false;
+			}
+
+			try
+			{
+				// Validate every staged replacement before changing any target.
+				for (int i = 0; i < ops.Count; i++)
 				{
-					Mutex targetLock = AcquireTargetFileLock(op.TargetPath);
+					SectorFileOperation op = (SectorFileOperation)ops[i];
+					if (op.IsDelete)
+						continue;
+					op.CommittedHash = ComputeFileHash(op.TempPath);
+					if (string.IsNullOrEmpty(op.CommittedHash))
+					{
+						failureReport = "Failure: could not read staged file '" + (op.TempPath ?? "(null)") + "' before saving.\nNo sector files were changed.\n";
+						return false;
+					}
+				}
+
+				for (int i = 0; i < ops.Count; i++)
+				{
+					SectorFileOperation op = (SectorFileOperation)ops[i];
 					try
 					{
 						if (op.IsDelete)
@@ -22129,39 +22208,31 @@ namespace ToEE_World_Builder
 							op.Committed = true;
 						}
 					}
-					finally
+					catch (Exception ex)
 					{
-						ReleaseTargetFileLock(targetLock);
+						failedIndex = i;
+						failureEx = ex;
+						break;
 					}
 				}
-				catch (Exception ex)
-				{
-					failedIndex = i;
-					failureEx = ex;
-					break;
-				}
-			}
 
-			if (failureEx == null)
-			{
-				for (int i = 0; i < ops.Count; i++)
+				if (failureEx == null)
+				{
+					for (int i = 0; i < ops.Count; i++)
+					{
+						SectorFileOperation op = (SectorFileOperation)ops[i];
+						TryDeleteFileQuietly(op.BackupPath);
+					}
+					return true;
+				}
+
+				for (int i = ops.Count - 1; i >= 0; i--)
 				{
 					SectorFileOperation op = (SectorFileOperation)ops[i];
-					TryDeleteFileQuietly(op.BackupPath);
-				}
-				return true;
-			}
-
-			for (int i = ops.Count - 1; i >= 0; i--)
-			{
-				SectorFileOperation op = (SectorFileOperation)ops[i];
-				bool backupExists = !string.IsNullOrEmpty(op.BackupPath) && File.Exists(op.BackupPath);
-				bool attempted = op.Committed || (i == failedIndex && backupExists);
-				if (!attempted)
-					continue;
-				try
-				{
-					Mutex targetLock = AcquireTargetFileLock(op.TargetPath);
+					bool backupExists = !string.IsNullOrEmpty(op.BackupPath) && File.Exists(op.BackupPath);
+					bool attempted = op.Committed || (i == failedIndex && backupExists);
+					if (!attempted)
+						continue;
 					try
 					{
 						if (op.IsDelete)
@@ -22203,47 +22274,47 @@ namespace ToEE_World_Builder
 								File.Delete(op.TargetPath);
 							}
 						}
+						op.RolledBack = true;
 					}
-					finally
+					catch (Exception rollbackEx)
 					{
-						ReleaseTargetFileLock(targetLock);
+						op.RollbackError = rollbackEx.Message;
 					}
-					op.RolledBack = true;
 				}
-				catch (Exception rollbackEx)
-				{
-					op.RollbackError = rollbackEx.Message;
-				}
-			}
 
-			failureReport = "Failure: " + failureEx.Message + "\n";
-			for (int i = 0; i < ops.Count; i++)
-			{
-				SectorFileOperation op = (SectorFileOperation)ops[i];
-				string status;
-				if (i < failedIndex)
+				failureReport = "Failure: " + failureEx.Message + "\n";
+				for (int i = 0; i < ops.Count; i++)
 				{
-					if (op.RollbackError != null)
-						status = "changed on disk; rollback failed: " + op.RollbackError + (string.IsNullOrEmpty(op.BackupPath) ? "" : " (backup: " + op.BackupPath + ")");
-					else if (op.HadOriginal)
-						status = "restored to original";
+					SectorFileOperation op = (SectorFileOperation)ops[i];
+					string status;
+					if (i < failedIndex)
+					{
+						if (op.RollbackError != null)
+							status = "changed on disk; rollback failed: " + op.RollbackError + (string.IsNullOrEmpty(op.BackupPath) ? "" : " (backup: " + op.BackupPath + ")");
+						else if (op.HadOriginal)
+							status = "restored to original";
+						else
+							status = "original absent; new file removed";
+					}
+					else if (i == failedIndex)
+					{
+						if (op.RollbackError != null)
+							status = "operation failed; may be partially changed, rollback failed: " + op.RollbackError + (string.IsNullOrEmpty(op.BackupPath) ? "" : " (backup: " + op.BackupPath + ")");
+						else
+							status = "operation failed; original preserved/restored";
+					}
 					else
-						status = "original absent; new file removed";
+					{
+						status = "not saved yet (still needs saving on retry)";
+					}
+					failureReport += "  - " + op.TargetPath + ": " + status + "\n";
 				}
-				else if (i == failedIndex)
-				{
-					if (op.RollbackError != null)
-						status = "operation failed; may be partially changed, rollback failed: " + op.RollbackError + (string.IsNullOrEmpty(op.BackupPath) ? "" : " (backup: " + op.BackupPath + ")");
-					else
-						status = "operation failed; original preserved/restored";
-				}
-				else
-				{
-					status = "not saved yet (still needs saving on retry)";
-				}
-				failureReport += "  - " + op.TargetPath + ": " + status + "\n";
+				return false;
 			}
-			return false;
+			finally
+			{
+				ReleaseSectorFileLock(sectorLock);
+			}
 		}
 
 		private void btnSaveSec_Click(object sender, System.EventArgs e)
@@ -22365,7 +22436,7 @@ namespace ToEE_World_Builder
 				ops.Add(hsdOp);
 
 				string failureReport;
-				if (!CommitSectorFileOperations(ops, out failureReport))
+				if (!CommitSectorFileOperations(ops, SecFile, out failureReport))
 					throw new IOException(failureReport);
 			}
 			catch (Exception ex)
@@ -23704,7 +23775,6 @@ namespace ToEE_World_Builder
             // v2.0.0: Interoperability with ToEE console support
             if (INTEROP_POLLING_ENABLED && File.Exists(Helper.InteropPath))
             {
-                bool DATA_PASS_ON = false;
                 string wbl_data = "";
                 try
                 {
@@ -23722,12 +23792,15 @@ namespace ToEE_World_Builder
                         case "OBJLOC": // location -> object editor
                             if (LocationX.Enabled)
                             {
+                                if (!TryDeleteInteropFile())
+                                    return;
                                 LocationX.Value = decimal.Parse(wbl_data_arr[1]);
                                 LocationY.Value = decimal.Parse(wbl_data_arr[2]);
                             }
                             else
                             {
-                                TryDeleteInteropFile();
+                                if (!TryDeleteInteropFile())
+                                    return;
                                 MessageBox.Show("Please create or open an object first! (e.g. click 'New' or 'Open')", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                                 return;
                             }
@@ -23735,6 +23808,8 @@ namespace ToEE_World_Builder
                         case "OBJLOCR": // location -> object editor (with rotation)
                             if (LocationX.Enabled)
                             {
+                                if (!TryDeleteInteropFile())
+                                    return;
                                 LocationX.Value = decimal.Parse(wbl_data_arr[1]);
                                 LocationY.Value = decimal.Parse(wbl_data_arr[2]);
                                 pRotation.Checked = true;
@@ -23743,7 +23818,8 @@ namespace ToEE_World_Builder
                             }
                             else
                             {
-                                TryDeleteInteropFile();
+                                if (!TryDeleteInteropFile())
+                                    return;
                                 MessageBox.Show("Please create or open an object first! (e.g. click 'New' or 'Open')", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                                 return;
                             }
@@ -23751,13 +23827,16 @@ namespace ToEE_World_Builder
                         case "WAYLOC": // location -> object editor waypoint
                             if (vWayX.Enabled)
                             {
+                                if (!TryDeleteInteropFile())
+                                    return;
                                 vWayX.Text = wbl_data_arr[1];
                                 vWayY.Text = wbl_data_arr[2];
                                 btnWayAdd_Click(null, null);
                             }
                             else
                             {
-                                TryDeleteInteropFile();
+                                if (!TryDeleteInteropFile())
+                                    return;
                                 MessageBox.Show("Please create a waypoints entry first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                                 return;
                             }
@@ -23765,6 +23844,8 @@ namespace ToEE_World_Builder
                         case "WAYLOCR": // location -> object editor waypoint with rotation
                             if (vWayX.Enabled)
                             {
+                                if (!TryDeleteInteropFile())
+                                    return;
                                 vWayX.Text = wbl_data_arr[1];
                                 vWayY.Text = wbl_data_arr[2];
                                 wbl_data_arr[3] = wbl_data_arr[3].Replace(".", System.Globalization.NumberFormatInfo.CurrentInfo.CurrencyDecimalSeparator);
@@ -23776,7 +23857,8 @@ namespace ToEE_World_Builder
                             }
                             else
                             {
-                                TryDeleteInteropFile();
+                                if (!TryDeleteInteropFile())
+                                    return;
                                 MessageBox.Show("Please create a waypoints entry first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                                 return;
                             }
@@ -23785,13 +23867,16 @@ namespace ToEE_World_Builder
                         case "STDDLOC": // location -> object editor day standpoint
                             if (vDayX.Enabled)
                             {
+                                if (!TryDeleteInteropFile())
+                                    return;
                                 vDayX.Text = wbl_data_arr[1];
                                 vDayY.Text = wbl_data_arr[2];
                                 vDayMap.Text = wbl_data_arr[3];
                             }
                             else
                             {
-                                TryDeleteInteropFile();
+                                if (!TryDeleteInteropFile())
+                                    return;
                                 MessageBox.Show("Please create a standpoints entry first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                                 return;
                             }
@@ -23799,13 +23884,16 @@ namespace ToEE_World_Builder
                         case "STDNLOC": // location -> object editor night standpoint
                             if (vNightX.Enabled)
                             {
+                                if (!TryDeleteInteropFile())
+                                    return;
                                 vNightX.Text = wbl_data_arr[1];
                                 vNightY.Text = wbl_data_arr[2];
                                 vNightMap.Text = wbl_data_arr[3];
                             }
                             else
                             {
-                                TryDeleteInteropFile();
+                                if (!TryDeleteInteropFile())
+                                    return;
                                 MessageBox.Show("Please create a standpoints entry first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                                 return;
                             }
@@ -23813,41 +23901,46 @@ namespace ToEE_World_Builder
                         case "STDSLOC": // location -> object editor scout standpoint
                             if (vScoutX.Enabled)
                             {
+                                if (!TryDeleteInteropFile())
+                                    return;
                                 vScoutX.Text = wbl_data_arr[1];
                                 vScoutY.Text = wbl_data_arr[2];
                                 vScoutMap.Text = wbl_data_arr[3];
                             }
                             else
                             {
-                                TryDeleteInteropFile();
+                                if (!TryDeleteInteropFile())
+                                    return;
                                 MessageBox.Show("Please create a scout standpoint entry first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                                 return;
                             }
                             break;
                         case "SECLOC": // location -> sector editor
+                            if (!TryDeleteInteropFile())
+                                return;
                             TX.Value = decimal.Parse(wbl_data_arr[1]);
                             TY.Value = decimal.Parse(wbl_data_arr[2]);
                             break;
                         case "JMPLOC": // location -> jump point editor
                             if (JPX.Enabled)
                             {
+                                if (!TryDeleteInteropFile())
+                                    return;
                                 JPX.Text = wbl_data_arr[1];
                                 JPY.Text = wbl_data_arr[2];
                                 JPMap.Text = wbl_data_arr[3];
                             }
                             else
                             {
-                                TryDeleteInteropFile();
+                                if (!TryDeleteInteropFile())
+                                    return;
                                 MessageBox.Show("Please open a jump point file first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                                 return;
                             }
                             break;
                         default:
-                            DATA_PASS_ON = true;
                             break;
                     }
-                    if (!DATA_PASS_ON)
-                        TryDeleteInteropFile();
                 }
             }
 
