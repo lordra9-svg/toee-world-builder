@@ -108,8 +108,7 @@ namespace ToEE_World_Builder
                 return false;
             try
             {
-                if (File.Exists(path))
-                    File.Delete(path);
+                File.Delete(path);
                 InteropDeleteRetryAfterByPath.Remove(path);
                 return true;
             }

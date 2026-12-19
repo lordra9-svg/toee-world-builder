@@ -673,8 +673,11 @@ namespace ToEE_World_Builder
                     SaveSectorLightInfo(bw);
                     bw.Flush();
                 }
+                string tempHash = ComputeSectorFileHash(tempSector);
+                if (string.IsNullOrEmpty(tempHash))
+                    throw new IOException("Could not verify the staged sector file before saving.");
                 Worlded.ReplaceFileAtomically(tempSector, cur_sector);
-                loadedSectorHash = ComputeSectorFileHash(cur_sector);
+                loadedSectorHash = tempHash;
                 MessageBox.Show("Sector saved.", "Done", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             catch (Exception ex)

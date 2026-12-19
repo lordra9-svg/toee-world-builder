@@ -18286,6 +18286,7 @@ namespace ToEE_World_Builder
 						return;
 					}
 
+					string embedError = null;
 					try
 					{
 						string sectorDir = Path.GetDirectoryName(e_sect.FileName);
@@ -18294,8 +18295,9 @@ namespace ToEE_World_Builder
 						string sectorTemp = Path.Combine(sectorDir, Guid.NewGuid().ToString("N") + ".embed.tmp");
 						try
 						{
-							// Stage the complete updated sector in a sibling file first.
-							if (File.Exists(e_sect.FileName))
+							// Record whether this is a first-time creation before staging.
+							bool targetExistedAtStart = File.Exists(e_sect.FileName);
+							if (targetExistedAtStart)
 							{
 								File.Copy(e_sect.FileName, sectorTemp);
 							}
@@ -18323,8 +18325,14 @@ namespace ToEE_World_Builder
 								w_embed.Flush();
 							}
 
-							// Publish only after the staged sector has been fully written and closed.
-							if (File.Exists(e_sect.FileName))
+							// Validate the appended object record before publishing the sector.
+							uint appendedCount = ValidateEmbedSectorFile(sectorTemp);
+							if (appendedCount != CURRENT_NUM_OF_OBJS)
+								throw new Exception("Embedded object count validation failed.");
+
+							// Publish only after the staged sector has been fully written,
+							// closed, and validated.
+							if (targetExistedAtStart)
 							{
 								ReplaceFileAtomically(sectorTemp, e_sect.FileName);
 							}
@@ -18337,15 +18345,14 @@ namespace ToEE_World_Builder
 								catch (IOException)
 								{
 									if (File.Exists(e_sect.FileName))
-										throw new IOException("The destination sector file appeared while embedding and was not overwritten.");
+										throw new IOException("The destination sector file appeared before embedding completed and was not overwritten.");
 									throw;
 								}
 							}
 						}
 						catch (Exception ex)
 						{
-							MessageBox.Show("The object could not be embedded into the sector file.\n\n" + ex.Message, "Embed failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
-							return;
+							embedError = ex.Message;
 						}
 						finally
 						{
@@ -18355,6 +18362,12 @@ namespace ToEE_World_Builder
 					finally
 					{
 						ReleaseSectorFileLock(sectorLock);
+					}
+
+					if (embedError != null)
+					{
+						MessageBox.Show("The object could not be embedded into the sector file.\n\n" + embedError, "Embed failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
+						return;
 					}
 
 					MessageBox.Show("Object embedded successfully.", "Done", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -21920,8 +21933,11 @@ namespace ToEE_World_Builder
 							}
 
 							// Skip past the unknown empty data
-							if (r_sec.ReadBytes(48).Length != 48)
+							byte[] unknownArea = r_sec.ReadBytes(48);
+							if (unknownArea.Length != 48)
 								throw new Exception("The sector file is truncated (unknown tile data area).");
+							if (LightCount == 0 && !HasSectorMarkerBytes(unknownArea, 0))
+								throw new Exception("The sector file is truncated or corrupt (tile data marker not found).");
 
 							// Load the unified block of objects
 							// (objects are loaded as a chunk of bytes, so that the
@@ -22293,7 +22309,7 @@ namespace ToEE_World_Builder
 			{
 				try
 				{
-					acquired = targetMutex.WaitOne(5000);
+					acquired = targetMutex.WaitOne(5000, false);
 				}
 				catch (AbandonedMutexException)
 				{
@@ -23850,7 +23866,6 @@ namespace ToEE_World_Builder
 
 			MultiODLG.Filter = "Point to any file in your map folder|*.*";
 			string cleanupError = null;
-			Hashtable failedSecCleanupBases = new Hashtable(StringComparer.OrdinalIgnoreCase);
 			if (MultiODLG.ShowDialog() == DialogResult.OK)
 			{
 				string path = Path.GetDirectoryName(MultiODLG.FileName);
@@ -23863,10 +23878,12 @@ namespace ToEE_World_Builder
 						File.Delete(mob);
 				}
 
-				if (chkSECSVB.Checked)
+				bool cleanupSecSvb = chkSECSVB.Checked;
+				bool cleanupHsd = chkHSD.Checked;
+				if (cleanupSecSvb)
 				{
-					// Build one cleanup operation per sector key and hold its lock
-					// across the SEC and paired SVB deletion.
+					// When both options are selected, handle SEC, SVB, and HSD for
+					// each sector key under a single sector lock.
 					Hashtable cleanupSecKeys = new Hashtable(StringComparer.OrdinalIgnoreCase);
 					Hashtable scannedSecKeys = new Hashtable(StringComparer.OrdinalIgnoreCase);
 					string[] sec_files = Directory.GetFiles(path, "*.sec");
@@ -23882,36 +23899,51 @@ namespace ToEE_World_Builder
 						if (!cleanupSecKeys.ContainsKey(secKey))
 							cleanupSecKeys[secKey] = secKey;
 					}
+					if (cleanupHsd)
+					{
+						string[] hsd_files = Directory.GetFiles(path, "*.hsd");
+						foreach (string hsd in hsd_files)
+						{
+							string name = Path.GetFileNameWithoutExtension(hsd);
+							string secKey = name.StartsWith("hsd", StringComparison.OrdinalIgnoreCase)
+								? Path.Combine(Path.GetDirectoryName(hsd), name.Substring(3) + ".sec")
+								: hsd;
+							if (!cleanupSecKeys.ContainsKey(secKey))
+								cleanupSecKeys[secKey] = secKey;
+						}
+					}
 					foreach (string sec in cleanupSecKeys.Keys)
 					{
 						bool originallyScanned = scannedSecKeys.ContainsKey(sec);
 						string svb = Path.Combine(Path.GetDirectoryName(sec), Path.GetFileNameWithoutExtension(sec) + ".svb");
+						string hsd = Path.Combine(Path.GetDirectoryName(sec), "hsd" + Path.GetFileNameWithoutExtension(sec) + ".hsd");
 						Mutex sectorLock = null;
 						bool secPresent = false;
-						bool secDeleted = false;
 						try
 						{
 							sectorLock = AcquireSectorFileLock(sec);
 							if (!originallyScanned && File.Exists(sec))
 							{
 								// A sector appeared under a key derived only from an
-								// orphan SVB; leave both files untouched.
+								// orphan SVB/HSD; leave the sector and companions intact.
 								continue;
 							}
-							secPresent = File.Exists(sec);
+							secPresent = originallyScanned && File.Exists(sec);
 							if (secPresent)
 							{
 								File.Delete(sec);
-								secDeleted = true;
 								secPresent = false;
 							}
-							if (!secPresent && File.Exists(svb))
-								File.Delete(svb);
+							if (!secPresent)
+							{
+								if (File.Exists(svb))
+									File.Delete(svb);
+								if (cleanupHsd && File.Exists(hsd))
+									File.Delete(hsd);
+							}
 						}
 						catch (Exception ex)
 						{
-							if (secPresent && !secDeleted)
-								failedSecCleanupBases[GetNormalizedSectorPathKey(sec)] = sec;
 							if (cleanupError == null)
 								cleanupError = sec + ": " + ex.Message;
 						}
@@ -23922,10 +23954,9 @@ namespace ToEE_World_Builder
 						}
 					}
 				}
-
-				if (chkHSD.Checked)
+				else if (cleanupHsd)
 				{
-					// clean up HSD files under the corresponding sector lock
+					// HSD-only cleanup keeps its separate sweep.
 					string[] hsd_files = Directory.GetFiles(path, "*.hsd");
 					foreach (string hsd in hsd_files)
 					{
@@ -23936,8 +23967,6 @@ namespace ToEE_World_Builder
 							string sectorKey = name.StartsWith("hsd", StringComparison.OrdinalIgnoreCase)
 								? Path.Combine(Path.GetDirectoryName(hsd), name.Substring(3) + ".sec")
 								: hsd;
-							if (failedSecCleanupBases.ContainsKey(GetNormalizedSectorPathKey(sectorKey)))
-								continue;
 							sectorLock = AcquireSectorFileLock(sectorKey);
 							if (File.Exists(hsd))
 								File.Delete(hsd);
@@ -24108,24 +24137,6 @@ namespace ToEE_World_Builder
 			return line.Split(new char[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
 		}
 
-		private bool AreWaypointBridgeOperandsValid(string[] parts, bool withRotation)
-		{
-			if (parts.Length < (withRotation ? 4 : 3))
-				return false;
-			uint wayX;
-			uint wayY;
-			if (!uint.TryParse(parts[1], out wayX) || !uint.TryParse(parts[2], out wayY))
-				return false;
-			if (withRotation)
-			{
-				float rotation;
-				string rotationText = parts[3].Replace(".", System.Globalization.NumberFormatInfo.CurrentInfo.CurrencyDecimalSeparator);
-				if (!float.TryParse(rotationText, out rotation))
-					return false;
-			}
-			return true;
-		}
-
 		private bool IsWaypointEditorFieldsValid(bool commandProvidesRotation)
 		{
 			try
@@ -24149,6 +24160,69 @@ namespace ToEE_World_Builder
 			}
 		}
 
+		private sealed class DeferredWaypointClaim
+		{
+			public string ClaimPath;
+			public string ObjectKey;
+			public bool CommandProvidesRotation;
+		}
+
+		private ArrayList DEFERRED_WAYPOINT_CLAIMS = new ArrayList();
+
+		private string GetWaypointBridgeObjectKey()
+		{
+			string guid = "";
+			try
+			{
+				guid = Helper.GEN_ConvertBytesToStringGUID(MOB_GUID_BYTES);
+			}
+			catch (Exception)
+			{
+			}
+			return (MobileName.Text ?? "") + "|" + guid;
+		}
+
+		private void DeferWaypointBridgeClaim(string claimPath, bool commandProvidesRotation)
+		{
+			DeferredWaypointClaim deferred = new DeferredWaypointClaim();
+			deferred.ClaimPath = claimPath;
+			deferred.ObjectKey = GetWaypointBridgeObjectKey();
+			deferred.CommandProvidesRotation = commandProvidesRotation;
+			DEFERRED_WAYPOINT_CLAIMS.Add(deferred);
+			MessageBox.Show("A ToEE-to-WB Bridge waypoint command is waiting for the waypoint editor fields to become valid before it can be applied. The command is preserved outside the shared mailbox; correct the waypoint fields (for example delay or animation values) to retry it on this object.", "Bridge command deferred", MessageBoxButtons.OK, MessageBoxIcon.Information);
+		}
+
+		private void RetryDeferredWaypointClaims()
+		{
+			for (int i = DEFERRED_WAYPOINT_CLAIMS.Count - 1; i >= 0; i--)
+			{
+				DeferredWaypointClaim deferred = (DeferredWaypointClaim)DEFERRED_WAYPOINT_CLAIMS[i];
+				if (!File.Exists(deferred.ClaimPath))
+				{
+					DEFERRED_WAYPOINT_CLAIMS.RemoveAt(i);
+					continue;
+				}
+				if (!vWayX.Enabled || !string.Equals(GetWaypointBridgeObjectKey(), deferred.ObjectKey, StringComparison.Ordinal))
+				{
+					DEFERRED_WAYPOINT_CLAIMS.RemoveAt(i);
+					PreserveInvalidBridgeClaim(deferred.ClaimPath, "The active object or waypoint editor state changed before the deferred command could be applied.");
+					continue;
+				}
+				if (!IsWaypointEditorFieldsValid(deferred.CommandProvidesRotation))
+					continue;
+				if (File.Exists(Helper.InteropPath))
+					continue;
+				try
+				{
+					File.Move(deferred.ClaimPath, Helper.InteropPath);
+					DEFERRED_WAYPOINT_CLAIMS.RemoveAt(i);
+				}
+				catch (Exception)
+				{
+				}
+			}
+		}
+
 		private void ProcessBridgeMessage()
 		{
 			// Retry cleanup of previously handled claims without blocking the
@@ -24157,6 +24231,7 @@ namespace ToEE_World_Builder
 
 			if (!INTEROP_POLLING_ENABLED)
 				return;
+			RetryDeferredWaypointClaims();
 			if (!File.Exists(Helper.InteropPath))
 				return;
 
@@ -24178,12 +24253,6 @@ namespace ToEE_World_Builder
 			string[] preview_arr = SplitBridgeFields(preview);
 			if (preview_arr.Length == 0 || !IsMainBridgeCommand(preview_arr[0]))
 				return;
-			if (preview_arr[0] == "WAYLOC" || preview_arr[0] == "WAYLOCR")
-			{
-				bool withRotation = preview_arr[0] == "WAYLOCR";
-				if (vWayX.Enabled && AreWaypointBridgeOperandsValid(preview_arr, withRotation) && !IsWaypointEditorFieldsValid(withRotation))
-					return;
-			}
 
 			// Claim the mailbox file atomically; apply and delete only this claim.
 			string claimPath = Helper.InteropPath + "." + Guid.NewGuid().ToString("N") + ".claim";
@@ -24304,7 +24373,7 @@ namespace ToEE_World_Builder
 						{
 							if (!IsWaypointEditorFieldsValid(false))
 							{
-								RestoreBridgeClaim(claimPath);
+								DeferWaypointBridgeClaim(claimPath, false);
 								return;
 							}
 							int beforeWaypoints = NPC_WAYPOINTS.Count;
@@ -24340,7 +24409,7 @@ namespace ToEE_World_Builder
 						{
 							if (!IsWaypointEditorFieldsValid(true))
 							{
-								RestoreBridgeClaim(claimPath);
+								DeferWaypointBridgeClaim(claimPath, true);
 								return;
 							}
 							bool previousRotChecked = cRotWpt.Checked;
@@ -24471,9 +24540,12 @@ namespace ToEE_World_Builder
 					}
 					case "JMPLOC": // location -> jump point editor
 					{
-						if (wbl_data_arr.Length != 4)
+						if (wbl_data_arr.Length != 4 ||
+							wbl_data_arr[1].IndexOf('\t') >= 0 ||
+							wbl_data_arr[2].IndexOf('\t') >= 0 ||
+							wbl_data_arr[3].IndexOf('\t') >= 0)
 						{
-							PreserveInvalidBridgeClaim(claimPath, "JMPLOC requires exactly three nonempty operands: X, Y, and map.");
+							PreserveInvalidBridgeClaim(claimPath, "JMPLOC requires exactly three nonempty space-separated operands: X, Y, and map.");
 							return;
 						}
 						if (JPX.Enabled)
