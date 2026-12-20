@@ -1037,6 +1037,7 @@ namespace ToEE_World_Builder
                 if (pWnd.r_Step <= 0)
                     return;
 
+                pndDocumentGeneration++;
                 // New PND file
                 PNDHelper.CURRENT_TOP_ID = 0;
                 lstNodes.Items.Clear();

@@ -38,6 +38,7 @@ namespace ToEE_World_Builder
         private byte[] MOB_GUID_BYTES = new byte[24];
         private string nxd_file = "";
         private ArrayList nxd_nodes = new ArrayList();
+        private int nxdDocumentGeneration = 0;
         private string pendingBridgeMessage = null;
         private string pendingBridgeTargetKey = null;
 
@@ -109,6 +110,7 @@ namespace ToEE_World_Builder
         {
             if (openFileDialog1.ShowDialog() == DialogResult.OK)
             {
+                nxdDocumentGeneration++;
                 nxd_nodes.Clear();
                 lstMOBs.Items.Clear();
 
@@ -238,7 +240,14 @@ namespace ToEE_World_Builder
 
         private string GetBridgeTargetKey()
         {
-            return nxd_file + "|" + lstMOBs.SelectedIndex.ToString();
+            string entryKey = "";
+            if (lstMOBs.SelectedIndex >= 0 && lstMOBs.SelectedIndex < nxd_nodes.Count)
+            {
+                NXD node = (NXD)nxd_nodes[lstMOBs.SelectedIndex];
+                if (node.G_GUID != null && node.G_GUID.Length >= 24)
+                    entryKey = Helper.GEN_ConvertBytesToStringGUID(node.G_GUID);
+            }
+            return nxdDocumentGeneration.ToString() + "|" + entryKey;
         }
 
         private bool TryBindBridgeCommand(string message)

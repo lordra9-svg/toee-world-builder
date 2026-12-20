@@ -36,6 +36,8 @@ namespace ToEE_World_Builder
         public Helper.LightEx light = new Helper.LightEx(); // a light to be edited
         public string cur_sector = "";             // current sector file to be edited
         private string loadedSectorHash = null;    // SEC content hash when opened
+        private int lightDocumentGeneration = 0;
+        private ArrayList lightIdentities = new ArrayList();
         private string pendingBridgeMessage = null;
         private string pendingBridgeTargetKey = null;
 
@@ -356,6 +358,7 @@ namespace ToEE_World_Builder
         private void LoadSectorLightInfo(BinaryReader br)
         {
             lights.Clear();
+            lightIdentities.Clear();
             int NUM_LIGHTS = br.ReadInt32();
 
             if (NUM_LIGHTS == 0)
@@ -367,6 +370,7 @@ namespace ToEE_World_Builder
             for (int i = 0; i < NUM_LIGHTS; i++)
             {
                 lights.Add(LoadLightFromSEC(br));
+                lightIdentities.Add(Guid.NewGuid().ToString("N"));
             }
 
             LoadDataFromSEC(br);
@@ -456,6 +460,7 @@ namespace ToEE_World_Builder
                     return;
                 }
 
+                lightDocumentGeneration++;
                 cur_sector = sectorPath;
                 CurSector.Text = oDlg.FileToOpen + ".sec";
                 using (MemoryStream mem = new MemoryStream(sectorBytes))
@@ -731,6 +736,7 @@ namespace ToEE_World_Builder
                 // bank for lights on this map
                 SetLightEdButtonState(2);
                 lights.Add(SetupLightStruct());
+                lightIdentities.Add(Guid.NewGuid().ToString("N"));
                 CurLight.Minimum = 0;
                 CurLight.Value = 0;
                 CurLight.Maximum = 0;
@@ -740,6 +746,7 @@ namespace ToEE_World_Builder
             {
                 // just add a new light to this map, use the current light as a prototype
                 lights.Add(SetupLightStruct());
+                lightIdentities.Add(Guid.NewGuid().ToString("N"));
                 CurLight.Maximum++;
                 CurLight.Value = CurLight.Maximum; //auto pass parameters
             }
@@ -760,7 +767,10 @@ namespace ToEE_World_Builder
 
             if (CurLight.Value != 0)
             {
-                lights.RemoveAt((int)CurLight.Value);
+                int deleteIndex = (int)CurLight.Value;
+                lights.RemoveAt(deleteIndex);
+                if (deleteIndex < lightIdentities.Count)
+                    lightIdentities.RemoveAt(deleteIndex);
 
                 // Now, tricky stuff: we have to reload the lights and rearrange all
                 // the IDs
@@ -780,6 +790,8 @@ namespace ToEE_World_Builder
             {
                 // Light ID = #0
                 lights.RemoveAt((int)CurLight.Value);
+                if (lightIdentities.Count > 0)
+                    lightIdentities.RemoveAt(0);
 
                 // Now, tricky stuff: we have to reload the lights and rearrange all
                 // the IDs
@@ -798,6 +810,7 @@ namespace ToEE_World_Builder
                 else
                 {
                     lights.Clear();
+                    lightIdentities.Clear();
                     SetLightEdButtonState(1);
                 }
 
@@ -850,7 +863,11 @@ namespace ToEE_World_Builder
 
         private string GetBridgeTargetKey()
         {
-            return cur_sector + "|" + (loadedSectorHash ?? "") + "|" + CurLight.Value.ToString();
+            int lightIndex = (int)CurLight.Value;
+            string lightKey = "";
+            if (lightIndex >= 0 && lightIndex < lightIdentities.Count)
+                lightKey = (string)lightIdentities[lightIndex];
+            return lightDocumentGeneration.ToString() + "|" + lightKey;
         }
 
         private bool TryBindBridgeCommand(string message)
