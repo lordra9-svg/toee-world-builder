@@ -12847,7 +12847,7 @@ namespace ToEE_World_Builder
 						// Claim the mailbox file by atomically moving it aside.  Only the
 						// claimed copy is inspected/deleted, so a replacement message
 						// published at Helper.InteropPath can never be deleted by cleanup.
-						string claimPath = Helper.InteropPath + "." + Guid.NewGuid().ToString("N") + ".claim";
+						string claimPath = GetSiblingTempPath(Helper.InteropPath, ".claim");
 						try
 						{
 							File.Move(Helper.InteropPath, claimPath);
@@ -22702,11 +22702,22 @@ namespace ToEE_World_Builder
 			}
 		}
 
+		// Build a fixed-length sibling path in the target's directory so
+		// backup, temporary, and claim names do not push a long target path
+		// past the Windows MAX_PATH limit.
+		private static string GetSiblingTempPath(string targetPath, string extension)
+		{
+			string directory = Path.GetDirectoryName(targetPath);
+			if (string.IsNullOrEmpty(directory))
+				directory = ".";
+			return Path.Combine(directory, Guid.NewGuid().ToString("N") + extension);
+		}
+
 		internal static bool ReplaceFileAtomically(string tempFile, string targetFile)
 		{
 			if (File.Exists(targetFile))
 			{
-				string backupFile = targetFile + "." + Guid.NewGuid().ToString("N") + ".bak";
+				string backupFile = GetSiblingTempPath(targetFile, ".bak");
 				try
 				{
 					File.Replace(tempFile, targetFile, backupFile);
@@ -22895,7 +22906,7 @@ namespace ToEE_World_Builder
 						{
 							if (File.Exists(op.TargetPath))
 							{
-								op.BackupPath = op.TargetPath + "." + Guid.NewGuid().ToString("N") + ".bak";
+								op.BackupPath = GetSiblingTempPath(op.TargetPath, ".bak");
 								op.HadOriginal = true;
 								File.Move(op.TargetPath, op.BackupPath);
 							}
@@ -22905,7 +22916,7 @@ namespace ToEE_World_Builder
 						{
 							if (File.Exists(op.TargetPath))
 							{
-								op.BackupPath = op.TargetPath + "." + Guid.NewGuid().ToString("N") + ".bak";
+								op.BackupPath = GetSiblingTempPath(op.TargetPath, ".bak");
 								op.HadOriginal = true;
 								File.Replace(op.TempPath, op.TargetPath, op.BackupPath);
 							}
@@ -24200,7 +24211,7 @@ namespace ToEE_World_Builder
 			// Write the extracted range to a sibling temporary file first and
 			// only replace/move it into place once closing succeeded, so a
 			// failed extraction cannot destroy the previous MOB.
-			string mob_temp = mob_target + "." + Guid.NewGuid().ToString("N") + ".tmp";
+			string mob_temp = GetSiblingTempPath(mob_target, ".tmp");
 			try
 			{
 				using (BinaryWriter mob_ex = new BinaryWriter(new FileStream(mob_temp, FileMode.CreateNew, FileAccess.Write, FileShare.None)))
@@ -24792,8 +24803,14 @@ namespace ToEE_World_Builder
 			for (int i = 0; i < DEFERRED_WAYPOINT_CLAIMS.Count; i++)
 			{
 				DeferredWaypointClaim deferred = (DeferredWaypointClaim)DEFERRED_WAYPOINT_CLAIMS[i];
-				if (!File.Exists(deferred.ClaimPath))
+				string claimProbeError;
+				if (!ProbeBridgePath(deferred.ClaimPath, out claimProbeError))
 				{
+					// Only remove the queue record when the filesystem confirmed
+					// absence. A metadata/access error keeps the claim queued so a
+					// transient failure cannot silently cancel it.
+					if (claimProbeError != null)
+						return null;
 					DEFERRED_WAYPOINT_CLAIMS.RemoveAt(i);
 					i--;
 					continue;
@@ -24821,7 +24838,8 @@ namespace ToEE_World_Builder
 			string preserved = "";
 			foreach (DeferredWaypointClaim deferred in DEFERRED_WAYPOINT_CLAIMS)
 			{
-				if (File.Exists(deferred.ClaimPath))
+				string claimProbeError;
+				if (ProbeBridgePath(deferred.ClaimPath, out claimProbeError) || claimProbeError != null)
 					preserved += deferred.ClaimPath + Environment.NewLine;
 			}
 			DEFERRED_WAYPOINT_CLAIMS.Clear();
@@ -24876,7 +24894,7 @@ namespace ToEE_World_Builder
 				return;
 
 			// Claim the mailbox file atomically; apply and delete only this claim.
-			string claimPath = Helper.InteropPath + "." + Guid.NewGuid().ToString("N") + ".claim";
+			string claimPath = GetSiblingTempPath(Helper.InteropPath, ".claim");
 			try
 			{
 				File.Move(Helper.InteropPath, claimPath);
