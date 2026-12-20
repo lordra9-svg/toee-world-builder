@@ -124,6 +124,41 @@ namespace ToEE_World_Builder
             }
         }
 
+        // Build a short fixed-length sibling path so staging, backup, and claim
+        // names stay within the target path length even in deep directories.
+        public static string GetSiblingTempPath(string targetPath, string extension)
+        {
+            string directory = Path.GetDirectoryName(targetPath);
+            if (string.IsNullOrEmpty(directory))
+                directory = ".";
+            for (int attempt = 0; attempt < 1000; attempt++)
+            {
+                string token = Guid.NewGuid().ToString("N").Substring(0, 8);
+                string candidate = Path.Combine(directory, token + extension);
+                if (!File.Exists(candidate) && !Directory.Exists(candidate))
+                    return candidate;
+            }
+            throw new IOException("Could not allocate a temporary sibling path for '" + targetPath + "'.");
+        }
+
+        // Move the mailbox file out of the polling path to preserve a command
+        // that cannot be applied to the current editor target.
+        public static string PreserveInteropFile(out string error)
+        {
+            error = null;
+            try
+            {
+                string preservedPath = GetSiblingTempPath(InteropPath, ".claim");
+                File.Move(InteropPath, preservedPath);
+                return preservedPath;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return null;
+            }
+        }
+
         public static Hashtable Proto_By_ID = new Hashtable();
         public static string SectorName = "NOT_DETECTED";
         public static bool EmbedMode = false;

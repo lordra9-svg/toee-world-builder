@@ -38,6 +38,8 @@ namespace ToEE_World_Builder
         private byte[] MOB_GUID_BYTES = new byte[24];
         private string nxd_file = "";
         private ArrayList nxd_nodes = new ArrayList();
+        private string pendingBridgeMessage = null;
+        private string pendingBridgeTargetKey = null;
 
         private NXD LoadNode(BinaryReader br)
         {
@@ -234,6 +236,43 @@ namespace ToEE_World_Builder
             }
         }
 
+        private string GetBridgeTargetKey()
+        {
+            return nxd_file + "|" + lstMOBs.SelectedIndex.ToString();
+        }
+
+        private bool TryBindBridgeCommand(string message)
+        {
+            string targetKey = GetBridgeTargetKey();
+            if (pendingBridgeMessage == null || !string.Equals(pendingBridgeMessage, message, StringComparison.Ordinal))
+            {
+                pendingBridgeMessage = message;
+                pendingBridgeTargetKey = targetKey;
+                return true;
+            }
+            if (string.Equals(pendingBridgeTargetKey, targetKey, StringComparison.Ordinal))
+                return true;
+
+            string preserveError;
+            string preservedPath = Helper.PreserveInteropFile(out preserveError);
+            pendingBridgeMessage = null;
+            pendingBridgeTargetKey = null;
+            if (preservedPath != null)
+                MessageBox.Show("A pending ToEE-to-WB Bridge command was not applied because the active transition target changed before the mailbox file could be cleared.\n\nThe command was preserved outside the polling mailbox at:\n\n" + preservedPath, "Bridge command preserved", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            else
+            {
+                Helper.InteropPollingEnabled = false;
+                MessageBox.Show("A pending ToEE-to-WB Bridge command was not applied because the active transition target changed before the mailbox file could be cleared.\n\nPreserving the mailbox file failed: " + (preserveError ?? "The mailbox path could not be updated.") + "\n\nBridge polling has been disabled; the message remains in the mailbox and will not be applied to the new target.", "Bridge command not applied", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            return false;
+        }
+
+        private void ClearPendingBridgeCommand()
+        {
+            pendingBridgeMessage = null;
+            pendingBridgeTargetKey = null;
+        }
+
         private void tmrDNE_Tick(object sender, EventArgs e)
         {
             // v2.0.0: Interoperability with ToEE console support
@@ -250,15 +289,19 @@ namespace ToEE_World_Builder
                 catch (Exception) { }
                 if (wbl_data != "")
                 {
+                    string bridgeMessage = wbl_data;
                     string[] wbl_data_arr = wbl_data.Split(' ');
                     wbl_data = "";
                     switch (wbl_data_arr[0])
                     {
                         case "DAYLOC": // location -> day node
+                            if (!TryBindBridgeCommand(bridgeMessage))
+                                return;
                             if (DayX.Enabled)
                             {
                                 if (!Helper.TryDeleteInteropFile())
                                     return;
+                                ClearPendingBridgeCommand();
                                 DayX.Text = wbl_data_arr[1];
                                 DayY.Text = wbl_data_arr[2];
                                 DayMap.Text = wbl_data_arr[3];
@@ -268,14 +311,18 @@ namespace ToEE_World_Builder
                             {
                                 if (!Helper.TryDeleteInteropFile())
                                     return;
+                                ClearPendingBridgeCommand();
                                 MessageBox.Show("Please open a transition file first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                                 return;
                             }
                         case "NGTLOC": // location -> night node
+                            if (!TryBindBridgeCommand(bridgeMessage))
+                                return;
                             if (NightX.Enabled)
                             {
                                 if (!Helper.TryDeleteInteropFile())
                                     return;
+                                ClearPendingBridgeCommand();
                                 NightX.Text = wbl_data_arr[1];
                                 NightY.Text = wbl_data_arr[2];
                                 NightMap.Text = wbl_data_arr[3];
@@ -285,6 +332,7 @@ namespace ToEE_World_Builder
                             {
                                 if (!Helper.TryDeleteInteropFile())
                                     return;
+                                ClearPendingBridgeCommand();
                                 MessageBox.Show("Please open a transition file first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                                 return;
                             }

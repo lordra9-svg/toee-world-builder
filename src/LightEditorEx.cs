@@ -36,6 +36,8 @@ namespace ToEE_World_Builder
         public Helper.LightEx light = new Helper.LightEx(); // a light to be edited
         public string cur_sector = "";             // current sector file to be edited
         private string loadedSectorHash = null;    // SEC content hash when opened
+        private string pendingBridgeMessage = null;
+        private string pendingBridgeTargetKey = null;
 
         public LightEditorEx()
         {
@@ -676,10 +678,7 @@ namespace ToEE_World_Builder
                     }
                     else
                     {
-                        string sectorDir = Path.GetDirectoryName(cur_sector);
-                        if (string.IsNullOrEmpty(sectorDir))
-                            sectorDir = ".";
-                        tempSector = Path.Combine(sectorDir, Guid.NewGuid().ToString("N") + ".tmp");
+                        tempSector = Helper.GetSiblingTempPath(cur_sector, ".tmp");
                         using (FileStream fs = new FileStream(tempSector, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                         using (BinaryWriter bw = new BinaryWriter(fs))
                         {
@@ -849,6 +848,43 @@ namespace ToEE_World_Builder
             }
         }
 
+        private string GetBridgeTargetKey()
+        {
+            return cur_sector + "|" + (loadedSectorHash ?? "") + "|" + CurLight.Value.ToString();
+        }
+
+        private bool TryBindBridgeCommand(string message)
+        {
+            string targetKey = GetBridgeTargetKey();
+            if (pendingBridgeMessage == null || !string.Equals(pendingBridgeMessage, message, StringComparison.Ordinal))
+            {
+                pendingBridgeMessage = message;
+                pendingBridgeTargetKey = targetKey;
+                return true;
+            }
+            if (string.Equals(pendingBridgeTargetKey, targetKey, StringComparison.Ordinal))
+                return true;
+
+            string preserveError;
+            string preservedPath = Helper.PreserveInteropFile(out preserveError);
+            pendingBridgeMessage = null;
+            pendingBridgeTargetKey = null;
+            if (preservedPath != null)
+                MessageBox.Show("A pending ToEE-to-WB Bridge command was not applied because the active sector or light changed before the mailbox file could be cleared.\n\nThe command was preserved outside the polling mailbox at:\n\n" + preservedPath, "Bridge command preserved", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            else
+            {
+                Helper.InteropPollingEnabled = false;
+                MessageBox.Show("A pending ToEE-to-WB Bridge command was not applied because the active sector or light changed before the mailbox file could be cleared.\n\nPreserving the mailbox file failed: " + (preserveError ?? "The mailbox path could not be updated.") + "\n\nBridge polling has been disabled; the message remains in the mailbox and will not be applied to the new target.", "Bridge command not applied", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            return false;
+        }
+
+        private void ClearPendingBridgeCommand()
+        {
+            pendingBridgeMessage = null;
+            pendingBridgeTargetKey = null;
+        }
+
         private void tmrLGT_Tick(object sender, EventArgs e)
         {
             // v2.0.0: Interoperability with ToEE console support
@@ -865,15 +901,19 @@ namespace ToEE_World_Builder
                 catch (Exception) { }
                 if (wbl_data != "")
                 {
+                    string bridgeMessage = wbl_data;
                     string[] wbl_data_arr = wbl_data.Split(' ');
                     wbl_data = "";
                     switch (wbl_data_arr[0])
                     {
                         case "LGTLOC": // location -> light coords
+                            if (!TryBindBridgeCommand(bridgeMessage))
+                                return;
                             if (PriX.Enabled)
                             {
                                 if (!Helper.TryDeleteInteropFile())
                                     return;
+                                ClearPendingBridgeCommand();
                                 PriX.Text = wbl_data_arr[1];
                                 PriY.Text = wbl_data_arr[2];
                                 return;
@@ -882,6 +922,7 @@ namespace ToEE_World_Builder
                             {
                                 if (!Helper.TryDeleteInteropFile())
                                     return;
+                                ClearPendingBridgeCommand();
                                 MessageBox.Show("Please open a sector file in the light editor first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                                 return;
                             }

@@ -12796,7 +12796,29 @@ namespace ToEE_World_Builder
                     tWBBridge.Text = "C:\\";
                     Helper.InteropPath = "C:\\wb200_il.lri";
                 }
-				if (File.Exists(Helper.InteropPath))
+				string startupBridgeProbeError;
+				bool startupBridgePresent = ProbeBridgePath(Helper.InteropPath, out startupBridgeProbeError);
+				while (!startupBridgePresent && startupBridgeProbeError != null)
+				{
+					INTEROP_POLLING_ENABLED = false;
+					DialogResult startupBridgeChoice = MessageBox.Show("The ToEE-to-WB Bridge mailbox path could not be checked for an existing file:\n\n" + Helper.InteropPath + "\n\n" + startupBridgeProbeError + "\n\nChoose Retry to check again. Choose Ignore to enable polling without confirming that the mailbox is empty. Choose Abort to leave polling disabled.", "Bridge cleanup failed", MessageBoxButtons.AbortRetryIgnore, MessageBoxIcon.Warning);
+					if (startupBridgeChoice == DialogResult.Ignore)
+					{
+						INTEROP_POLLING_ENABLED = true;
+						break;
+					}
+					if (startupBridgeChoice == DialogResult.Retry)
+					{
+						startupBridgePresent = ProbeBridgePath(Helper.InteropPath, out startupBridgeProbeError);
+						if (!startupBridgePresent && startupBridgeProbeError == null)
+							INTEROP_POLLING_ENABLED = true;
+						continue;
+					}
+					break;
+				}
+				if (!startupBridgePresent && startupBridgeProbeError == null)
+					INTEROP_POLLING_ENABLED = true;
+				if (startupBridgePresent)
 				{
 					DateTime staleWriteTime;
 					long staleLength;
@@ -13535,8 +13557,8 @@ namespace ToEE_World_Builder
 				int sep = target.LastIndexOf('\\');
 				targetDir = sep >= 0 ? target.Substring(0, sep) : ".";
 			}
-			string temp_target = Path.Combine(targetDir, Guid.NewGuid().ToString("N") + ".tmp");
-			string backup_target = Path.Combine(targetDir, Guid.NewGuid().ToString("N") + ".bak");
+			string temp_target = Helper.GetSiblingTempPath(target, ".tmp");
+			string backup_target = Helper.GetSiblingTempPath(target, ".bak");
 			bool targetExisted = File.Exists(target);
 
 			try
@@ -17495,7 +17517,7 @@ namespace ToEE_World_Builder
 			ProtoName += "\t\t\t\t" + ITEM_GUID;
 
 			string childPath = Path.Combine("Mobiles", ITEM_GUID + ".mob");
-			string childTempPath = Path.Combine("Mobiles", Guid.NewGuid().ToString("N") + ".tmp");
+			string childTempPath = Helper.GetSiblingTempPath(childPath, ".tmp");
 			try
 			{
 				Int16 proto = Int16.Parse(ChestInvProtos.Text.Split('#')[1]);
@@ -17871,7 +17893,7 @@ namespace ToEE_World_Builder
 			ProtoName += "\t\t\t\t" + ITEM_GUID;
 
 			string childPath = Path.Combine("Mobiles", ITEM_GUID + ".mob");
-			string childTempPath = Path.Combine("Mobiles", Guid.NewGuid().ToString("N") + ".tmp");
+			string childTempPath = Helper.GetSiblingTempPath(childPath, ".tmp");
 			try
 			{
 				Int16 proto = Int16.Parse(NpcInvProtos.Text.Split('#')[1]);
@@ -18745,7 +18767,7 @@ namespace ToEE_World_Builder
 					return;
 
 				// Phase 1: save the temporary object file (unique per invocation)
-				string tempobj = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), Guid.NewGuid().ToString("N") + ".embed.tmp");
+				string tempobj = Helper.GetSiblingTempPath(Application.ExecutablePath, ".tmp");
 				try
 				{
 					__MOB_OVERRIDE_NAME = tempobj;
@@ -18770,7 +18792,7 @@ namespace ToEE_World_Builder
 						string sectorDir = Path.GetDirectoryName(e_sect.FileName);
 						if (string.IsNullOrEmpty(sectorDir))
 							sectorDir = ".";
-						string sectorTemp = Path.Combine(sectorDir, Guid.NewGuid().ToString("N") + ".embed.tmp");
+						string sectorTemp = Helper.GetSiblingTempPath(e_sect.FileName, ".tmp");
 						try
 						{
 							// Record whether this is a first-time creation before staging.
@@ -22707,10 +22729,7 @@ namespace ToEE_World_Builder
 		// past the Windows MAX_PATH limit.
 		private static string GetSiblingTempPath(string targetPath, string extension)
 		{
-			string directory = Path.GetDirectoryName(targetPath);
-			if (string.IsNullOrEmpty(directory))
-				directory = ".";
-			return Path.Combine(directory, Guid.NewGuid().ToString("N") + extension);
+			return Helper.GetSiblingTempPath(targetPath, extension);
 		}
 
 		internal static bool ReplaceFileAtomically(string tempFile, string targetFile)
@@ -23079,9 +23098,9 @@ namespace ToEE_World_Builder
 			string sectorDirForTemp = Path.GetDirectoryName(SecFile);
 			if (string.IsNullOrEmpty(sectorDirForTemp))
 				sectorDirForTemp = ".";
-			string tempSec = Path.Combine(sectorDirForTemp, Guid.NewGuid().ToString("N") + ".tmp");
-			string tempSvb = Path.Combine(sectorDirForTemp, Guid.NewGuid().ToString("N") + ".tmp");
-			string tempHsd = Path.Combine(sectorDirForTemp, Guid.NewGuid().ToString("N") + ".tmp");
+			string tempSec = Helper.GetSiblingTempPath(SecFile, ".tmp");
+			string tempSvb = Helper.GetSiblingTempPath(SecFile, ".tmp");
+			string tempHsd = Helper.GetSiblingTempPath(SecFile, ".tmp");
 			bool deleteSvb = (SVB_Bitmap.IndexOf("1") == -1 && cfgDelEmpty.Checked);
 			bool saveHsd = (Helper.HSD_CheckIsSaveNecessary() || !cfgDelEmpty.Checked);
 

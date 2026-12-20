@@ -81,6 +81,9 @@ namespace ToEE_World_Builder
         private Timer tmrPND;
         private ToolStripMenuItem experimentalToolStripMenuItem;
         private IContainer components;
+        private int pndDocumentGeneration = 0;
+        private string pendingBridgeMessage = null;
+        private string pendingBridgeTargetKey = null;
 
 		public PathNodeGen()
 		{
@@ -623,6 +626,7 @@ namespace ToEE_World_Builder
 		{
 			if (OpenPND.ShowDialog() == DialogResult.OK)
 			{
+				pndDocumentGeneration++;
 				PNDHelper.CURRENT_TOP_ID = 0;
 				lstNodes.Items.Clear();
 				lstLinks.Items.Clear();
@@ -724,6 +728,7 @@ namespace ToEE_World_Builder
 					return;
 			}
 
+			pndDocumentGeneration++;
 			PNDHelper.CURRENT_TOP_ID = 0;
 			lstNodes.Items.Clear();
 			lstLinks.Items.Clear();
@@ -1230,6 +1235,43 @@ namespace ToEE_World_Builder
             return blocked;
         }
 
+        private string GetBridgeTargetKey()
+        {
+            return pndDocumentGeneration.ToString();
+        }
+
+        private bool TryBindBridgeCommand(string message)
+        {
+            string targetKey = GetBridgeTargetKey();
+            if (pendingBridgeMessage == null || !string.Equals(pendingBridgeMessage, message, StringComparison.Ordinal))
+            {
+                pendingBridgeMessage = message;
+                pendingBridgeTargetKey = targetKey;
+                return true;
+            }
+            if (string.Equals(pendingBridgeTargetKey, targetKey, StringComparison.Ordinal))
+                return true;
+
+            string preserveError;
+            string preservedPath = Helper.PreserveInteropFile(out preserveError);
+            pendingBridgeMessage = null;
+            pendingBridgeTargetKey = null;
+            if (preservedPath != null)
+                MessageBox.Show("A pending ToEE-to-WB Bridge command was not applied because the active path-node document changed before the mailbox file could be cleared.\n\nThe command was preserved outside the polling mailbox at:\n\n" + preservedPath, "Bridge command preserved", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            else
+            {
+                Helper.InteropPollingEnabled = false;
+                MessageBox.Show("A pending ToEE-to-WB Bridge command was not applied because the active path-node document changed before the mailbox file could be cleared.\n\nPreserving the mailbox file failed: " + (preserveError ?? "The mailbox path could not be updated.") + "\n\nBridge polling has been disabled; the message remains in the mailbox and will not be applied to the new target.", "Bridge command not applied", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            return false;
+        }
+
+        private void ClearPendingBridgeCommand()
+        {
+            pendingBridgeMessage = null;
+            pendingBridgeTargetKey = null;
+        }
+
         private void tmrPND_Tick(object sender, EventArgs e)
         {
             // v2.0.0: Interoperability with ToEE console support
@@ -1246,15 +1288,19 @@ namespace ToEE_World_Builder
                 catch (Exception) { }
                 if (wbl_data != "")
                 {
+                    string bridgeMessage = wbl_data;
                     string[] wbl_data_arr = wbl_data.Split(' ');
                     wbl_data = "";
                     switch (wbl_data_arr[0])
                     {
                         case "PNDLOC": // location -> created path node
+                            if (!TryBindBridgeCommand(bridgeMessage))
+                                return;
                             if (btnAddNode.Enabled)
                             {
                                 if (!Helper.TryDeleteInteropFile())
                                     return;
+                                ClearPendingBridgeCommand();
                                 NodeX.Text = wbl_data_arr[1];
                                 NodeY.Text = wbl_data_arr[2];
                                 btnAddNode_Click(null, null);
@@ -1264,6 +1310,7 @@ namespace ToEE_World_Builder
                             {
                                 if (!Helper.TryDeleteInteropFile())
                                     return;
+                                ClearPendingBridgeCommand();
                                 MessageBox.Show("Please create a path node file first! (e.g. click 'New' or 'Open')", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                                 return;
                             }
