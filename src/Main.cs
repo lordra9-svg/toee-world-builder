@@ -13172,37 +13172,47 @@ namespace ToEE_World_Builder
 				MessageBoxButtons.YesNo,
 				MessageBoxIcon.Question) == DialogResult.No)
 				return;
-			ClearDeferredWaypointClaims("the object editor was replaced by a new object.");
+			BRIDGE_DISPATCH_SUSPENDED = true;
+			string preservedDeferredWaypoints = ClearDeferredWaypointClaims();
+			try
+			{
 
-			SetInterfaceState(true);
+				SetInterfaceState(true);
 
-			Helper.MOB_GenerateGUID(out MOB_GUID, out MOB_GUID_BYTES);
+				Helper.MOB_GenerateGUID(out MOB_GUID, out MOB_GUID_BYTES);
 
-			MobileName.Text = MOB_GUID;
-			Prototype.SelectedIndex = 0;
-			MOB_BITMAP = Helper.MOB_CreateBitmap(Helper.GEN_GetMobileType(MobType.Text));
-			MOB_BITMAP = Helper.MOB_SetProperty(MOB_BITMAP, 0);
-			MOB_OBJFLAGS_BITMAP = Helper.MOB_CreateBitmap(1);
-			MOB_PROP_152 = new byte[24];
-			MOB_PROP_SUBINV = new byte[24];
-            IMPORTED_ENTRY30 = new ArrayList();            
-            IMPORTED_ENTRY40 = new ArrayList();
-            IMPORTED_ENTRY41 = new ArrayList();
-            IMPORTED_ENTRY42 = new ArrayList();
-			IMPORTED_ENTRY73 = new ArrayList();
-            IMPORTED_ENTRY293 = 0;
-			CHEST_INV = new ArrayList();
-			NPC_INV = new ArrayList();
-			NPC_WAYPOINTS = new ArrayList();
-			SAR_POS = 0;
-			SAR_POS_NPC = 0;
-			SAR_POS_WAY = 0;
-			SAR_POS_STN = 0;
-			SAR_POS_MDX = 0;
-            SAR_POS_FCN = 0;
-            SAR_POS_ABL = 0;
+				MobileName.Text = MOB_GUID;
+				Prototype.SelectedIndex = 0;
+				MOB_BITMAP = Helper.MOB_CreateBitmap(Helper.GEN_GetMobileType(MobType.Text));
+				MOB_BITMAP = Helper.MOB_SetProperty(MOB_BITMAP, 0);
+				MOB_OBJFLAGS_BITMAP = Helper.MOB_CreateBitmap(1);
+				MOB_PROP_152 = new byte[24];
+				MOB_PROP_SUBINV = new byte[24];
+	            IMPORTED_ENTRY30 = new ArrayList();
+	            IMPORTED_ENTRY40 = new ArrayList();
+	            IMPORTED_ENTRY41 = new ArrayList();
+	            IMPORTED_ENTRY42 = new ArrayList();
+				IMPORTED_ENTRY73 = new ArrayList();
+	            IMPORTED_ENTRY293 = 0;
+				CHEST_INV = new ArrayList();
+				NPC_INV = new ArrayList();
+				NPC_WAYPOINTS = new ArrayList();
+				WAYPOINT_ROUTE_VERSION++;
+				SAR_POS = 0;
+				SAR_POS_NPC = 0;
+				SAR_POS_WAY = 0;
+				SAR_POS_STN = 0;
+				SAR_POS_MDX = 0;
+	            SAR_POS_FCN = 0;
+	            SAR_POS_ABL = 0;
 
-			SwitchOffCheckboxes();
+				SwitchOffCheckboxes();
+			}
+			finally
+			{
+				BRIDGE_DISPATCH_SUSPENDED = false;
+				ShowDeferredWaypointClaimWarning("the object editor was replaced by a new object.", preservedDeferredWaypoints);
+			}
 		}
 
         private void btnNewMOBAdvanced_Click(object sender, EventArgs e)
@@ -13240,6 +13250,7 @@ namespace ToEE_World_Builder
 			CHEST_INV = new ArrayList();
 			NPC_INV = new ArrayList();
 			NPC_WAYPOINTS = new ArrayList();
+			WAYPOINT_ROUTE_VERSION++;
 
 			SwitchOffCheckboxes();
 		}
@@ -13268,97 +13279,107 @@ namespace ToEE_World_Builder
 			OpenMOB o = new OpenMOB();
 			if (o.ShowDialog() == DialogResult.OK)
 			{
-				ClearDeferredWaypointClaims("another object was opened in the object editor.");
-				// Switch off checkboxes
-				SwitchOffCheckboxes();
-
-				SAR_POS = 0;
-				SAR_POS_NPC = 0;
-				SAR_POS_WAY = 0;
-				SAR_POS_STN = 0;
-				SAR_POS_MDX = 0;
-                SAR_POS_FCN = 0;
-                SAR_POS_ABL = 0;
-                IMPORTED_ENTRY30 = new ArrayList();
-                IMPORTED_ENTRY40 = new ArrayList();
-                IMPORTED_ENTRY41 = new ArrayList();
-				IMPORTED_ENTRY42 = new ArrayList();
-				IMPORTED_ENTRY73 = new ArrayList();
-                IMPORTED_ENTRY293 = 0;
-
-				UInt32 data;
-				UInt16 data_16;
-
-				FileStream mob = new FileStream("Mobiles\\"+o.FileToOpen+".mob", FileMode.Open);
-				BinaryReader r_mob = new BinaryReader(mob);
-
-				MobileName.Text = o.FileToOpen;
-
-				data = r_mob.ReadUInt32();
-				if (data != 0x00000077)
-				{
-					MessageBox.Show("Object file format version mismatch!",
-						"Error",
-						MessageBoxButtons.OK,
-						MessageBoxIcon.Error);
-					r_mob.Close();
-					mob.Close();
-					return;
-				}
-				
-				data = r_mob.ReadUInt32(); // Not used, at least for now
-				data = r_mob.ReadUInt32(); // Not used, at least for now
-
-				data = r_mob.ReadUInt32(); // Proto ID
-				for (int i=0; i<Prototype.Items.Count; i++)
-				{
-					if (Prototype.Items[i].ToString().IndexOf("#"+data.ToString()) == Prototype.Items[i].ToString().Length - data.ToString().Length - 1) //!= -1
-					{
-						Prototype.SelectedIndex = i;
-						break;
-					}
-				}
-
-				data = r_mob.ReadUInt32(); // Not used, at least for now
-				data = r_mob.ReadUInt32(); // Not used, at least for now
-				data = r_mob.ReadUInt32(); // Not used, at least for now
-
-				MOB_GUID_BYTES = r_mob.ReadBytes(24); // GUID
-
-				UInt32 MOB_TYPE_F;
-				MOB_TYPE_F = r_mob.ReadUInt32(); // Type. Ignored due to being auto-set.
-				data_16 = r_mob.ReadUInt16(); // Number of properties. Ignored due to being auto-detected.
-
-				// Read the bitmap
-				// int BitmapSize = Helper.MOB_GetNumberofBitmapBlocks(Helper.GEN_GetMobileType(MobType.Text));
-				int BitmapSize = Helper.MOB_GetNumberofBitmapBlocks((MobTypes)MOB_TYPE_F);
-				int BitmapNoBytes = BitmapSize * 4;
-				byte[] BitmapBytes = new byte[BitmapNoBytes];
-				BitmapBytes = r_mob.ReadBytes(BitmapNoBytes);
-				MOB_BITMAP = Helper.MOB_BytesToBitmap(BitmapBytes);
-
-				SetInterfaceState(true);
-
-				// Load properties
+				BRIDGE_DISPATCH_SUSPENDED = true;
+				string preservedDeferredWaypoints = ClearDeferredWaypointClaims();
+				WAYPOINT_ROUTE_VERSION++;
 				try
 				{
-					LOADING = true;
-					LoadMOB_Properties(r_mob, "Mobiles\\"+o.FileToOpen+".mob");
-					LOADING = false;
-				}
-				catch (Exception)
-				{
-					// Show an error message and unload the object in case
-					// there was a critical error parsing the properties.
-					MessageBox.Show("A critical error occurred trying to load this mobile object file. It means that this file contains properties that are not yet supported in ToEE World Builder (and, therefore, the file can't be loaded correctly). In order to avoid data corruption the loading of this mobile object has been canceled.","Error",MessageBoxButtons.OK,MessageBoxIcon.Warning);
-					LOADING = false;
-					MobileName.Text = "<NO OBJECT LOADED>";
+					// Switch off checkboxes
 					SwitchOffCheckboxes();
-					SetInterfaceState(false);
-				}
 
-				r_mob.Close();
-				mob.Close();
+					SAR_POS = 0;
+					SAR_POS_NPC = 0;
+					SAR_POS_WAY = 0;
+					SAR_POS_STN = 0;
+					SAR_POS_MDX = 0;
+	                SAR_POS_FCN = 0;
+	                SAR_POS_ABL = 0;
+	                IMPORTED_ENTRY30 = new ArrayList();
+	                IMPORTED_ENTRY40 = new ArrayList();
+	                IMPORTED_ENTRY41 = new ArrayList();
+					IMPORTED_ENTRY42 = new ArrayList();
+					IMPORTED_ENTRY73 = new ArrayList();
+	                IMPORTED_ENTRY293 = 0;
+
+					UInt32 data;
+					UInt16 data_16;
+
+					FileStream mob = new FileStream("Mobiles\\"+o.FileToOpen+".mob", FileMode.Open);
+					BinaryReader r_mob = new BinaryReader(mob);
+
+					MobileName.Text = o.FileToOpen;
+
+					data = r_mob.ReadUInt32();
+					if (data != 0x00000077)
+					{
+						MessageBox.Show("Object file format version mismatch!",
+							"Error",
+							MessageBoxButtons.OK,
+							MessageBoxIcon.Error);
+						r_mob.Close();
+						mob.Close();
+						return;
+					}
+
+					data = r_mob.ReadUInt32(); // Not used, at least for now
+					data = r_mob.ReadUInt32(); // Not used, at least for now
+
+					data = r_mob.ReadUInt32(); // Proto ID
+					for (int i=0; i<Prototype.Items.Count; i++)
+					{
+						if (Prototype.Items[i].ToString().IndexOf("#"+data.ToString()) == Prototype.Items[i].ToString().Length - data.ToString().Length - 1) //!= -1
+						{
+							Prototype.SelectedIndex = i;
+							break;
+						}
+					}
+
+					data = r_mob.ReadUInt32(); // Not used, at least for now
+					data = r_mob.ReadUInt32(); // Not used, at least for now
+					data = r_mob.ReadUInt32(); // Not used, at least for now
+
+					MOB_GUID_BYTES = r_mob.ReadBytes(24); // GUID
+
+					UInt32 MOB_TYPE_F;
+					MOB_TYPE_F = r_mob.ReadUInt32(); // Type. Ignored due to being auto-set.
+					data_16 = r_mob.ReadUInt16(); // Number of properties. Ignored due to being auto-detected.
+
+					// Read the bitmap
+					// int BitmapSize = Helper.MOB_GetNumberofBitmapBlocks(Helper.GEN_GetMobileType(MobType.Text));
+					int BitmapSize = Helper.MOB_GetNumberofBitmapBlocks((MobTypes)MOB_TYPE_F);
+					int BitmapNoBytes = BitmapSize * 4;
+					byte[] BitmapBytes = new byte[BitmapNoBytes];
+					BitmapBytes = r_mob.ReadBytes(BitmapNoBytes);
+					MOB_BITMAP = Helper.MOB_BytesToBitmap(BitmapBytes);
+
+					SetInterfaceState(true);
+
+					// Load properties
+					try
+					{
+						LOADING = true;
+						LoadMOB_Properties(r_mob, "Mobiles\\"+o.FileToOpen+".mob");
+						LOADING = false;
+					}
+					catch (Exception)
+					{
+						// Show an error message and unload the object in case
+						// there was a critical error parsing the properties.
+						MessageBox.Show("A critical error occurred trying to load this mobile object file. It means that this file contains properties that are not yet supported in ToEE World Builder (and, therefore, the file can't be loaded correctly). In order to avoid data corruption the loading of this mobile object has been canceled.","Error",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+						LOADING = false;
+						MobileName.Text = "<NO OBJECT LOADED>";
+						SwitchOffCheckboxes();
+						SetInterfaceState(false);
+					}
+
+					r_mob.Close();
+					mob.Close();
+				}
+				finally
+				{
+					BRIDGE_DISPATCH_SUSPENDED = false;
+					ShowDeferredWaypointClaimWarning("another object was opened in the object editor.", preservedDeferredWaypoints);
+				}
 			}
 		}
 
@@ -15162,6 +15183,7 @@ namespace ToEE_World_Builder
 		{
 			// Ensure that structures are clear
 			NPC_WAYPOINTS.Clear();
+			WAYPOINT_ROUTE_VERSION++;
 			vWaypoints.Items.Clear();
 			pWaypoints.Checked = true;
 
@@ -18199,6 +18221,404 @@ namespace ToEE_World_Builder
 					uint yCoord;
 					string protoGuid;
 					ParseStaticObjectRecord(data, payloadEnd, ref pos, out protoId, out xCoord, out yCoord, out protoGuid);
+					parsedCount++;
+				}
+			}
+			catch (Exception)
+			{
+				return false;
+			}
+			return pos == payloadEnd && parsedCount == declaredCount;
+		}
+
+		private static void EnsureSectorStreamBytes(long pos, long count, long limit)
+		{
+			if (pos < 0 || count < 0 || pos > limit || count > limit - pos)
+				throw new Exception("Truncated static object record.");
+		}
+
+		private static byte[] ReadSectorStreamBytes(FileStream stream, long pos, int count, long limit)
+		{
+			EnsureSectorStreamBytes(pos, count, limit);
+			byte[] buffer = new byte[count];
+			stream.Seek(pos, SeekOrigin.Begin);
+			int read = 0;
+			while (read < count)
+			{
+				int n = stream.Read(buffer, read, count - read);
+				if (n <= 0)
+					throw new Exception("Truncated static object record.");
+				read += n;
+			}
+			return buffer;
+		}
+
+		private static int ReadSectorStreamByte(FileStream stream, long pos, long limit)
+		{
+			EnsureSectorStreamBytes(pos, 1, limit);
+			stream.Seek(pos, SeekOrigin.Begin);
+			int value = stream.ReadByte();
+			if (value < 0)
+				throw new Exception("Truncated static object record.");
+			return value;
+		}
+
+		private static uint ReadSectorStreamUInt32(FileStream stream, long pos, long limit)
+		{
+			EnsureSectorStreamBytes(pos, 4, limit);
+			stream.Seek(pos, SeekOrigin.Begin);
+			int b0 = stream.ReadByte();
+			int b1 = stream.ReadByte();
+			int b2 = stream.ReadByte();
+			int b3 = stream.ReadByte();
+			if (b0 < 0 || b1 < 0 || b2 < 0 || b3 < 0)
+				throw new Exception("Truncated static object record.");
+			return ((uint)b0) | ((uint)b1 << 8) | ((uint)b2 << 16) | ((uint)b3 << 24);
+		}
+
+		private static int ReadSectorStreamInt32(FileStream stream, long pos, long limit)
+		{
+			return (int)ReadSectorStreamUInt32(stream, pos, limit);
+		}
+
+		private static short ReadSectorStreamInt16(FileStream stream, long pos, long limit)
+		{
+			EnsureSectorStreamBytes(pos, 2, limit);
+			stream.Seek(pos, SeekOrigin.Begin);
+			int b0 = stream.ReadByte();
+			int b1 = stream.ReadByte();
+			if (b0 < 0 || b1 < 0)
+				throw new Exception("Truncated static object record.");
+			return (short)(b0 | (b1 << 8));
+		}
+
+		private static void SkipSectorStreamComp2Ex(FileStream stream, ref long pos, long payloadEnd)
+		{
+			EnsureSectorStreamBytes(pos, 4, payloadEnd);
+			uint count = ReadSectorStreamUInt32(stream, pos, payloadEnd);
+			pos += 4;
+			long extra = (long)count * 4;
+			EnsureSectorStreamBytes(pos, extra, payloadEnd);
+			pos += extra;
+		}
+
+		private static void SkipSectorStreamImportEntry(FileStream stream, ref long pos, long payloadEnd)
+		{
+			EnsureSectorStreamBytes(pos, 1, payloadEnd);
+			pos++;
+			EnsureSectorStreamBytes(pos, 12, payloadEnd);
+			uint mul1 = ReadSectorStreamUInt32(stream, pos, payloadEnd);
+			uint mul2 = ReadSectorStreamUInt32(stream, pos + 4, payloadEnd);
+			pos += 12;
+			ulong numBytes = (ulong)mul1 * (ulong)mul2;
+			if (numBytes > (ulong)payloadEnd)
+				throw new Exception("Invalid imported property size.");
+			EnsureSectorStreamBytes(pos, (long)numBytes, payloadEnd);
+			pos += (long)numBytes;
+			SkipSectorStreamComp2Ex(stream, ref pos, payloadEnd);
+		}
+
+		private static void SkipSectorStreamAbilities(FileStream stream, ref long pos, long payloadEnd)
+		{
+			EnsureSectorStreamBytes(pos, 37, payloadEnd);
+			pos += 37;
+			SkipSectorStreamComp2Ex(stream, ref pos, payloadEnd);
+		}
+
+		private static void SkipSectorStreamMoneyIndex(FileStream stream, ref long pos, long payloadEnd)
+		{
+			EnsureSectorStreamBytes(pos, 29, payloadEnd);
+			pos += 29;
+			SkipSectorStreamComp2Ex(stream, ref pos, payloadEnd);
+		}
+
+		private static void SkipSectorStreamLinkedObjects(FileStream stream, ref long pos, long payloadEnd, uint linkedCount)
+		{
+			EnsureSectorStreamBytes(pos, 13, payloadEnd);
+			uint headerLinkedCount = ReadSectorStreamUInt32(stream, pos + 5, payloadEnd);
+			if (headerLinkedCount != linkedCount)
+				throw new Exception("Linked inventory count does not match the inventory array header.");
+			pos += 13;
+			ulong guidBytes = (ulong)linkedCount * 24;
+			if (guidBytes > (ulong)payloadEnd)
+				throw new Exception("Invalid linked inventory count.");
+			EnsureSectorStreamBytes(pos, (long)guidBytes, payloadEnd);
+			pos += (long)guidBytes;
+			SkipSectorStreamComp2Ex(stream, ref pos, payloadEnd);
+		}
+
+		private static void SkipSectorStreamNPCFactions(FileStream stream, ref long pos, long payloadEnd)
+		{
+			EnsureSectorStreamBytes(pos, 1, payloadEnd);
+			byte leading = (byte)ReadSectorStreamByte(stream, pos, payloadEnd);
+			pos++;
+			if (leading != 1)
+				return;
+			EnsureSectorStreamBytes(pos, 12, payloadEnd);
+			uint count = ReadSectorStreamUInt32(stream, pos + 4, payloadEnd);
+			pos += 12;
+			ulong factionBytes = (ulong)count * 4;
+			if (factionBytes > (ulong)payloadEnd)
+				throw new Exception("Invalid faction count.");
+			EnsureSectorStreamBytes(pos, (long)factionBytes, payloadEnd);
+			pos += (long)factionBytes;
+			SkipSectorStreamComp2Ex(stream, ref pos, payloadEnd);
+		}
+
+		private static void SkipSectorStreamNPCWaypoints(FileStream stream, ref long pos, long payloadEnd)
+		{
+			EnsureSectorStreamBytes(pos, 1, payloadEnd);
+			pos++;
+			EnsureSectorStreamBytes(pos, 12, payloadEnd);
+			int numEnts = ReadSectorStreamInt32(stream, pos + 4, payloadEnd);
+			pos += 12;
+			EnsureSectorStreamBytes(pos, 16, payloadEnd);
+			int numWay = ReadSectorStreamInt32(stream, pos, payloadEnd);
+			pos += 16;
+			if (numEnts < 0 || numWay < 0)
+				throw new Exception("Invalid waypoint count.");
+			ulong wayBytes = (ulong)numWay * 64;
+			if (wayBytes > (ulong)payloadEnd)
+				throw new Exception("Invalid waypoint data size.");
+			long totalSize = (long)numEnts * 8;
+			long bytesRead = 16L + (long)numWay * 64;
+			if (totalSize < bytesRead)
+				throw new Exception("Invalid waypoint data size: declared size is smaller than the parsed waypoint data.");
+			EnsureSectorStreamBytes(pos, (long)wayBytes, payloadEnd);
+			pos += (long)wayBytes;
+			long bytesToSkip = totalSize - bytesRead;
+			if (bytesToSkip > 0)
+			{
+				EnsureSectorStreamBytes(pos, bytesToSkip, payloadEnd);
+				pos += bytesToSkip;
+			}
+			SkipSectorStreamComp2Ex(stream, ref pos, payloadEnd);
+		}
+
+		private static void SkipSectorStreamNPCStandpoints(FileStream stream, ref long pos, long payloadEnd)
+		{
+			EnsureSectorStreamBytes(pos, 13, payloadEnd);
+			uint type = ReadSectorStreamUInt32(stream, pos + 5, payloadEnd);
+			pos += 13;
+			EnsureSectorStreamBytes(pos, 160, payloadEnd);
+			pos += 160;
+			if (type == 0x1E)
+			{
+				EnsureSectorStreamBytes(pos, 80, payloadEnd);
+				pos += 80;
+			}
+			SkipSectorStreamComp2Ex(stream, ref pos, payloadEnd);
+		}
+
+		private static void ParseStaticObjectRecord(FileStream stream, long payloadEnd, ref long pos, out short protoId, out uint xCoord, out uint yCoord, out string protoGuid)
+		{
+			long start = pos;
+			EnsureSectorStreamBytes(start, 58, payloadEnd);
+			byte[] header = ReadSectorStreamBytes(stream, start, 58, payloadEnd);
+			if (header[0] != 0x77 || header[1] != 0x00 || header[2] != 0x00 ||
+				header[3] != 0x00 || header[4] != 0x01 || header[5] != 0x00)
+				throw new Exception("Invalid static object header.");
+			protoId = ReadInt16LE(header, 0x0C);
+			uint type = ReadUInt32LE(header, 0x34);
+			short propCount = ReadInt16LE(header, 0x38);
+			if (propCount < 0)
+				throw new Exception("Invalid property count.");
+			int blocks = Helper.MOB_GetNumberofBitmapBlocks((MobTypes)type);
+			if (blocks <= 0 || blocks > 64)
+				throw new Exception("Invalid mobile type.");
+			long bitmapStart = start + 58;
+			int bitmapBits = blocks * 32;
+			EnsureSectorStreamBytes(bitmapStart, blocks * 4, payloadEnd);
+			byte[] bitmap = ReadSectorStreamBytes(stream, bitmapStart, blocks * 4, payloadEnd);
+			int setBits = 0;
+			for (int p = 0; p < bitmapBits; p++)
+			{
+				if ((bitmap[p >> 3] & (1 << (p & 7))) != 0)
+					setBits++;
+			}
+			if (setBits != propCount)
+				throw new Exception("Property count does not match bitmap.");
+			byte[] guidBytes = new byte[24];
+			Array.Copy(header, 0x1C, guidBytes, 0, 24);
+			protoGuid = Helper.GEN_ConvertBytesToStringGUID(guidBytes);
+			pos = bitmapStart + blocks * 4;
+			bool hasLocation = false;
+			xCoord = 0;
+			yCoord = 0;
+			uint containerInvCount = 0;
+			uint npcInvCount = 0;
+			bool hasContainerInvArray = false;
+			bool hasNpcInvArray = false;
+			for (int prop = 0; prop < bitmapBits; prop++)
+			{
+				if ((bitmap[prop >> 3] & (1 << (prop & 7))) == 0)
+					continue;
+				switch (prop)
+				{
+					case 0:
+						EnsureSectorStreamBytes(pos, 9, payloadEnd);
+						xCoord = ReadSectorStreamUInt32(stream, pos + 1, payloadEnd);
+						yCoord = ReadSectorStreamUInt32(stream, pos + 5, payloadEnd);
+						hasLocation = true;
+						pos += 9;
+						break;
+					case 105:
+						EnsureSectorStreamBytes(pos, 4, payloadEnd);
+						containerInvCount = ReadSectorStreamUInt32(stream, pos, payloadEnd);
+						pos += 4;
+						break;
+					case 308:
+						EnsureSectorStreamBytes(pos, 4, payloadEnd);
+						npcInvCount = ReadSectorStreamUInt32(stream, pos, payloadEnd);
+						pos += 4;
+						break;
+					case 106:
+						hasContainerInvArray = true;
+						SkipSectorStreamLinkedObjects(stream, ref pos, payloadEnd, containerInvCount);
+						break;
+					case 309:
+						hasNpcInvArray = true;
+						SkipSectorStreamLinkedObjects(stream, ref pos, payloadEnd, npcInvCount);
+						break;
+					case 30:
+					case 40:
+					case 41:
+					case 42:
+					case 73:
+						SkipSectorStreamImportEntry(stream, ref pos, payloadEnd);
+						break;
+					case 285:
+						SkipSectorStreamAbilities(stream, ref pos, payloadEnd);
+						break;
+					case 307:
+						SkipSectorStreamMoneyIndex(stream, ref pos, payloadEnd);
+						break;
+					case 358:
+						SkipSectorStreamNPCWaypoints(stream, ref pos, payloadEnd);
+						break;
+					case 362:
+						SkipSectorStreamNPCFactions(stream, ref pos, payloadEnd);
+						break;
+					case 391:
+						SkipSectorStreamNPCStandpoints(stream, ref pos, payloadEnd);
+						break;
+					case 152:
+					case 364:
+						EnsureSectorStreamBytes(pos, 25, payloadEnd);
+						pos += 25;
+						break;
+					case 313:
+					case 360:
+					case 361:
+					case 381:
+						EnsureSectorStreamBytes(pos, 9, payloadEnd);
+						pos += 9;
+						break;
+					case 1:
+					case 2:
+					case 6:
+					case 7:
+					case 21:
+					case 23:
+					case 26:
+					case 27:
+					case 28:
+					case 33:
+					case 34:
+					case 35:
+					case 38:
+					case 39:
+					case 44:
+					case 46:
+					case 47:
+					case 48:
+					case 53:
+					case 88:
+					case 89:
+					case 90:
+					case 91:
+					case 102:
+					case 103:
+					case 104:
+					case 107:
+					case 108:
+					case 121:
+					case 126:
+					case 151:
+					case 153:
+					case 154:
+					case 156:
+					case 167:
+					case 187:
+					case 210:
+					case 219:
+					case 220:
+					case 221:
+					case 222:
+					case 223:
+					case 230:
+					case 255:
+					case 283:
+					case 284:
+					case 287:
+					case 288:
+					case 293:
+					case 310:
+					case 314:
+					case 317:
+					case 319:
+					case 353:
+					case 370:
+						EnsureSectorStreamBytes(pos, 4, payloadEnd);
+						pos += 4;
+						break;
+					default:
+						throw new Exception("Unsupported static object property.");
+				}
+			}
+			if (containerInvCount != 0 && !hasContainerInvArray)
+				throw new Exception("Container inventory count has no linked inventory array.");
+			if (npcInvCount != 0 && !hasNpcInvArray)
+				throw new Exception("NPC inventory count has no linked inventory array.");
+			if (!hasLocation)
+				throw new Exception("Static object has no location.");
+			if (pos <= start || pos > payloadEnd)
+				throw new Exception("Invalid static object length.");
+		}
+
+		private static bool HasValidSectorObjectSection(FileStream stream, long objectStart, long fileLength)
+		{
+			if (stream == null || fileLength < 4)
+				return false;
+			long payloadEnd = fileLength - 4;
+			if (objectStart < 0 || objectStart > payloadEnd)
+				return false;
+			uint declaredCount;
+			try
+			{
+				declaredCount = ReadSectorStreamUInt32(stream, payloadEnd, fileLength);
+			}
+			catch (Exception)
+			{
+				return false;
+			}
+			long pos = objectStart;
+			if (pos == payloadEnd)
+				return declaredCount == 0;
+			if (declaredCount == 0)
+				return false;
+			uint parsedCount = 0;
+			try
+			{
+				while (pos < payloadEnd)
+				{
+					if (parsedCount >= declaredCount)
+						return false;
+					short protoId;
+					uint xCoord;
+					uint yCoord;
+					string protoGuid;
+					ParseStaticObjectRecord(stream, payloadEnd, ref pos, out protoId, out xCoord, out yCoord, out protoGuid);
 					parsedCount++;
 				}
 			}
@@ -21838,8 +22258,8 @@ namespace ToEE_World_Builder
 					// Load the file
 					try
 					{
-						byte[] sectorBytes = File.ReadAllBytes(loadedSecFile);
-						using (BinaryReader r_sec = new BinaryReader(new MemoryStream(sectorBytes, false)))
+						using (FileStream sectorStream = new FileStream(loadedSecFile, FileMode.Open, FileAccess.Read, FileShare.Read))
+						using (BinaryReader r_sec = new BinaryReader(sectorStream))
 						{
 							// Cleanup
 							Helper.SectorLights.Clear();
@@ -21897,7 +22317,7 @@ namespace ToEE_World_Builder
 										long chunkLength = candidate - (4096L * 16);
 										if (chunkLength < 4)
 											continue;
-										if (!HasValidSectorObjectSection(sectorBytes, (int)candidate + 48, sectorBytes.Length))
+										if (!HasValidSectorObjectSection(sectorStream, candidate + 48, fileLength))
 											continue;
 										real_pos = chunkLength - 4;
 										marker_found = true;
@@ -23957,6 +24377,8 @@ namespace ToEE_World_Builder
 					// each sector key under a single sector lock.
 					Hashtable cleanupSecKeys = new Hashtable(StringComparer.OrdinalIgnoreCase);
 					Hashtable scannedSecKeys = new Hashtable(StringComparer.OrdinalIgnoreCase);
+					Hashtable scannedSvbKeys = new Hashtable(StringComparer.OrdinalIgnoreCase);
+					Hashtable scannedHsdKeys = new Hashtable(StringComparer.OrdinalIgnoreCase);
 					ArrayList otherHsdFiles = new ArrayList();
 					string[] sec_files = Directory.GetFiles(path, "*.sec");
 					foreach (string sec in sec_files)
@@ -23967,6 +24389,7 @@ namespace ToEE_World_Builder
 					string[] svb_files = Directory.GetFiles(path, "*.svb");
 					foreach (string svb in svb_files)
 					{
+						scannedSvbKeys[svb] = svb;
 						string secKey = Path.Combine(Path.GetDirectoryName(svb), Path.GetFileNameWithoutExtension(svb) + ".sec");
 						if (!cleanupSecKeys.ContainsKey(secKey))
 							cleanupSecKeys[secKey] = secKey;
@@ -23979,6 +24402,7 @@ namespace ToEE_World_Builder
 							string name = Path.GetFileNameWithoutExtension(hsd);
 							if (name.StartsWith("hsd", StringComparison.OrdinalIgnoreCase))
 							{
+								scannedHsdKeys[hsd] = hsd;
 								string secKey = Path.Combine(Path.GetDirectoryName(hsd), name.Substring(3) + ".sec");
 								if (!cleanupSecKeys.ContainsKey(secKey))
 									cleanupSecKeys[secKey] = secKey;
@@ -24014,9 +24438,11 @@ namespace ToEE_World_Builder
 							}
 							if (!secPresent)
 							{
-								if (File.Exists(svb))
+								// Only remove companion files that were present during the scan;
+								// a companion published after that must not be deleted unenumerated.
+								if (scannedSvbKeys.ContainsKey(svb) && File.Exists(svb))
 									File.Delete(svb);
-								if (cleanupHsd && File.Exists(hsd))
+								if (cleanupHsd && scannedHsdKeys.ContainsKey(hsd) && File.Exists(hsd))
 									File.Delete(hsd);
 							}
 						}
@@ -24113,7 +24539,9 @@ namespace ToEE_World_Builder
 				}
 			}
 
-			if (cleanupError != null)
+			if (cleanupError != null && cleanupSkipped != null)
+				MessageBox.Show("Some files could not be cleaned up:\n\n" + cleanupError + "\n\nCleanup skipped sectors that appeared after the scan:\n\n" + cleanupSkipped, "Cleanup incomplete", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+			else if (cleanupError != null)
 				MessageBox.Show("Some files could not be cleaned up:\n\n" + cleanupError, "Cleanup incomplete", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 			else if (cleanupSkipped != null)
 				MessageBox.Show("Cleanup skipped sectors that appeared after the scan:\n\n" + cleanupSkipped, "Cleanup skipped", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -24209,6 +24637,7 @@ namespace ToEE_World_Builder
 
 		private void PreserveInvalidBridgeClaim(string claimPath, string reason)
 		{
+			RemoveDeferredWaypointClaim(claimPath);
 			MessageBox.Show("A ToEE-to-WB Bridge command could not be applied because it is malformed or invalid.\n\n" + reason + "\n\nThe rejected message was preserved outside the polling mailbox at:\n\n" + claimPath + "\n\nRemove or correct that file manually if needed.", "Bridge command rejected", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 		}
 
@@ -24224,6 +24653,7 @@ namespace ToEE_World_Builder
 
 		private void FinishBridgeClaim(string claimPath)
 		{
+			RemoveDeferredWaypointClaim(claimPath);
 			// Record the handled claim before attempting deletion so a reentrant
 			// tick during any warning does not dispatch it again.
 			if (!PENDING_BRIDGE_CLAIM_PATHS.Contains(claimPath))
@@ -24268,6 +24698,8 @@ namespace ToEE_World_Builder
 		}
 
 		private ArrayList DEFERRED_WAYPOINT_CLAIMS = new ArrayList();
+		private bool BRIDGE_DISPATCH_SUSPENDED = false;
+		private int WAYPOINT_ROUTE_VERSION = 0;
 
 		private string GetWaypointBridgeObjectKey()
 		{
@@ -24279,7 +24711,7 @@ namespace ToEE_World_Builder
 			catch (Exception)
 			{
 			}
-			return (MobileName.Text ?? "") + "|" + guid;
+			return (MobileName.Text ?? "") + "|" + guid + "|" + WAYPOINT_ROUTE_VERSION.ToString();
 		}
 
 		private void DeferWaypointBridgeClaim(string claimPath, bool commandProvidesRotation)
@@ -24295,6 +24727,19 @@ namespace ToEE_World_Builder
 			deferred.CommandProvidesRotation = commandProvidesRotation;
 			DEFERRED_WAYPOINT_CLAIMS.Add(deferred);
 			MessageBox.Show(notice, "Bridge command deferred", MessageBoxButtons.OK, MessageBoxIcon.Information);
+		}
+
+		private void RemoveDeferredWaypointClaim(string claimPath)
+		{
+			for (int i = 0; i < DEFERRED_WAYPOINT_CLAIMS.Count; i++)
+			{
+				DeferredWaypointClaim deferred = (DeferredWaypointClaim)DEFERRED_WAYPOINT_CLAIMS[i];
+				if (string.Equals(deferred.ClaimPath, claimPath, StringComparison.Ordinal))
+				{
+					DEFERRED_WAYPOINT_CLAIMS.RemoveAt(i);
+					return;
+				}
+			}
 		}
 
 		private string TakeReadyDeferredWaypointClaim()
@@ -24317,16 +24762,17 @@ namespace ToEE_World_Builder
 				}
 				if (!IsWaypointEditorFieldsValid(deferred.CommandProvidesRotation))
 					return null;
-				DEFERRED_WAYPOINT_CLAIMS.RemoveAt(i);
+				// Leave the ready claim queued until it is applied or rejected so
+				// a transient failure cannot let a newer waypoint overtake it.
 				return deferred.ClaimPath;
 			}
 			return null;
 		}
 
-		private void ClearDeferredWaypointClaims(string reason)
+		private string ClearDeferredWaypointClaims()
 		{
 			if (DEFERRED_WAYPOINT_CLAIMS.Count == 0)
-				return;
+				return null;
 			string preserved = "";
 			foreach (DeferredWaypointClaim deferred in DEFERRED_WAYPOINT_CLAIMS)
 			{
@@ -24334,12 +24780,21 @@ namespace ToEE_World_Builder
 					preserved += deferred.ClaimPath + Environment.NewLine;
 			}
 			DEFERRED_WAYPOINT_CLAIMS.Clear();
-			if (preserved.Length > 0)
-				MessageBox.Show("Pending ToEE-to-WB Bridge waypoint commands could not be applied because " + reason + "\n\nThe rejected message(s) were preserved outside the polling mailbox at:\n\n" + preserved + "\nRemove or correct those files manually if needed.", "Bridge command rejected", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+			return preserved.Length > 0 ? preserved : null;
+		}
+
+		private void ShowDeferredWaypointClaimWarning(string reason, string preserved)
+		{
+			if (preserved == null || preserved.Length == 0)
+				return;
+			MessageBox.Show("Pending ToEE-to-WB Bridge waypoint commands could not be applied because " + reason + "\n\nThe rejected message(s) were preserved outside the polling mailbox at:\n\n" + preserved + "\nRemove or correct those files manually if needed.", "Bridge command rejected", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 		}
 
 		private void ProcessBridgeMessage()
 		{
+			if (BRIDGE_DISPATCH_SUSPENDED)
+				return;
+
 			// Retry cleanup of previously handled claims without blocking the
 			// current mailbox contents.
 			RetryPendingBridgeClaimCleanup();
@@ -24406,8 +24861,10 @@ namespace ToEE_World_Builder
 			}
 			if (!claimReadable)
 			{
-				// Reading can fail transiently without the message being invalid.
-				RestoreBridgeClaim(claimPath);
+				// Keep a deferred waypoint claim in place so it retains its FIFO
+				// position and its object binding until a later read succeeds.
+				if (!fromDeferredWaypoint)
+					RestoreBridgeClaim(claimPath);
 				return;
 			}
 			if (string.IsNullOrEmpty(wbl_data))
@@ -24504,7 +24961,8 @@ namespace ToEE_World_Builder
 						{
 							if (!IsWaypointEditorFieldsValid(false))
 							{
-								DeferWaypointBridgeClaim(claimPath, false);
+								if (!fromDeferredWaypoint)
+									DeferWaypointBridgeClaim(claimPath, false);
 								return;
 							}
 							int beforeWaypoints = NPC_WAYPOINTS.Count;
@@ -24513,7 +24971,8 @@ namespace ToEE_World_Builder
 							btnWayAdd_Click(null, null);
 							if (NPC_WAYPOINTS.Count == beforeWaypoints)
 							{
-								RestoreBridgeClaim(claimPath);
+								if (!fromDeferredWaypoint)
+									RestoreBridgeClaim(claimPath);
 								return;
 							}
 						}
@@ -24545,7 +25004,8 @@ namespace ToEE_World_Builder
 						{
 							if (!IsWaypointEditorFieldsValid(true))
 							{
-								DeferWaypointBridgeClaim(claimPath, true);
+								if (!fromDeferredWaypoint)
+									DeferWaypointBridgeClaim(claimPath, true);
 								return;
 							}
 							bool previousRotChecked = cRotWpt.Checked;
@@ -24570,7 +25030,8 @@ namespace ToEE_World_Builder
 							{
 								cRotWpt.Checked = previousRotChecked;
 								vWayRot.Text = previousRotText;
-								RestoreBridgeClaim(claimPath);
+								if (!fromDeferredWaypoint)
+									RestoreBridgeClaim(claimPath);
 								return;
 							}
 							cRotWpt.Checked = false;
@@ -24711,7 +25172,10 @@ namespace ToEE_World_Builder
 
 			if (!recognizedBridgeCommand)
 			{
-				RestoreBridgeClaim(claimPath);
+				if (fromDeferredWaypoint)
+					PreserveInvalidBridgeClaim(claimPath, "The queued waypoint command is no longer recognized.");
+				else
+					RestoreBridgeClaim(claimPath);
 				return;
 			}
 
