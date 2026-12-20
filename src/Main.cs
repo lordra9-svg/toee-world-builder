@@ -12805,9 +12805,24 @@ namespace ToEE_World_Builder
 
 					while (true)
 					{
-						if (!File.Exists(Helper.InteropPath))
+						string bridgeProbeError;
+						bool bridgeStillPresent = ProbeBridgePath(Helper.InteropPath, out bridgeProbeError);
+						if (!bridgeStillPresent)
 						{
-							INTEROP_POLLING_ENABLED = true;
+							if (bridgeProbeError == null)
+							{
+								INTEROP_POLLING_ENABLED = true;
+								break;
+							}
+							INTEROP_POLLING_ENABLED = false;
+							DialogResult probeChoice = MessageBox.Show("The ToEE-to-WB Bridge mailbox path could not be checked for the existing file:\n\n" + Helper.InteropPath + "\n\n" + bridgeProbeError + "\n\nChoose Retry to check again. Choose Ignore to enable polling without confirming that the stale message was removed. Choose Abort to leave polling disabled.", "Bridge cleanup failed", MessageBoxButtons.AbortRetryIgnore, MessageBoxIcon.Warning);
+							if (probeChoice == DialogResult.Ignore)
+							{
+								INTEROP_POLLING_ENABLED = true;
+								break;
+							}
+							if (probeChoice == DialogResult.Retry)
+								continue;
 							break;
 						}
 						if (!staleReadable)
@@ -24442,8 +24457,12 @@ namespace ToEE_World_Builder
 								// a companion published after that must not be deleted unenumerated.
 								if (scannedSvbKeys.ContainsKey(svb) && File.Exists(svb))
 									File.Delete(svb);
+								else if (!scannedSvbKeys.ContainsKey(svb) && File.Exists(svb))
+									cleanupSkipped = (cleanupSkipped == null ? "" : cleanupSkipped + Environment.NewLine) + svb;
 								if (cleanupHsd && scannedHsdKeys.ContainsKey(hsd) && File.Exists(hsd))
 									File.Delete(hsd);
+								else if (cleanupHsd && !scannedHsdKeys.ContainsKey(hsd) && File.Exists(hsd))
+									cleanupSkipped = (cleanupSkipped == null ? "" : cleanupSkipped + Environment.NewLine) + hsd;
 							}
 						}
 						catch (Exception ex)
@@ -24540,11 +24559,11 @@ namespace ToEE_World_Builder
 			}
 
 			if (cleanupError != null && cleanupSkipped != null)
-				MessageBox.Show("Some files could not be cleaned up:\n\n" + cleanupError + "\n\nCleanup skipped sectors that appeared after the scan:\n\n" + cleanupSkipped, "Cleanup incomplete", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+				MessageBox.Show("Some files could not be cleaned up:\n\n" + cleanupError + "\n\nCleanup skipped sectors or companion files that appeared after the scan:\n\n" + cleanupSkipped, "Cleanup incomplete", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 			else if (cleanupError != null)
 				MessageBox.Show("Some files could not be cleaned up:\n\n" + cleanupError, "Cleanup incomplete", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 			else if (cleanupSkipped != null)
-				MessageBox.Show("Cleanup skipped sectors that appeared after the scan:\n\n" + cleanupSkipped, "Cleanup skipped", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+				MessageBox.Show("Cleanup skipped sectors or companion files that appeared after the scan:\n\n" + cleanupSkipped, "Cleanup skipped", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 			else
 				MessageBox.Show("Area cleaned up.","Done",MessageBoxButtons.OK,MessageBoxIcon.Information);
 		}
@@ -24556,6 +24575,32 @@ namespace ToEE_World_Builder
 		{
 			get { return Helper.InteropPollingEnabled; }
 			set { Helper.InteropPollingEnabled = value; }
+		}
+
+		// Returns true if the path exists. Returns false with error == null only
+		// when the filesystem confirms the path is absent; metadata/access errors
+		// return false with error set so callers do not treat them as absence.
+		private static bool ProbeBridgePath(string path, out string error)
+		{
+			error = null;
+			try
+			{
+				File.GetAttributes(path);
+				return true;
+			}
+			catch (FileNotFoundException)
+			{
+				return false;
+			}
+			catch (DirectoryNotFoundException)
+			{
+				return false;
+			}
+			catch (Exception ex)
+			{
+				error = ex.Message;
+				return false;
+			}
 		}
 
 		private static bool TryReadBridgeFingerprint(string path, out DateTime writeTime, out long length, out string contentHash)
