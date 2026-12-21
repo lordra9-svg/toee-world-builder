@@ -112,6 +112,13 @@ namespace ToEE_World_Builder
 			base.Dispose( disposing );
 		}
 
+		protected override void OnFormClosed(FormClosedEventArgs e)
+		{
+			tmrPND.Stop();
+			ClearPendingBridgeCommand();
+			base.OnFormClosed(e);
+		}
+
 		#region Windows Form Designer generated code
 		/// <summary>
 		/// Required method for Designer support - do not modify
