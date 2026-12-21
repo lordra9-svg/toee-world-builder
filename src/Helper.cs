@@ -785,9 +785,29 @@ namespace ToEE_World_Builder
                 w_sec.Write((byte)0);
         }
 
+        public static bool TryParseSectorId(string sectorName, out uint sectorId)
+        {
+            sectorId = 0;
+            long parsed;
+            if (string.IsNullOrEmpty(sectorName) || !long.TryParse(sectorName, out parsed))
+                return false;
+            if (parsed < int.MinValue || parsed > uint.MaxValue)
+                return false;
+            sectorId = unchecked((uint)parsed);
+            return true;
+        }
+
+        private static string GetSectorHexId(string sectorName)
+        {
+            uint sectorId;
+            if (!TryParseSectorId(sectorName, out sectorId))
+                throw new FormatException("Invalid sector id: " + sectorName);
+            return sectorId.ToString("X").PadLeft(8, '0');
+        }
+
         public static void SEC_GetXY(string sectorName, ref int X, ref int Y)
         {
-            string sectorNameX = int.Parse(sectorName).ToString("X").PadLeft(8, '0');
+            string sectorNameX = GetSectorHexId(sectorName);
             string sectorX = sectorNameX.Substring(0, 2);
             string sectorY = sectorNameX.Substring(6, 2);
 
@@ -801,7 +821,7 @@ namespace ToEE_World_Builder
         // maxX and maxY... sorry
         public static void Sec_GetMinMax(string sectorName, ref int minX, ref int maxX, ref int minY, ref int maxY)
         {
-            string sectorNameX = int.Parse(sectorName).ToString("X").PadLeft(8, '0');
+            string sectorNameX = GetSectorHexId(sectorName);
             string sectorX = sectorNameX.Substring(0, 2);
             string sectorY = sectorNameX.Substring(6, 2);
 

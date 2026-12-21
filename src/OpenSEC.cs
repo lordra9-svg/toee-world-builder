@@ -149,8 +149,8 @@ namespace ToEE_World_Builder
 			foreach (string sec in secs)
 			{
 				string sec_name = Path.GetFileNameWithoutExtension(sec);
-				int sec_id;
-				if (!int.TryParse(sec_name, out sec_id))
+				uint sec_id;
+				if (!Helper.TryParseSectorId(sec_name, out sec_id))
 					continue;
 
 				Helper.SEC_GetXY(sec_name, ref X, ref Y);
