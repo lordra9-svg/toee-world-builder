@@ -24904,7 +24904,7 @@ namespace ToEE_World_Builder
 			// private file so another poller cannot take it from the mailbox.
 			string deferredClaimPath = TakeReadyDeferredWaypointClaim();
 			if (deferredClaimPath != null)
-				ProcessClaimedBridgeMessage(deferredClaimPath, true);
+				ProcessClaimedBridgeMessage(deferredClaimPath, true, null);
 
 			if (!File.Exists(Helper.InteropPath))
 				return;
@@ -24939,10 +24939,10 @@ namespace ToEE_World_Builder
 				return;
 			}
 
-			ProcessClaimedBridgeMessage(claimPath, false);
+			ProcessClaimedBridgeMessage(claimPath, false, preview_arr[0]);
 		}
 
-		private void ProcessClaimedBridgeMessage(string claimPath, bool fromDeferredWaypoint)
+		private void ProcessClaimedBridgeMessage(string claimPath, bool fromDeferredWaypoint, string initialCommand)
 		{
 			string wbl_data = "";
 			bool claimReadable = true;
@@ -24959,10 +24959,15 @@ namespace ToEE_World_Builder
 			}
 			if (!claimReadable)
 			{
-				// Keep a deferred waypoint claim in place so it retains its FIFO
+				// Keep a waypoint claim in the waypoint queue so it retains its FIFO
 				// position and its object binding until a later read succeeds.
 				if (!fromDeferredWaypoint)
-					RestoreBridgeClaim(claimPath);
+				{
+					if (initialCommand == "WAYLOC" || initialCommand == "WAYLOCR")
+						DeferWaypointBridgeClaim(claimPath, initialCommand == "WAYLOCR", "A ToEE-to-WB Bridge waypoint command could not be read immediately. The private claim is retained in submission order and will be retried after any earlier waypoint commands.");
+					else
+						RestoreBridgeClaim(claimPath);
+				}
 				return;
 			}
 			if (string.IsNullOrEmpty(wbl_data))
