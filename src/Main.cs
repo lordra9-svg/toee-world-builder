@@ -24683,6 +24683,7 @@ namespace ToEE_World_Builder
 		}
 
 		private ArrayList PENDING_BRIDGE_CLAIM_PATHS = new ArrayList();
+		private ArrayList PENDING_BRIDGE_RESTORE_PATHS = new ArrayList();
 
 		private bool IsMainBridgeCommand(string command)
 		{
@@ -24707,7 +24708,21 @@ namespace ToEE_World_Builder
 		{
 			string preservedPath = TryRestoreClaimedBridgeFile(claimPath);
 			if (preservedPath != null)
-				MessageBox.Show("A pending ToEE-to-WB Bridge message could not be returned to the mailbox. It was preserved at:\n\n" + preservedPath + "\n\nThe mailbox is occupied by another file or could not be updated. Return the preserved file to:\n\n" + Helper.InteropPath + "\n\nwhen the mailbox path is available.", "Bridge cleanup warning", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+			{
+				if (!PENDING_BRIDGE_RESTORE_PATHS.Contains(claimPath))
+					PENDING_BRIDGE_RESTORE_PATHS.Add(claimPath);
+				MessageBox.Show("A pending ToEE-to-WB Bridge message could not be returned to the mailbox immediately. It was preserved at:\n\n" + preservedPath + "\n\nThe mailbox is occupied by another file or could not be updated. World Builder will return the preserved file to:\n\n" + Helper.InteropPath + "\n\nautomatically once the mailbox path is available.", "Bridge cleanup warning", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+			}
+		}
+
+		private void RetryPendingBridgeRestores()
+		{
+			for (int i = PENDING_BRIDGE_RESTORE_PATHS.Count - 1; i >= 0; i--)
+			{
+				string pendingRestore = (string)PENDING_BRIDGE_RESTORE_PATHS[i];
+				if (TryRestoreClaimedBridgeFile(pendingRestore) == null)
+					PENDING_BRIDGE_RESTORE_PATHS.RemoveAt(i);
+			}
 		}
 
 		private void PreserveInvalidBridgeClaim(string claimPath, string reason)
@@ -24880,6 +24895,7 @@ namespace ToEE_World_Builder
 			// Retry cleanup of previously handled claims without blocking the
 			// current mailbox contents.
 			RetryPendingBridgeClaimCleanup();
+			RetryPendingBridgeRestores();
 
 			if (!INTEROP_POLLING_ENABLED)
 				return;
