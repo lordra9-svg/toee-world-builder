@@ -12675,8 +12675,9 @@ namespace ToEE_World_Builder
 			Application.Run(new Worlded());
 		}
 
-		private static bool IsValidSarcFile(string path, out string error)
+		private static bool IsValidSarcFile(string path, out bool readFailed, out string error)
 		{
+			readFailed = false;
 			error = null;
 			try
 			{
@@ -12721,6 +12722,7 @@ namespace ToEE_World_Builder
 			}
 			catch (Exception ex)
 			{
+				readFailed = true;
 				error = ex.Message;
 				return false;
 			}
@@ -12762,16 +12764,21 @@ namespace ToEE_World_Builder
 					bool appExists = ProbeSarcFileExists(appSarc, out probeError);
 					if (probeError != null)
 						throw new IOException("Could not inspect the install-directory SARC file: " + probeError);
-					string existingError;
-					if (appExists && IsValidSarcFile(appSarc, out existingError))
+					string existingError = null;
+					bool appReadFailed = false;
+					if (appExists && IsValidSarcFile(appSarc, out appReadFailed, out existingError))
 						return true;
+					if (appExists && appReadFailed)
+						throw new IOException("Could not read the install-directory SARC file: " + existingError);
 					string validationError;
-					if (!IsValidSarcFile(launchSarc, out validationError))
-						throw new IOException(validationError);
+					bool launchReadFailed;
+					if (!IsValidSarcFile(launchSarc, out launchReadFailed, out validationError))
+						throw new IOException((launchReadFailed ? "Could not read the launch-directory SARC file: " : "") + validationError);
 					tempPath = Helper.GetSiblingTempPath(appSarc, ".tmp");
 					File.Copy(launchSarc, tempPath, false);
-					if (!IsValidSarcFile(tempPath, out validationError))
-						throw new IOException("The copied SARC file is incomplete: " + validationError);
+					bool tempReadFailed;
+					if (!IsValidSarcFile(tempPath, out tempReadFailed, out validationError))
+						throw new IOException((tempReadFailed ? "Could not read the copied SARC file: " : "The copied SARC file is incomplete: ") + validationError);
 					if (appExists)
 						File.Delete(appSarc);
 					File.Move(tempPath, appSarc);
