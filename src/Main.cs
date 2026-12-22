@@ -24949,6 +24949,7 @@ namespace ToEE_World_Builder
 		}
 
 		private ArrayList DEFERRED_WAYPOINT_CLAIMS = new ArrayList();
+		private ArrayList DEFERRED_MAIN_CLAIMS = new ArrayList();
 		private bool BRIDGE_DISPATCH_SUSPENDED = false;
 		private int WAYPOINT_ROUTE_VERSION = 0;
 
@@ -24978,6 +24979,18 @@ namespace ToEE_World_Builder
 			deferred.CommandProvidesRotation = commandProvidesRotation;
 			DEFERRED_WAYPOINT_CLAIMS.Add(deferred);
 			MessageBox.Show(notice, "Bridge command deferred", MessageBoxButtons.OK, MessageBoxIcon.Information);
+		}
+
+		private void RemoveDeferredMainClaim(string claimPath)
+		{
+			for (int i = 0; i < DEFERRED_MAIN_CLAIMS.Count; i++)
+			{
+				if (string.Equals((string)DEFERRED_MAIN_CLAIMS[i], claimPath, StringComparison.Ordinal))
+				{
+					DEFERRED_MAIN_CLAIMS.RemoveAt(i);
+					return;
+				}
+			}
 		}
 
 		private void RemoveDeferredWaypointClaim(string claimPath)
@@ -25061,11 +25074,27 @@ namespace ToEE_World_Builder
 			if (!INTEROP_POLLING_ENABLED)
 				return;
 
+			// Retry the oldest unread private Main claim before consuming any newer
+			// mailbox command, so an older edit cannot be applied after a newer one.
+			if (DEFERRED_MAIN_CLAIMS.Count > 0)
+			{
+				string deferredMainPath = (string)DEFERRED_MAIN_CLAIMS[0];
+				string deferredMainProbeError;
+				if (!ProbeBridgePath(deferredMainPath, out deferredMainProbeError))
+				{
+					if (deferredMainProbeError == null)
+						DEFERRED_MAIN_CLAIMS.RemoveAt(0);
+					return;
+				}
+				ProcessClaimedBridgeMessage(deferredMainPath, false, null, true);
+				return;
+			}
+
 			// Apply the oldest ready deferred waypoint claim directly from its
 			// private file so another poller cannot take it from the mailbox.
 			string deferredClaimPath = TakeReadyDeferredWaypointClaim();
 			if (deferredClaimPath != null)
-				ProcessClaimedBridgeMessage(deferredClaimPath, true, null);
+				ProcessClaimedBridgeMessage(deferredClaimPath, true, null, false);
 
 			if (!File.Exists(Helper.InteropPath))
 				return;
@@ -25100,10 +25129,10 @@ namespace ToEE_World_Builder
 				return;
 			}
 
-			ProcessClaimedBridgeMessage(claimPath, false, preview_arr[0]);
+			ProcessClaimedBridgeMessage(claimPath, false, preview_arr[0], false);
 		}
 
-		private void ProcessClaimedBridgeMessage(string claimPath, bool fromDeferredWaypoint, string initialCommand)
+		private void ProcessClaimedBridgeMessage(string claimPath, bool fromDeferredWaypoint, string initialCommand, bool fromDeferredMain)
 		{
 			string wbl_data = "";
 			bool claimReadable = true;
@@ -25122,15 +25151,17 @@ namespace ToEE_World_Builder
 			{
 				// Keep a waypoint claim in the waypoint queue so it retains its FIFO
 				// position and its object binding until a later read succeeds.
-				if (!fromDeferredWaypoint)
+				if (!fromDeferredWaypoint && !fromDeferredMain)
 				{
 					if (initialCommand == "WAYLOC" || initialCommand == "WAYLOCR")
 						DeferWaypointBridgeClaim(claimPath, true, "A ToEE-to-WB Bridge waypoint command could not be read immediately. The private claim is retained in submission order and will be retried after any earlier waypoint commands.");
-					else
-						RestoreBridgeClaim(claimPath);
+					else if (!DEFERRED_MAIN_CLAIMS.Contains(claimPath))
+						DEFERRED_MAIN_CLAIMS.Add(claimPath);
 				}
 				return;
 			}
+			if (fromDeferredMain)
+				RemoveDeferredMainClaim(claimPath);
 			if (string.IsNullOrEmpty(wbl_data))
 			{
 				PreserveInvalidBridgeClaim(claimPath, "The message is empty.");
