@@ -905,6 +905,15 @@ namespace ToEE_World_Builder
         private void tmrLGT_Tick(object sender, EventArgs e)
         {
             // v2.0.0: Interoperability with ToEE console support
+            if (Helper.InteropPollingEnabled)
+            {
+                bool interopExists;
+                string interopProbeError;
+                if (!Helper.TryProbeInteropFile(Helper.InteropPath, out interopExists, out interopProbeError))
+                    return;
+                if (!interopExists && pendingBridgeMessage != null)
+                    ClearPendingBridgeCommand();
+            }
             if (Helper.InteropPollingEnabled && File.Exists(Helper.InteropPath))
             {
                 string wbl_data = "";

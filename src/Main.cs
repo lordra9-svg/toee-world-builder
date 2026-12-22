@@ -12688,24 +12688,34 @@ namespace ToEE_World_Builder
 					string line;
 					while ((line = sr.ReadLine()) != null)
 					{
-						string trimmed = line.Trim();
-						if (trimmed.Length == 0 || trimmed.StartsWith("//"))
-							continue;
-						if (trimmed == "[END INTERNAL PATCH]")
+						if (line == "[END INTERNAL PATCH]")
 						{
 							foundEnd = true;
 							break;
 						}
-						if (trimmed.StartsWith("SARC="))
+						if (line.Trim().Length == 0)
+							continue;
+						if (line.Length < 2)
 						{
-							uint parsed;
-							if (!uint.TryParse(trimmed.Substring(5), out parsed))
-							{
-								error = "The SARC file contains an invalid SARC value.";
-								return false;
-							}
-							foundSarc = true;
+							error = "The SARC file contains a malformed line.";
+							return false;
 						}
+						if (line.Substring(0, 2) == "//")
+							continue;
+						string[] parts = line.Split('=');
+						if (parts.Length < 2)
+						{
+							error = "The SARC file contains a malformed entry.";
+							return false;
+						}
+						uint parsed;
+						if (!uint.TryParse(parts[1], out parsed))
+						{
+							error = "The SARC file contains an invalid SARC value.";
+							return false;
+						}
+						if (parts[0] == "SARC")
+							foundSarc = true;
 					}
 				}
 				if (!foundEnd)
@@ -12727,7 +12737,6 @@ namespace ToEE_World_Builder
 				return false;
 			}
 		}
-
 		private static bool ProbeSarcFileExists(string path, out string error)
 		{
 			error = null;

@@ -94,6 +94,21 @@ namespace ToEE_World_Builder
         public static bool InteropDeleteWarningShown = false;
         public static Hashtable InteropDeleteRetryAfterByPath = new Hashtable(StringComparer.OrdinalIgnoreCase);
 
+        public static bool TryProbeInteropFile(string path, out bool exists, out string error)
+        {
+            exists = false;
+            error = null;
+            try
+            {
+                File.GetAttributes(path);
+                exists = true;
+                return true;
+            }
+            catch (FileNotFoundException) { return true; }
+            catch (DirectoryNotFoundException) { return true; }
+            catch (Exception ex) { error = ex.Message; return false; }
+        }
+
         public static bool TryDeleteInteropFile()
         {
             return TryDeleteInteropFile(InteropPath);
