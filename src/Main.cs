@@ -18849,7 +18849,16 @@ namespace ToEE_World_Builder
 			else
 			{
 				long standardMarker = 4L + approxPos + 4096L * 16L;
-				if (standardMarker >= 0 && standardMarker + 8 <= len && HasSectorMarkerBytes(data, (int)standardMarker))
+				bool standardAccepted = false;
+				if (standardMarker >= 0 && standardMarker + 48 + 4 <= len && HasSectorMarkerBytes(data, (int)standardMarker))
+				{
+					byte[] standardArea = new byte[48];
+					Array.Copy(data, (int)standardMarker, standardArea, 0, 48);
+					if (IsSectorUnknownArea(standardArea)
+						&& HasValidSectorObjectSection(data, (int)standardMarker + 48, len))
+						standardAccepted = true;
+				}
+				if (standardAccepted)
 				{
 					markerOffset = (int)standardMarker;
 					tileStart = 4 + (int)approxPos;
@@ -22487,13 +22496,19 @@ namespace ToEE_World_Builder
 								// Prefer the exact marker position implied by the standard
 								// light count + light records + tile layout. This avoids
 								// accepting marker-shaped bytes inside tile data.
-								if (standardMarkerOffset >= 0 && standardMarkerOffset + 8 <= fileLength)
+								if (standardMarkerOffset >= 0 && standardMarkerOffset + 48 + 4 <= fileLength)
 								{
 									r_sec.BaseStream.Seek(standardMarkerOffset, SeekOrigin.Begin);
 									if (r_sec.ReadUInt64() == 0xAA000400000001)
 									{
-										marker_found = true;
-										real_pos = approx_pos;
+										r_sec.BaseStream.Seek(standardMarkerOffset, SeekOrigin.Begin);
+										byte[] standardArea = r_sec.ReadBytes(48);
+										if (IsSectorUnknownArea(standardArea)
+											&& HasValidSectorObjectSection(sectorStream, standardMarkerOffset + 48, fileLength))
+										{
+											marker_found = true;
+											real_pos = approx_pos;
+										}
 									}
 								}
 
