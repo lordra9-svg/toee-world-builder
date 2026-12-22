@@ -12668,22 +12668,120 @@ namespace ToEE_World_Builder
 
             // Adopt an existing launch-directory SARC allocator before startup can
             // create a fresh default in the install directory.
-            try
-            {
-                string launchSarc = Path.Combine(launchDir, "ToEE World Builder.sar");
-                string appSarc = Path.Combine(appDir, "ToEE World Builder.sar");
-                if (!string.Equals(Path.GetFullPath(launchDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), Path.GetFullPath(appDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), StringComparison.OrdinalIgnoreCase)
-                    && !File.Exists(appSarc) && File.Exists(launchSarc))
-                {
-                    File.Copy(launchSarc, appSarc, false);
-                }
-            }
-            catch (Exception)
-            {
-            }
+            if (!EnsureSarcAllocatorAdopted(launchDir, appDir))
+                return;
 
             Application.EnableVisualStyles();
 			Application.Run(new Worlded());
+		}
+
+		private static bool IsValidSarcFile(string path, out string error)
+		{
+			error = null;
+			try
+			{
+				bool foundEnd = false;
+				bool foundSarc = false;
+				using (StreamReader sr = new StreamReader(path))
+				{
+					string line;
+					while ((line = sr.ReadLine()) != null)
+					{
+						string trimmed = line.Trim();
+						if (trimmed.Length == 0 || trimmed.StartsWith("//"))
+							continue;
+						if (trimmed == "[END INTERNAL PATCH]")
+						{
+							foundEnd = true;
+							break;
+						}
+						if (trimmed.StartsWith("SARC="))
+						{
+							uint parsed;
+							if (!uint.TryParse(trimmed.Substring(5), out parsed))
+							{
+								error = "The SARC file contains an invalid SARC value.";
+								return false;
+							}
+							foundSarc = true;
+						}
+					}
+				}
+				if (!foundEnd)
+				{
+					error = "The SARC file is missing its end marker.";
+					return false;
+				}
+				if (!foundSarc)
+				{
+					error = "The SARC file has no SARC allocation entry.";
+					return false;
+				}
+				return true;
+			}
+			catch (Exception ex)
+			{
+				error = ex.Message;
+				return false;
+			}
+		}
+
+		private static bool EnsureSarcAllocatorAdopted(string launchDir, string appDir)
+		{
+			try
+			{
+				string launchFull = Path.GetFullPath(launchDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+				string appFull = Path.GetFullPath(appDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+				if (string.Equals(launchFull, appFull, StringComparison.OrdinalIgnoreCase))
+					return true;
+				string launchSarc = Path.Combine(launchDir, "ToEE World Builder.sar");
+				string appSarc = Path.Combine(appDir, "ToEE World Builder.sar");
+				if (!File.Exists(launchSarc))
+					return true;
+				string existingError;
+				if (File.Exists(appSarc) && IsValidSarcFile(appSarc, out existingError))
+					return true;
+
+				while (true)
+				{
+					string tempPath = null;
+					try
+					{
+						string validationError;
+						if (!IsValidSarcFile(launchSarc, out validationError))
+							throw new IOException(validationError);
+						tempPath = Helper.GetSiblingTempPath(appSarc, ".tmp");
+						File.Copy(launchSarc, tempPath, false);
+						if (!IsValidSarcFile(tempPath, out validationError))
+							throw new IOException("The copied SARC file is incomplete: " + validationError);
+						if (File.Exists(appSarc))
+							File.Delete(appSarc);
+						File.Move(tempPath, appSarc);
+						return true;
+					}
+					catch (Exception ex)
+					{
+						if (tempPath != null)
+						{
+							try { File.Delete(tempPath); }
+							catch (Exception) { }
+						}
+						DialogResult choice = MessageBox.Show(
+							"The SARC allocator from the launch directory could not be adopted:\n\n" +
+							launchSarc + "\n\n" + ex.Message +
+							"\n\nChoose Retry to try the atomic copy again. Choose Cancel to stop startup without creating a default SARC=5729 allocator in the install directory.",
+							"SARC allocator adoption failed",
+							MessageBoxButtons.RetryCancel,
+							MessageBoxIcon.Warning);
+						if (choice != DialogResult.Retry)
+							return false;
+					}
+				}
+			}
+			catch (Exception)
+			{
+				return false;
+			}
 		}
 
 		#region Debug stuff
@@ -24982,7 +25080,7 @@ namespace ToEE_World_Builder
 				if (!fromDeferredWaypoint)
 				{
 					if (initialCommand == "WAYLOC" || initialCommand == "WAYLOCR")
-						DeferWaypointBridgeClaim(claimPath, initialCommand == "WAYLOCR", "A ToEE-to-WB Bridge waypoint command could not be read immediately. The private claim is retained in submission order and will be retried after any earlier waypoint commands.");
+						DeferWaypointBridgeClaim(claimPath, true, "A ToEE-to-WB Bridge waypoint command could not be read immediately. The private claim is retained in submission order and will be retried after any earlier waypoint commands.");
 					else
 						RestoreBridgeClaim(claimPath);
 				}
