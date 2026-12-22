@@ -12662,7 +12662,25 @@ namespace ToEE_World_Builder
 	    {
             // Resolve all relative data paths (protos.tab, Sectors\, Mobiles\, ...)
             // against the install directory regardless of how the app was launched.
-            Directory.SetCurrentDirectory(Path.GetDirectoryName(Application.ExecutablePath));
+            string launchDir = Directory.GetCurrentDirectory();
+            string appDir = Path.GetDirectoryName(Application.ExecutablePath);
+            Directory.SetCurrentDirectory(appDir);
+
+            // Adopt an existing launch-directory SARC allocator before startup can
+            // create a fresh default in the install directory.
+            try
+            {
+                string launchSarc = Path.Combine(launchDir, "ToEE World Builder.sar");
+                string appSarc = Path.Combine(appDir, "ToEE World Builder.sar");
+                if (!string.Equals(Path.GetFullPath(launchDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), Path.GetFullPath(appDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), StringComparison.OrdinalIgnoreCase)
+                    && !File.Exists(appSarc) && File.Exists(launchSarc))
+                {
+                    File.Copy(launchSarc, appSarc, false);
+                }
+            }
+            catch (Exception)
+            {
+            }
 
             Application.EnableVisualStyles();
 			Application.Run(new Worlded());
@@ -24980,6 +24998,11 @@ namespace ToEE_World_Builder
 			if (wbl_data_arr.Length == 0)
 			{
 				PreserveInvalidBridgeClaim(claimPath, "The message has no command operands.");
+				return;
+			}
+			if (fromDeferredWaypoint && wbl_data_arr[0] != "WAYLOC" && wbl_data_arr[0] != "WAYLOCR")
+			{
+				RestoreBridgeClaim(claimPath);
 				return;
 			}
 			bool recognizedBridgeCommand = true;
