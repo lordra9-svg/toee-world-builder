@@ -12753,62 +12753,78 @@ namespace ToEE_World_Builder
 		private static bool EnsureSarcAllocatorAdopted(string launchDir, string appDir)
 		{
 			string launchSarc = launchDir;
-			while (true)
+			using (Mutex allocatorLock = new Mutex(false, "ToEE World Builder SARC Allocator"))
 			{
-				string tempPath = null;
-				try
+				while (true)
 				{
-					string launchFull = Path.GetFullPath(launchDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-					string appFull = Path.GetFullPath(appDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-					if (string.Equals(launchFull, appFull, StringComparison.OrdinalIgnoreCase))
-						return true;
-					launchSarc = Path.Combine(launchDir, "ToEE World Builder.sar");
-					string appSarc = Path.Combine(appDir, "ToEE World Builder.sar");
-					string probeError;
-					bool launchExists = ProbeSarcFileExists(launchSarc, out probeError);
-					if (probeError != null)
-						throw new IOException("Could not inspect the launch-directory SARC file: " + probeError);
-					if (!launchExists)
-						return true;
-					bool appExists = ProbeSarcFileExists(appSarc, out probeError);
-					if (probeError != null)
-						throw new IOException("Could not inspect the install-directory SARC file: " + probeError);
-					string existingError = null;
-					bool appReadFailed = false;
-					if (appExists && IsValidSarcFile(appSarc, out appReadFailed, out existingError))
-						return true;
-					if (appExists && appReadFailed)
-						throw new IOException("Could not read the install-directory SARC file: " + existingError);
-					string validationError;
-					bool launchReadFailed;
-					if (!IsValidSarcFile(launchSarc, out launchReadFailed, out validationError))
-						throw new IOException((launchReadFailed ? "Could not read the launch-directory SARC file: " : "") + validationError);
-					tempPath = Helper.GetSiblingTempPath(appSarc, ".tmp");
-					File.Copy(launchSarc, tempPath, false);
-					bool tempReadFailed;
-					if (!IsValidSarcFile(tempPath, out tempReadFailed, out validationError))
-						throw new IOException((tempReadFailed ? "Could not read the copied SARC file: " : "The copied SARC file is incomplete: ") + validationError);
-					if (appExists)
-						File.Delete(appSarc);
-					File.Move(tempPath, appSarc);
-					return true;
-				}
-				catch (Exception ex)
-				{
-					if (tempPath != null)
+					string tempPath = null;
+					bool lockTaken = false;
+					try
 					{
-						try { File.Delete(tempPath); }
-						catch (Exception) { }
+						try { lockTaken = allocatorLock.WaitOne(); }
+						catch (AbandonedMutexException) { lockTaken = true; }
+						string launchFull = Path.GetFullPath(launchDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+						string appFull = Path.GetFullPath(appDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+						if (string.Equals(launchFull, appFull, StringComparison.OrdinalIgnoreCase))
+							return true;
+						launchSarc = Path.Combine(launchDir, "ToEE World Builder.sar");
+						string appSarc = Path.Combine(appDir, "ToEE World Builder.sar");
+						string probeError;
+						bool launchExists = ProbeSarcFileExists(launchSarc, out probeError);
+						if (probeError != null)
+							throw new IOException("Could not inspect the launch-directory SARC file: " + probeError);
+						if (!launchExists)
+							return true;
+						bool appExists = ProbeSarcFileExists(appSarc, out probeError);
+						if (probeError != null)
+							throw new IOException("Could not inspect the install-directory SARC file: " + probeError);
+						string existingError = null;
+						bool appReadFailed = false;
+						if (appExists && IsValidSarcFile(appSarc, out appReadFailed, out existingError))
+							return true;
+						if (appExists && appReadFailed)
+							throw new IOException("Could not read the install-directory SARC file: " + existingError);
+						string validationError;
+						bool launchReadFailed;
+						if (!IsValidSarcFile(launchSarc, out launchReadFailed, out validationError))
+							throw new IOException((launchReadFailed ? "Could not read the launch-directory SARC file: " : "") + validationError);
+						tempPath = Helper.GetSiblingTempPath(appSarc, ".tmp");
+						File.Copy(launchSarc, tempPath, false);
+						bool tempReadFailed;
+						if (!IsValidSarcFile(tempPath, out tempReadFailed, out validationError))
+							throw new IOException((tempReadFailed ? "Could not read the copied SARC file: " : "The copied SARC file is incomplete: ") + validationError);
+						if (appExists)
+							File.Delete(appSarc);
+						File.Move(tempPath, appSarc);
+						return true;
 					}
-					DialogResult choice = MessageBox.Show(
-						"The SARC allocator from the launch directory could not be adopted:\n\n" +
-						launchSarc + "\n\n" + ex.Message +
-						"\n\nChoose Retry to try the atomic copy again. Choose Cancel to stop startup without creating a default SARC=5729 allocator in the install directory.",
-						"SARC allocator adoption failed",
-						MessageBoxButtons.RetryCancel,
-						MessageBoxIcon.Warning);
-					if (choice != DialogResult.Retry)
-						return false;
+					catch (Exception ex)
+					{
+						if (tempPath != null)
+						{
+							try { File.Delete(tempPath); }
+							catch (Exception) { }
+						}
+						if (lockTaken)
+						{
+							allocatorLock.ReleaseMutex();
+							lockTaken = false;
+						}
+						DialogResult choice = MessageBox.Show(
+							"The SARC allocator from the launch directory could not be adopted:\n\n" +
+							launchSarc + "\n\n" + ex.Message +
+							"\n\nChoose Retry to try the atomic copy again. Choose Cancel to stop startup without creating a default SARC=5729 allocator in the install directory.",
+							"SARC allocator adoption failed",
+							MessageBoxButtons.RetryCancel,
+							MessageBoxIcon.Warning);
+						if (choice != DialogResult.Retry)
+							return false;
+					}
+					finally
+					{
+						if (lockTaken)
+							allocatorLock.ReleaseMutex();
+					}
 				}
 			}
 		}
