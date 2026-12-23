@@ -97,6 +97,7 @@ namespace ToEE_World_Builder
         // Other editors keep their pending binding while the mailbox is
         // temporarily absent because Main is about to restore one of these.
         public static int InteropRestorePendingCount = 0;
+        public static bool InteropRestoreAwaitingConsumption = false;
         private static long InteropMailboxConsumedVersion = 0;
 
         public static long GetInteropMailboxConsumedVersion()
@@ -136,7 +137,10 @@ namespace ToEE_World_Builder
                 File.Delete(path);
                 InteropDeleteRetryAfterByPath.Remove(path);
                 if (string.Equals(path, InteropPath, StringComparison.OrdinalIgnoreCase))
+                {
                     InteropMailboxConsumedVersion++;
+                    InteropRestoreAwaitingConsumption = false;
+                }
                 return true;
             }
             catch (Exception ex)

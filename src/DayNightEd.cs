@@ -40,7 +40,7 @@ namespace ToEE_World_Builder
         private ArrayList nxd_nodes = new ArrayList();
         private int nxdDocumentGeneration = 0;
         private string pendingBridgeMessage = null;
-        private string pendingBridgeTargetKey = null;
+        private Hashtable bridgeCommandTargets = new Hashtable(StringComparer.Ordinal);
 
         private NXD LoadNode(BinaryReader br)
         {
@@ -253,21 +253,22 @@ namespace ToEE_World_Builder
         private bool TryBindBridgeCommand(string message)
         {
             string targetKey = GetBridgeTargetKey();
-            if (pendingBridgeMessage == null || !string.Equals(pendingBridgeMessage, message, StringComparison.Ordinal))
+            string boundTarget = bridgeCommandTargets[message] as string;
+            if (boundTarget == null)
             {
+                bridgeCommandTargets[message] = targetKey;
                 pendingBridgeMessage = message;
-                pendingBridgeTargetKey = targetKey;
                 return true;
             }
-            if (string.Equals(pendingBridgeTargetKey, targetKey, StringComparison.Ordinal))
+            pendingBridgeMessage = message;
+            if (string.Equals(boundTarget, targetKey, StringComparison.Ordinal))
                 return true;
 
-            string pendingMessage = pendingBridgeMessage;
             string preserveError;
             bool mailboxChanged;
-            string preservedPath = Helper.PreserveInteropFile(pendingMessage, out preserveError, out mailboxChanged);
+            string preservedPath = Helper.PreserveInteropFile(message, out preserveError, out mailboxChanged);
+            bridgeCommandTargets.Remove(message);
             pendingBridgeMessage = null;
-            pendingBridgeTargetKey = null;
             if (preservedPath != null)
                 MessageBox.Show("A pending ToEE-to-WB Bridge command was not applied because the active transition target changed before the mailbox file could be cleared.\n\nThe command was preserved outside the polling mailbox at:\n\n" + preservedPath, "Bridge command preserved", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             else if (!mailboxChanged)
@@ -280,8 +281,15 @@ namespace ToEE_World_Builder
 
         private void ClearPendingBridgeCommand()
         {
+            if (pendingBridgeMessage != null)
+                bridgeCommandTargets.Remove(pendingBridgeMessage);
             pendingBridgeMessage = null;
-            pendingBridgeTargetKey = null;
+        }
+
+        private void ClearAllPendingBridgeCommands()
+        {
+            bridgeCommandTargets.Clear();
+            pendingBridgeMessage = null;
         }
 
         private void tmrDNE_Tick(object sender, EventArgs e)
@@ -293,9 +301,14 @@ namespace ToEE_World_Builder
                 string interopProbeError;
                 if (!Helper.TryProbeInteropFile(Helper.InteropPath, out interopExists, out interopProbeError))
                     return;
-                if (!interopExists && pendingBridgeMessage != null && Helper.InteropRestorePendingCount == 0)
-                    ClearPendingBridgeCommand();
+                if (!interopExists && Helper.InteropRestorePendingCount == 0)
+                    ClearAllPendingBridgeCommands();
             }
+            // While Main holds older queued restores and is not currently
+            // presenting the next one in the mailbox, a fresh publication must
+            // wait so it cannot overtake those older commands.
+            if (Helper.InteropPollingEnabled && Helper.InteropRestorePendingCount > 0 && !Helper.InteropRestoreAwaitingConsumption)
+                return;
             if (Helper.InteropPollingEnabled && File.Exists(Helper.InteropPath))
             {
                 string wbl_data = "";
