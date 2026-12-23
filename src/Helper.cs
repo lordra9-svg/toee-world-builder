@@ -140,16 +140,26 @@ namespace ToEE_World_Builder
         }
 
         // Build a short fixed-length sibling path so staging, backup, and claim
-        // names stay within the target path length even in deep directories.
+        // names stay within the legacy framework path budget, including the extension.
         public static string GetSiblingTempPath(string targetPath, string extension)
         {
             string directory = Path.GetDirectoryName(targetPath);
             if (string.IsNullOrEmpty(directory))
                 directory = ".";
+            string fullDirectory = Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (fullDirectory.Length == 0)
+                fullDirectory = Path.DirectorySeparatorChar.ToString();
+            int maxPathLength = 259; // legacy .NET Framework limit leaves room for the terminating null
+            int separatorLength = fullDirectory.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal) ? 0 : 1;
+            int availableForName = maxPathLength - (fullDirectory.Length + separatorLength);
+            int maxTokenLength = availableForName - extension.Length;
+            if (maxTokenLength < 1)
+                throw new IOException("Could not allocate a temporary sibling path for '" + targetPath + "'.");
+            int tokenLength = Math.Min(8, maxTokenLength);
             for (int attempt = 0; attempt < 1000; attempt++)
             {
-                string token = Guid.NewGuid().ToString("N").Substring(0, 8);
-                string candidate = Path.Combine(directory, token + extension);
+                string token = Guid.NewGuid().ToString("N").Substring(0, tokenLength);
+                string candidate = Path.Combine(fullDirectory, token + extension);
                 if (!File.Exists(candidate) && !Directory.Exists(candidate))
                     return candidate;
             }
