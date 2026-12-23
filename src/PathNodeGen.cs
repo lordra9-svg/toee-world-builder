@@ -82,8 +82,8 @@ namespace ToEE_World_Builder
         private ToolStripMenuItem experimentalToolStripMenuItem;
         private IContainer components;
         private int pndDocumentGeneration = 0;
-        private string pendingBridgeMessage = null;
-        private Hashtable bridgeCommandTargets = new Hashtable(StringComparer.Ordinal);
+        private string pendingBridgePublicationKey = null;
+        private BridgePublicationTracker bridgeCommandTracker = new BridgePublicationTracker();
 
 		public PathNodeGen()
 		{
@@ -1248,25 +1248,19 @@ namespace ToEE_World_Builder
             return pndDocumentGeneration.ToString();
         }
 
-        private bool TryBindBridgeCommand(string message)
+        private bool TryBindBridgeCommand(string message, string publicationKey)
         {
             string targetKey = GetBridgeTargetKey();
-            string boundTarget = bridgeCommandTargets[message] as string;
-            if (boundTarget == null)
-            {
-                bridgeCommandTargets[message] = targetKey;
-                pendingBridgeMessage = message;
-                return true;
-            }
-            pendingBridgeMessage = message;
-            if (string.Equals(boundTarget, targetKey, StringComparison.Ordinal))
+            string boundTarget;
+            pendingBridgePublicationKey = publicationKey;
+            if (bridgeCommandTracker.TryBind(publicationKey, targetKey, out boundTarget))
                 return true;
 
             string preserveError;
             bool mailboxChanged;
             string preservedPath = Helper.PreserveInteropFile(message, out preserveError, out mailboxChanged);
-            bridgeCommandTargets.Remove(message);
-            pendingBridgeMessage = null;
+            bridgeCommandTracker.Remove(publicationKey);
+            pendingBridgePublicationKey = null;
             if (preservedPath != null)
                 MessageBox.Show("A pending ToEE-to-WB Bridge command was not applied because the active path-node document changed before the mailbox file could be cleared.\n\nThe command was preserved outside the polling mailbox at:\n\n" + preservedPath, "Bridge command preserved", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             else if (!mailboxChanged)
@@ -1279,15 +1273,15 @@ namespace ToEE_World_Builder
 
         private void ClearPendingBridgeCommand()
         {
-            if (pendingBridgeMessage != null)
-                bridgeCommandTargets.Remove(pendingBridgeMessage);
-            pendingBridgeMessage = null;
+            if (pendingBridgePublicationKey != null)
+                bridgeCommandTracker.Remove(pendingBridgePublicationKey);
+            pendingBridgePublicationKey = null;
         }
 
         private void ClearAllPendingBridgeCommands()
         {
-            bridgeCommandTargets.Clear();
-            pendingBridgeMessage = null;
+            bridgeCommandTracker.Clear();
+            pendingBridgePublicationKey = null;
         }
 
         private void tmrPND_Tick(object sender, EventArgs e)
@@ -1321,12 +1315,15 @@ namespace ToEE_World_Builder
                 if (wbl_data != "")
                 {
                     string bridgeMessage = wbl_data;
+                    string bridgePublicationKey = Helper.GetInteropPublicationKey(Helper.InteropPath);
+                    if (bridgePublicationKey == null)
+                        return;
                     string[] wbl_data_arr = wbl_data.Split(' ');
                     wbl_data = "";
                     switch (wbl_data_arr[0])
                     {
                         case "PNDLOC": // location -> created path node
-                            if (!TryBindBridgeCommand(bridgeMessage))
+                            if (!TryBindBridgeCommand(bridgeMessage, bridgePublicationKey))
                                 return;
                             if (btnAddNode.Enabled)
                             {

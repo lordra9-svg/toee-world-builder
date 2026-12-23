@@ -23168,10 +23168,11 @@ namespace ToEE_World_Builder
 								throw new IOException("Backup file is missing: " + op.BackupPath);
 							if (File.Exists(op.TargetPath))
 							{
-								// Atomically replace the target with the backup while retaining
-								// the displaced file, then verify the displaced file. The normal
-								// pathname is never absent, and another writer's edit is never
-								// discarded without being retained and reported.
+								// Verify before replacing so a concurrent writer's version is not
+								// swapped out under normal conditions; the post-replace check
+								// still closes the remaining check-to-replace window.
+								if (!FileMatchesHash(op.TargetPath, op.CommittedHash))
+									throw new IOException("Rollback conflict: the target file was changed by another editor and was left untouched; the original is preserved at " + op.BackupPath + ".");
 								string displacedPath = GetSiblingTempPath(op.TargetPath, ".rbk");
 								File.Replace(op.BackupPath, op.TargetPath, displacedPath);
 								if (!FileMatchesHash(displacedPath, op.CommittedHash))
@@ -23184,8 +23185,11 @@ namespace ToEE_World_Builder
 									}
 									catch (Exception conflictEx)
 									{
-										op.BackupPath = null;
-										throw new IOException("Rollback conflict: the target file was changed by another editor; the changed file was preserved at " + displacedPath + " and the original was restored to " + op.TargetPath + " (could not put the changed file back: " + conflictEx.Message + ")", conflictEx);
+										bool backupExistsAfterFailure = File.Exists(restoredBackupPath);
+										op.BackupPath = backupExistsAfterFailure ? restoredBackupPath : null;
+										string originalPath = backupExistsAfterFailure ? restoredBackupPath : (File.Exists(op.TargetPath) ? op.TargetPath : "(unknown)");
+										string changedPath = File.Exists(displacedPath) ? displacedPath : "(consumed)";
+										throw new IOException("Rollback conflict: could not put the changed target file back after replacing it with the original; original saved at " + originalPath + ", changed file at " + changedPath + "; replacement failed: " + conflictEx.Message, conflictEx);
 									}
 									throw new IOException("Rollback conflict: the target file was changed by another editor and was left untouched; the original is preserved at " + op.BackupPath + ".");
 								}

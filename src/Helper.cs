@@ -105,6 +105,86 @@ namespace ToEE_World_Builder
             return InteropMailboxConsumedVersion;
         }
 
+        private static void AcknowledgeInteropMailboxConsumption()
+        {
+            InteropMailboxConsumedVersion++;
+            InteropRestoreAwaitingConsumption = false;
+        }
+
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        private struct BridgeFileTime
+        {
+            public uint Low;
+            public uint High;
+        }
+
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        private struct BridgeFileInformation
+        {
+            public uint Attributes;
+            public BridgeFileTime CreationTime;
+            public BridgeFileTime LastAccessTime;
+            public BridgeFileTime LastWriteTime;
+            public uint VolumeSerialNumber;
+            public uint SizeHigh;
+            public uint SizeLow;
+            public uint NumberOfLinks;
+            public uint FileIndexHigh;
+            public uint FileIndexLow;
+        }
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        private static extern IntPtr CreateFile(string fileName, uint desiredAccess, uint shareMode, IntPtr securityAttributes, uint creationDisposition, uint flagsAndAttributes, IntPtr templateFile);
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetFileInformationByHandle(IntPtr fileHandle, out BridgeFileInformation fileInformation);
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool CloseHandle(IntPtr handle);
+
+        // Returns an identity for the physical publication file. File identity survives
+        // renames through Private claims/restore queues, and differs for a new file even
+        // when its content and timestamp match another publication.
+        public static string GetInteropPublicationKey(string path)
+        {
+            try
+            {
+                IntPtr handle = CreateFile(path, 0x80000000, 7, IntPtr.Zero, 3, 0, IntPtr.Zero);
+                if (handle != IntPtr.Zero && handle != new IntPtr(-1))
+                {
+                    try
+                    {
+                        BridgeFileInformation info;
+                        if (GetFileInformationByHandle(handle, out info))
+                            return "fh:" + info.VolumeSerialNumber.ToString("X8") + ":" + info.FileIndexHigh.ToString("X8") + ":" + info.FileIndexLow.ToString("X8");
+                    }
+                    finally
+                    {
+                        CloseHandle(handle);
+                    }
+                }
+            }
+            catch (Exception)
+            {
+            }
+            try
+            {
+                FileInfo info = new FileInfo(path);
+                if (!info.Exists)
+                    return null;
+                using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                using (System.Security.Cryptography.SHA256Managed sha = new System.Security.Cryptography.SHA256Managed())
+                {
+                    string hash = BitConverter.ToString(sha.ComputeHash(fs));
+                    return "fp:" + info.LastWriteTimeUtc.Ticks + ":" + info.Length + ":" + hash;
+                }
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
         public static bool TryProbeInteropFile(string path, out bool exists, out string error)
         {
             exists = false;
@@ -137,10 +217,7 @@ namespace ToEE_World_Builder
                 File.Delete(path);
                 InteropDeleteRetryAfterByPath.Remove(path);
                 if (string.Equals(path, InteropPath, StringComparison.OrdinalIgnoreCase))
-                {
-                    InteropMailboxConsumedVersion++;
-                    InteropRestoreAwaitingConsumption = false;
-                }
+                    AcknowledgeInteropMailboxConsumption();
                 return true;
             }
             catch (Exception ex)
@@ -268,6 +345,9 @@ namespace ToEE_World_Builder
                     return null;
                 }
             }
+            // Successful preservation removes a publication from the mailbox just
+            // like deletion; let Main and the polling barrier know it was consumed.
+            AcknowledgeInteropMailboxConsumption();
             return preservedPath;
         }
 
