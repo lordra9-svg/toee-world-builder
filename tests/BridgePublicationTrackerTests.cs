@@ -132,6 +132,29 @@ public static class BridgePublicationTrackerTests
             Assert(!string.IsNullOrEmpty(error), "identity failure must report an error");
             Assert(File.Exists(mailboxPath), "mailbox file must remain untouched on identity failure");
             Assert(mailbox.AwaitingConsumption, "failed preservation must not acknowledge consumption");
+
+            // Editor read+poll path: failing identity must skip before binding/processing.
+            string readMessage;
+            string readKey;
+            BridgePublicationReader failingReader = delegate(string path, out string messageOut)
+            {
+                messageOut = "PNDLOC 1 2";
+                return null;
+            };
+            Assert(!BridgeMailboxFileOps.TryReadAcceptedPublication(mailboxPath, failingReader, mailbox, out readMessage, out readKey),
+                "failing identity reader must reject the publication before binding");
+
+            BridgePublicationReader goodReader = delegate(string path, out string messageOut)
+            {
+                messageOut = File.ReadAllText(path).Trim();
+                return messageOut;
+            };
+            Assert(!BridgeMailboxFileOps.TryReadAcceptedPublication(mailboxPath, goodReader, mailbox, out readMessage, out readKey),
+                "non-presented publication must be blocked while restore is pending");
+            mailbox.BeginRestorePresentation("PNDLOC 1 2");
+            Assert(BridgeMailboxFileOps.TryReadAcceptedPublication(mailboxPath, goodReader, mailbox, out readMessage, out readKey),
+                "exact presented publication should pass the editor gate");
+            Assert(readKey == "PNDLOC 1 2", "presented key should be returned");
         }
         finally
         {

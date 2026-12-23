@@ -123,10 +123,38 @@ namespace ToEE_World_Builder
 
     public delegate string BridgePublicationKeyReader(string path);
 
+    public delegate string BridgePublicationReader(string path, out string message);
+
     // File operations for preserving a refused Bridge publication. Kept separate
     // from WinForms/Helper so restore-ordering behavior can be regression tested.
     public static class BridgeMailboxFileOps
     {
+        // Production read+poll gate: reads message and identity from one
+        // publication reader, fails closed on identity failure, and only allows
+        // a secondary editor to proceed when the coordinator permits it.
+        public static bool TryReadAcceptedPublication(string mailboxPath, BridgePublicationReader reader, BridgeMailboxCoordinator mailbox, out string message, out string publicationKey)
+        {
+            message = null;
+            publicationKey = null;
+            if (reader == null || !File.Exists(mailboxPath))
+                return false;
+            try
+            {
+                publicationKey = reader(mailboxPath, out message);
+            }
+            catch (Exception)
+            {
+                message = null;
+                publicationKey = null;
+                return false;
+            }
+            if (string.IsNullOrEmpty(message) || string.IsNullOrEmpty(publicationKey))
+                return false;
+            if (mailbox != null && !mailbox.CanSecondaryEditorPoll(publicationKey))
+                return false;
+            return true;
+        }
+
         public static string PreserveInteropFile(string mailboxPath, string expectedMessage, string expectedKey, BridgePublicationKeyReader keyReader, BridgeMailboxCoordinator mailbox, out string error, out bool mailboxChanged)
         {
             error = null;

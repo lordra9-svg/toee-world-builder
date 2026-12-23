@@ -201,6 +201,22 @@ namespace ToEE_World_Builder
             return TryReadInteropPublicationFromPath(InteropPath, out message, out publicationKey);
         }
 
+        private static string ReadInteropPublication(string path, out string message)
+        {
+            string key;
+            if (!TryReadInteropPublicationFromPath(path, out message, out key))
+            {
+                message = null;
+                return null;
+            }
+            return key;
+        }
+
+        public static bool TryReadAcceptedInteropPublication(out string message, out string publicationKey)
+        {
+            return BridgeMailboxFileOps.TryReadAcceptedPublication(InteropPath, ReadInteropPublication, BridgeMailbox, out message, out publicationKey);
+        }
+
         public static string GetInteropPublicationKey(string path)
         {
             string message;
@@ -275,16 +291,12 @@ namespace ToEE_World_Builder
                 return false;
             }
             string movedKey = GetInteropPublicationKey(claimPath);
-            if (!string.Equals(movedKey, expectedPublicationKey, StringComparison.Ordinal))
+            bool matches = string.Equals(movedKey, expectedPublicationKey, StringComparison.Ordinal);
+            if (!matches)
             {
-                try
-                {
-                    if (!File.Exists(InteropPath))
-                        File.Move(claimPath, InteropPath);
-                }
-                catch (Exception)
-                {
-                }
+                if (TryReturnClaimToMailbox(claimPath))
+                    return false;
+                ReportUnrecoverableInteropClaim(claimPath, "The moved publication did not match the checked command and the mailbox was occupied by another publication.");
                 return false;
             }
             try
@@ -294,18 +306,35 @@ namespace ToEE_World_Builder
                 AcknowledgeInteropMailboxConsumption();
                 return true;
             }
-            catch (Exception)
+            catch (Exception ex)
             {
-                try
-                {
-                    if (!File.Exists(InteropPath))
-                        File.Move(claimPath, InteropPath);
-                }
-                catch (Exception)
-                {
-                }
+                if (TryReturnClaimToMailbox(claimPath))
+                    return false;
+                ReportUnrecoverableInteropClaim(claimPath, "The checked publication could not be deleted: " + ex.Message);
                 return false;
             }
+        }
+
+        private static bool TryReturnClaimToMailbox(string claimPath)
+        {
+            try
+            {
+                if (!File.Exists(InteropPath))
+                {
+                    File.Move(claimPath, InteropPath);
+                    return true;
+                }
+            }
+            catch (Exception)
+            {
+            }
+            return false;
+        }
+
+        private static void ReportUnrecoverableInteropClaim(string claimPath, string reason)
+        {
+            InteropPollingEnabled = false;
+            System.Windows.Forms.MessageBox.Show("A ToEE-to-WB Bridge publication could not be returned to the mailbox automatically." + Environment.NewLine + Environment.NewLine + claimPath + Environment.NewLine + Environment.NewLine + reason + Environment.NewLine + Environment.NewLine + "Bridge polling has been disabled. Recover or remove that file manually before re-enabling polling.", "Bridge command recovery required", System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Warning);
         }
 
         // Build a short fixed-length sibling path so staging, backup, and claim

@@ -928,11 +928,7 @@ namespace ToEE_World_Builder
                 return;
             string bridgeMessage;
             string bridgePublicationKey;
-            if (!Helper.TryReadInteropPublication(out bridgeMessage, out bridgePublicationKey))
-                return;
-            // While Main holds older queued restores, only the exact physical
-            // publication Main presented may be consumed by a secondary editor.
-            if (!Helper.BridgeMailbox.CanSecondaryEditorPoll(bridgePublicationKey))
+            if (!Helper.TryReadAcceptedInteropPublication(out bridgeMessage, out bridgePublicationKey))
                 return;
             {
                 string wbl_data = bridgeMessage;

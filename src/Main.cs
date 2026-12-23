@@ -24969,7 +24969,7 @@ namespace ToEE_World_Builder
 
 		private void SyncPendingBridgeRestoreState()
 		{
-			Helper.BridgeMailbox.PendingRestoreCount = PENDING_BRIDGE_RESTORE_PATHS.Count;
+			Helper.BridgeMailbox.PendingRestoreCount = PENDING_BRIDGE_RESTORE_PATHS.Count + DEFERRED_MAIN_CLAIMS.Count;
 		}
 
 		private bool IsMainBridgeCommand(string command)
@@ -25246,6 +25246,7 @@ namespace ToEE_World_Builder
 				if (string.Equals(deferred.ClaimPath, claimPath, StringComparison.Ordinal))
 				{
 					DEFERRED_MAIN_CLAIMS.RemoveAt(i);
+					SyncPendingBridgeRestoreState();
 					return deferred.ObjectKey;
 				}
 			}
@@ -25342,7 +25343,10 @@ namespace ToEE_World_Builder
 				if (!ProbeBridgePath(deferredMain.ClaimPath, out deferredMainProbeError))
 				{
 					if (deferredMainProbeError == null)
+					{
 						DEFERRED_MAIN_CLAIMS.RemoveAt(0);
+						SyncPendingBridgeRestoreState();
+					}
 					return;
 				}
 				ProcessClaimedBridgeMessage(deferredMain.ClaimPath, false, null, true);
@@ -25356,9 +25360,15 @@ namespace ToEE_World_Builder
 				ProcessClaimedBridgeMessage(deferredClaimPath, true, null, false);
 
 			// Do not consume a newer public mailbox command while an older claim
-			// still waits in Main's restore queue.
+			// still waits in Main's restore queue. Allow Main to consume the
+			// exact publication ServicePendingBridgeRestores presented.
 			if (PENDING_BRIDGE_RESTORE_PATHS.Count > 0)
-				return;
+			{
+				string presentedKey = Helper.GetInteropPublicationKey(Helper.InteropPath);
+				if (!Helper.BridgeMailbox.AwaitingConsumption || string.IsNullOrEmpty(presentedKey)
+					|| !string.Equals(presentedKey, Helper.BridgeMailbox.AwaitingPublicationKey, StringComparison.Ordinal))
+					return;
+			}
 
 			if (!File.Exists(Helper.InteropPath))
 				return;
@@ -25430,6 +25440,7 @@ namespace ToEE_World_Builder
 						deferredMain.ClaimPath = claimPath;
 						deferredMain.ObjectKey = GetWaypointBridgeObjectKey();
 						DEFERRED_MAIN_CLAIMS.Add(deferredMain);
+						SyncPendingBridgeRestoreState();
 					}
 				}
 				return;
