@@ -24860,6 +24860,7 @@ namespace ToEE_World_Builder
 
 		private ArrayList PENDING_BRIDGE_CLAIM_PATHS = new ArrayList();
 		private ArrayList PENDING_BRIDGE_RESTORE_PATHS = new ArrayList();
+		private string LAST_RESTORED_BRIDGE_HASH = null;
 
 		private bool IsMainBridgeCommand(string command)
 		{
@@ -24891,14 +24892,57 @@ namespace ToEE_World_Builder
 			}
 		}
 
-		private void RetryPendingBridgeRestores()
+		private void ServicePendingBridgeRestores()
 		{
-			for (int i = PENDING_BRIDGE_RESTORE_PATHS.Count - 1; i >= 0; i--)
+			while (PENDING_BRIDGE_RESTORE_PATHS.Count > 0)
 			{
-				string pendingRestore = (string)PENDING_BRIDGE_RESTORE_PATHS[i];
-				if (TryRestoreClaimedBridgeFile(pendingRestore) == null)
-					PENDING_BRIDGE_RESTORE_PATHS.RemoveAt(i);
+				string mailboxProbeError;
+				bool mailboxExists = ProbeBridgePath(Helper.InteropPath, out mailboxProbeError);
+				if (mailboxProbeError != null)
+					return;
+				if (mailboxExists)
+				{
+					if (LAST_RESTORED_BRIDGE_HASH != null)
+					{
+						DateTime writeTime;
+						long length;
+						string mailboxHash;
+						if (!TryReadBridgeFingerprint(Helper.InteropPath, out writeTime, out length, out mailboxHash))
+							return;
+						if (string.Equals(mailboxHash, LAST_RESTORED_BRIDGE_HASH, StringComparison.Ordinal))
+							return;
+					}
+					string newerClaim = GetSiblingTempPath(Helper.InteropPath, ".claim");
+					try
+					{
+						File.Move(Helper.InteropPath, newerClaim);
+						PENDING_BRIDGE_RESTORE_PATHS.Add(newerClaim);
+						LAST_RESTORED_BRIDGE_HASH = null;
+					}
+					catch (Exception)
+					{
+						return;
+					}
+					continue;
+				}
+				string oldest = (string)PENDING_BRIDGE_RESTORE_PATHS[0];
+				DateTime oldestWriteTime;
+				long oldestLength;
+				string oldestHash = null;
+				if (!TryReadBridgeFingerprint(oldest, out oldestWriteTime, out oldestLength, out oldestHash))
+				{
+					string oldestProbeError;
+					if (!ProbeBridgePath(oldest, out oldestProbeError) && oldestProbeError == null)
+						PENDING_BRIDGE_RESTORE_PATHS.RemoveAt(0);
+					return;
+				}
+				if (TryRestoreClaimedBridgeFile(oldest) != null)
+					return;
+				PENDING_BRIDGE_RESTORE_PATHS.RemoveAt(0);
+				LAST_RESTORED_BRIDGE_HASH = PENDING_BRIDGE_RESTORE_PATHS.Count > 0 ? oldestHash : null;
+				return;
 			}
+			LAST_RESTORED_BRIDGE_HASH = null;
 		}
 
 		private void PreserveInvalidBridgeClaim(string claimPath, string reason)
@@ -25084,7 +25128,7 @@ namespace ToEE_World_Builder
 			// Retry cleanup of previously handled claims without blocking the
 			// current mailbox contents.
 			RetryPendingBridgeClaimCleanup();
-			RetryPendingBridgeRestores();
+			ServicePendingBridgeRestores();
 
 			if (!INTEROP_POLLING_ENABLED)
 				return;
