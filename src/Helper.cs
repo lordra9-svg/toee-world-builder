@@ -178,6 +178,8 @@ namespace ToEE_World_Builder
                     while (lineLength < bytesRead && buffer[lineLength] != 13 && buffer[lineLength] != 10)
                         lineLength++;
                     message = System.Text.Encoding.UTF8.GetString(buffer, 0, lineLength);
+                    if (message.Length > 0 && message[0] == '﻿')
+                        message = message.Substring(1);
                     publicationKey = BuildPublicationKey(info, message);
                     return message != null;
                 }
@@ -255,6 +257,57 @@ namespace ToEE_World_Builder
             }
         }
 
+        // Atomically claim and verify the public mailbox publication before
+        // deleting it, so a replacement that arrives after the editor's read is
+        // never deleted as though it were the checked command.
+        public static bool TryDeleteInteropPublication(string expectedPublicationKey)
+        {
+            if (string.IsNullOrEmpty(expectedPublicationKey))
+                return false;
+            string claimPath;
+            try
+            {
+                claimPath = GetSiblingTempPath(InteropPath, ".claim");
+                File.Move(InteropPath, claimPath);
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+            string movedKey = GetInteropPublicationKey(claimPath);
+            if (!string.Equals(movedKey, expectedPublicationKey, StringComparison.Ordinal))
+            {
+                try
+                {
+                    if (!File.Exists(InteropPath))
+                        File.Move(claimPath, InteropPath);
+                }
+                catch (Exception)
+                {
+                }
+                return false;
+            }
+            try
+            {
+                File.Delete(claimPath);
+                InteropDeleteRetryAfterByPath.Remove(claimPath);
+                AcknowledgeInteropMailboxConsumption();
+                return true;
+            }
+            catch (Exception)
+            {
+                try
+                {
+                    if (!File.Exists(InteropPath))
+                        File.Move(claimPath, InteropPath);
+                }
+                catch (Exception)
+                {
+                }
+                return false;
+            }
+        }
+
         // Build a short fixed-length sibling path so staging, backup, and claim
         // names stay within the legacy framework path budget, including the extension.
         public static string GetSiblingTempPath(string targetPath, string extension)
@@ -292,86 +345,15 @@ namespace ToEE_World_Builder
         public static string PreserveInteropFile(out string error)
         {
             bool mailboxChanged;
-            return PreserveInteropFile(null, out error, out mailboxChanged);
+            return BridgeMailboxFileOps.PreserveInteropFile(InteropPath, null, null, GetInteropPublicationKey, BridgeMailbox, out error, out mailboxChanged);
         }
 
-        // Preserve the mailbox file only when it still contains expectedMessage.
-        // Returns null with mailboxChanged set when the mailbox is gone or now
-        // holds a different publication; callers should leave polling enabled
-        // and let the next tick process that publication normally.
-        public static string PreserveInteropFile(string expectedMessage, out string error, out bool mailboxChanged)
+        // Preserve the mailbox file only when it still contains expectedMessage
+        // and has expectedPublicationKey. Successful preservation acknowledges
+        // mailbox consumption just like deletion.
+        public static string PreserveInteropFile(string expectedMessage, string expectedPublicationKey, out string error, out bool mailboxChanged)
         {
-            error = null;
-            mailboxChanged = false;
-            if (expectedMessage != null)
-            {
-                string currentLine;
-                try
-                {
-                    using (StreamReader sr = new StreamReader(InteropPath))
-                        currentLine = sr.ReadLine();
-                }
-                catch (FileNotFoundException) { mailboxChanged = true; return null; }
-                catch (DirectoryNotFoundException) { mailboxChanged = true; return null; }
-                catch (Exception ex) { error = ex.Message; return null; }
-                if (!string.Equals(currentLine, expectedMessage, StringComparison.Ordinal))
-                {
-                    mailboxChanged = true;
-                    return null;
-                }
-            }
-            string preservedPath = null;
-            try
-            {
-                preservedPath = GetSiblingTempPath(InteropPath, ".claim");
-                File.Move(InteropPath, preservedPath);
-            }
-            catch (Exception ex)
-            {
-                error = ex.Message;
-                return null;
-            }
-            if (expectedMessage != null)
-            {
-                string movedLine = null;
-                bool movedReadable = true;
-                try
-                {
-                    using (StreamReader sr = new StreamReader(preservedPath))
-                        movedLine = sr.ReadLine();
-                }
-                catch (Exception) { movedReadable = false; }
-                if (!movedReadable)
-                {
-                    // Do not guess whether the moved file is a replacement: keep it
-                    // outside polling and let the caller disable polling and report it.
-                    error = "The preserved Bridge command could not be read to verify that it is the refused message; it remains at '" + preservedPath + "'.";
-                    return null;
-                }
-                if (!string.Equals(movedLine, expectedMessage, StringComparison.Ordinal))
-                {
-                    // The mailbox was replaced between verification and the move.
-                    // Return the replacement without overwriting a newer mailbox.
-                    try
-                    {
-                        if (!File.Exists(InteropPath))
-                        {
-                            File.Move(preservedPath, InteropPath);
-                            mailboxChanged = true;
-                            return null;
-                        }
-                    }
-                    catch (Exception)
-                    {
-                    }
-                    error = "The mailbox changed while preserving the Bridge command; the replacement was left at '" + preservedPath + "'.";
-                    return null;
-                }
-            }
-            // Successful preservation removes a publication from the mailbox just
-            // like deletion; let Main and the polling barrier know it was consumed.
-            AcknowledgeInteropMailboxConsumption();
-            return preservedPath;
+            return BridgeMailboxFileOps.PreserveInteropFile(InteropPath, expectedMessage, expectedPublicationKey, GetInteropPublicationKey, BridgeMailbox, out error, out mailboxChanged);
         }
 
         public static Hashtable Proto_By_ID = new Hashtable();
@@ -791,39 +773,50 @@ namespace ToEE_World_Builder
         {
             if (s_mode)
             {
-                // we have to generate the SARC data
-
-                UInt32 sa_mem_index = 0;
-                string sa_str = "";
-                string[] sa_str_arr = null;
-
-                StreamReader sr = new StreamReader("ToEE World Builder.sar");
-                while ((sa_str = sr.ReadLine()) != "[END INTERNAL PATCH]")
+                using (System.Threading.Mutex allocatorLock = new System.Threading.Mutex(false, "ToEE World Builder SARC Allocator"))
                 {
-                    if (sa_str.Trim() == "")
-                        continue;
-
-                    if (sa_str.Substring(0, 2) == "//") // comment
-                        continue;
-
-                    sa_str_arr = sa_str.Split('=');
-                    sa_mem_index = UInt32.Parse(sa_str_arr[1]);
+                    bool lockTaken = false;
+                    try
+                    {
+                        try { lockTaken = allocatorLock.WaitOne(10000, false); }
+                        catch (System.Threading.AbandonedMutexException) { lockTaken = true; }
+                        if (!lockTaken)
+                            throw new IOException("Timed out waiting for another World Builder session to update the SARC allocator.");
+                        // Read-modify-write under the shared allocator mutex so two
+                        // sessions cannot issue the same index.
+                        UInt32 sa_mem_index = 0;
+                        string sa_str;
+                        string[] sa_str_arr;
+                        using (StreamReader sr = new StreamReader("ToEE World Builder.sar"))
+                        {
+                            while ((sa_str = sr.ReadLine()) != "[END INTERNAL PATCH]")
+                            {
+                                if (sa_str.Trim() == "")
+                                    continue;
+                                if (sa_str.Length >= 2 && sa_str.Substring(0, 2) == "//")
+                                    continue;
+                                sa_str_arr = sa_str.Split('=');
+                                sa_mem_index = UInt32.Parse(sa_str_arr[1]);
+                            }
+                        }
+                        UInt32 sa_mem_indexA = sa_mem_index + (UInt32)(NewRandom().Next(5, 8));
+                        if (sa_mem_indexA > 0x1BFF) sa_mem_indexA = 0x1661;
+                        using (StreamWriter sw = new StreamWriter("ToEE World Builder.sar"))
+                        {
+                            sw.WriteLine("// FOR THE SAKE OF YOUR OWN SANITY, DO **NOT** MODIFY THIS FILE!!!");
+                            sw.WriteLine("// MODIFYING THIS FILE CAN CAUSE FATAL ERRORS WHILE SAVING BACK MOBILE OBJECTS !");
+                            sw.WriteLine("");
+                            sw.WriteLine("SARC=" + sa_mem_indexA.ToString());
+                            sw.WriteLine("[END INTERNAL PATCH]");
+                        }
+                        return sa_mem_index;
+                    }
+                    finally
+                    {
+                        if (lockTaken)
+                            allocatorLock.ReleaseMutex();
+                    }
                 }
-                sr.Close();
-
-                // modify and write back
-                UInt32 sa_mem_indexA = sa_mem_index + (UInt32)(NewRandom().Next(5, 8));
-                if (sa_mem_indexA > 0x1BFF) sa_mem_indexA = 0x1661;
-
-                StreamWriter sw = new StreamWriter("ToEE World Builder.sar");
-                sw.WriteLine("// FOR THE SAKE OF YOUR OWN SANITY, DO **NOT** MODIFY THIS FILE!!!");
-                sw.WriteLine("// MODIFYING THIS FILE CAN CAUSE FATAL ERRORS WHILE SAVING BACK MOBILE OBJECTS !");
-                sw.WriteLine("");
-                sw.WriteLine("SARC=" + sa_mem_indexA.ToString());
-                sw.WriteLine("[END INTERNAL PATCH]");
-                sw.Close();
-
-                return sa_mem_index;
             }
             else
             {

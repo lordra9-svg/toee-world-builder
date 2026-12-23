@@ -24687,7 +24687,11 @@ namespace ToEE_World_Builder
 								cleanupSkipped = (cleanupSkipped == null ? "" : cleanupSkipped + Environment.NewLine) + sec;
 								continue;
 							}
-							secPresent = originallyScanned && File.Exists(sec);
+							string secProbeError;
+							bool secExists = ProbeBridgePath(sec, out secProbeError);
+							if (secProbeError != null)
+								throw new IOException("Could not inspect sector '" + sec + "': " + secProbeError);
+							secPresent = originallyScanned && secExists;
 							if (secPresent)
 							{
 								File.Delete(sec);
@@ -24901,6 +24905,57 @@ namespace ToEE_World_Builder
 		private long LAST_RESTORED_BRIDGE_LENGTH = -1;
 		private long LAST_RESTORED_BRIDGE_CONSUMED_VERSION = -1;
 		private string LAST_RESTORED_BRIDGE_PUBLICATION_KEY = null;
+		private int BLOCKED_BRIDGE_RESTORE_COUNT = 0;
+		private string BLOCKED_BRIDGE_RESTORE_WARNED_PATH = null;
+
+		private void ReportBlockedBridgeRestore(string path, string reason)
+		{
+			if (!string.Equals(BLOCKED_BRIDGE_RESTORE_WARNED_PATH, path, StringComparison.Ordinal))
+			{
+				BLOCKED_BRIDGE_RESTORE_WARNED_PATH = path;
+				BLOCKED_BRIDGE_RESTORE_COUNT = 0;
+			}
+			BLOCKED_BRIDGE_RESTORE_COUNT++;
+			if (BLOCKED_BRIDGE_RESTORE_COUNT == 3)
+			{
+				MessageBox.Show("A pending ToEE-to-WB Bridge command cannot be returned to the mailbox, so newer public mailbox commands are being held to preserve order." + Environment.NewLine + Environment.NewLine + path + Environment.NewLine + Environment.NewLine + reason, "Bridge restore blocked", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+			}
+		}
+
+		private void ResetBlockedBridgeRestore()
+		{
+			BLOCKED_BRIDGE_RESTORE_COUNT = 0;
+			BLOCKED_BRIDGE_RESTORE_WARNED_PATH = null;
+		}
+
+		private static string GetBridgeRecipientForClaim(string claimPath)
+		{
+			try
+			{
+				using (StreamReader sr = new StreamReader(claimPath))
+				{
+					string line = sr.ReadLine();
+					if (string.IsNullOrEmpty(line))
+						return null;
+					switch (line.Split(' ')[0])
+					{
+						case "DAYLOC":
+						case "NGTLOC":
+							return "DAYNIGHT";
+						case "PNDLOC":
+							return "PATHNODE";
+						case "LGTLOC":
+							return "LIGHT";
+						default:
+							return null;
+					}
+				}
+			}
+			catch (Exception)
+			{
+				return null;
+			}
+		}
 
 		private void ClearLastRestoredBridgeMessage()
 		{
@@ -24955,7 +25010,10 @@ namespace ToEE_World_Builder
 				string mailboxProbeError;
 				bool mailboxExists = ProbeBridgePath(Helper.InteropPath, out mailboxProbeError);
 				if (mailboxProbeError != null)
+				{
+					ReportBlockedBridgeRestore((string)PENDING_BRIDGE_RESTORE_PATHS[0], "Could not inspect the mailbox or pending claim: " + mailboxProbeError);
 					return;
+				}
 				if (mailboxExists)
 				{
 					if (LAST_RESTORED_BRIDGE_HASH != null)
@@ -24970,7 +25028,10 @@ namespace ToEE_World_Builder
 							long length;
 							string mailboxHash;
 							if (!TryReadBridgeFingerprint(Helper.InteropPath, out writeTime, out length, out mailboxHash))
+							{
+								ReportBlockedBridgeRestore(Helper.InteropPath, "Could not read the mailbox fingerprint.");
 								return;
+							}
 							string mailboxPublicationKey = Helper.GetInteropPublicationKey(Helper.InteropPath);
 							if (string.Equals(mailboxHash, LAST_RESTORED_BRIDGE_HASH, StringComparison.Ordinal)
 								&& length == LAST_RESTORED_BRIDGE_LENGTH
@@ -24986,14 +25047,37 @@ namespace ToEE_World_Builder
 						PENDING_BRIDGE_RESTORE_PATHS.Add(newerClaim);
 						SyncPendingBridgeRestoreState();
 						ClearLastRestoredBridgeMessage();
+						ResetBlockedBridgeRestore();
 					}
-					catch (Exception)
+					catch (Exception ex)
 					{
+						ReportBlockedBridgeRestore((string)PENDING_BRIDGE_RESTORE_PATHS[0], "Could not claim the newer mailbox publication: " + ex.Message);
 						return;
 					}
 					continue;
 				}
-				string oldest = (string)PENDING_BRIDGE_RESTORE_PATHS[0];
+				int deliverIndex = -1;
+				for (int i = 0; i < PENDING_BRIDGE_RESTORE_PATHS.Count; i++)
+				{
+					string candidate = (string)PENDING_BRIDGE_RESTORE_PATHS[i];
+					string recipient = GetBridgeRecipientForClaim(candidate);
+					if (recipient == null || Helper.BridgeMailbox.IsRecipientActive(recipient))
+					{
+						deliverIndex = i;
+						break;
+					}
+				}
+				if (deliverIndex < 0)
+				{
+					ReportBlockedBridgeRestore((string)PENDING_BRIDGE_RESTORE_PATHS[0], "The editor that receives the pending command is not open.");
+					return;
+				}
+				string oldest = (string)PENDING_BRIDGE_RESTORE_PATHS[deliverIndex];
+				if (deliverIndex != 0)
+				{
+					PENDING_BRIDGE_RESTORE_PATHS.RemoveAt(deliverIndex);
+					PENDING_BRIDGE_RESTORE_PATHS.Insert(0, oldest);
+				}
 				DateTime oldestWriteTime;
 				long oldestLength;
 				string oldestHash = null;
@@ -25004,21 +25088,34 @@ namespace ToEE_World_Builder
 					{
 						PENDING_BRIDGE_RESTORE_PATHS.RemoveAt(0);
 						SyncPendingBridgeRestoreState();
+						ResetBlockedBridgeRestore();
 					}
+					else
+						ReportBlockedBridgeRestore(oldest, oldestProbeError ?? "Could not read the pending claim fingerprint.");
+					return;
+				}
+				string oldestPublicationKey = Helper.GetInteropPublicationKey(oldest);
+				if (oldestPublicationKey == null)
+				{
+					ReportBlockedBridgeRestore(oldest, "Could not determine the pending claim's publication identity.");
 					return;
 				}
 				if (TryRestoreClaimedBridgeFile(oldest) != null)
+				{
+					ReportBlockedBridgeRestore(oldest, "Could not return the pending claim to the mailbox path.");
 					return;
+				}
 				PENDING_BRIDGE_RESTORE_PATHS.RemoveAt(0);
 				SyncPendingBridgeRestoreState();
+				ResetBlockedBridgeRestore();
 				if (PENDING_BRIDGE_RESTORE_PATHS.Count > 0 && oldestHash != null)
 				{
 					LAST_RESTORED_BRIDGE_HASH = oldestHash;
 					LAST_RESTORED_BRIDGE_WRITE_TIME = oldestWriteTime;
 					LAST_RESTORED_BRIDGE_LENGTH = oldestLength;
 					LAST_RESTORED_BRIDGE_CONSUMED_VERSION = Helper.GetInteropMailboxConsumedVersion();
-					LAST_RESTORED_BRIDGE_PUBLICATION_KEY = Helper.GetInteropPublicationKey(Helper.InteropPath);
-					Helper.BridgeMailbox.BeginRestorePresentation(LAST_RESTORED_BRIDGE_PUBLICATION_KEY);
+					LAST_RESTORED_BRIDGE_PUBLICATION_KEY = oldestPublicationKey;
+					Helper.BridgeMailbox.BeginRestorePresentation(oldestPublicationKey);
 				}
 				else
 					ClearLastRestoredBridgeMessage();
@@ -25026,6 +25123,7 @@ namespace ToEE_World_Builder
 			}
 			ClearLastRestoredBridgeMessage();
 			SyncPendingBridgeRestoreState();
+			ResetBlockedBridgeRestore();
 		}
 
 		private void PreserveInvalidBridgeClaim(string claimPath, string reason)
@@ -25090,6 +25188,12 @@ namespace ToEE_World_Builder
 			public bool CommandProvidesRotation;
 		}
 
+		private sealed class DeferredMainClaim
+		{
+			public string ClaimPath;
+			public string ObjectKey;
+		}
+
 		private ArrayList DEFERRED_WAYPOINT_CLAIMS = new ArrayList();
 		private ArrayList DEFERRED_MAIN_CLAIMS = new ArrayList();
 		private bool BRIDGE_DISPATCH_SUSPENDED = false;
@@ -25123,16 +25227,29 @@ namespace ToEE_World_Builder
 			MessageBox.Show(notice, "Bridge command deferred", MessageBoxButtons.OK, MessageBoxIcon.Information);
 		}
 
-		private void RemoveDeferredMainClaim(string claimPath)
+		private bool HasDeferredMainClaim(string claimPath)
 		{
 			for (int i = 0; i < DEFERRED_MAIN_CLAIMS.Count; i++)
 			{
-				if (string.Equals((string)DEFERRED_MAIN_CLAIMS[i], claimPath, StringComparison.Ordinal))
+				DeferredMainClaim deferred = (DeferredMainClaim)DEFERRED_MAIN_CLAIMS[i];
+				if (string.Equals(deferred.ClaimPath, claimPath, StringComparison.Ordinal))
+					return true;
+			}
+			return false;
+		}
+
+		private string RemoveDeferredMainClaim(string claimPath)
+		{
+			for (int i = 0; i < DEFERRED_MAIN_CLAIMS.Count; i++)
+			{
+				DeferredMainClaim deferred = (DeferredMainClaim)DEFERRED_MAIN_CLAIMS[i];
+				if (string.Equals(deferred.ClaimPath, claimPath, StringComparison.Ordinal))
 				{
 					DEFERRED_MAIN_CLAIMS.RemoveAt(i);
-					return;
+					return deferred.ObjectKey;
 				}
 			}
+			return null;
 		}
 
 		private void RemoveDeferredWaypointClaim(string claimPath)
@@ -25220,15 +25337,15 @@ namespace ToEE_World_Builder
 			// mailbox command, so an older edit cannot be applied after a newer one.
 			if (DEFERRED_MAIN_CLAIMS.Count > 0)
 			{
-				string deferredMainPath = (string)DEFERRED_MAIN_CLAIMS[0];
+				DeferredMainClaim deferredMain = (DeferredMainClaim)DEFERRED_MAIN_CLAIMS[0];
 				string deferredMainProbeError;
-				if (!ProbeBridgePath(deferredMainPath, out deferredMainProbeError))
+				if (!ProbeBridgePath(deferredMain.ClaimPath, out deferredMainProbeError))
 				{
 					if (deferredMainProbeError == null)
 						DEFERRED_MAIN_CLAIMS.RemoveAt(0);
 					return;
 				}
-				ProcessClaimedBridgeMessage(deferredMainPath, false, null, true);
+				ProcessClaimedBridgeMessage(deferredMain.ClaimPath, false, null, true);
 				return;
 			}
 
@@ -25237,6 +25354,11 @@ namespace ToEE_World_Builder
 			string deferredClaimPath = TakeReadyDeferredWaypointClaim();
 			if (deferredClaimPath != null)
 				ProcessClaimedBridgeMessage(deferredClaimPath, true, null, false);
+
+			// Do not consume a newer public mailbox command while an older claim
+			// still waits in Main's restore queue.
+			if (PENDING_BRIDGE_RESTORE_PATHS.Count > 0)
+				return;
 
 			if (!File.Exists(Helper.InteropPath))
 				return;
@@ -25280,6 +25402,7 @@ namespace ToEE_World_Builder
 
 		private void ProcessClaimedBridgeMessage(string claimPath, bool fromDeferredWaypoint, string initialCommand, bool fromDeferredMain)
 		{
+			string deferredMainObjectKey = null;
 			string wbl_data = "";
 			bool claimReadable = true;
 			try
@@ -25301,13 +25424,18 @@ namespace ToEE_World_Builder
 				{
 					if (initialCommand == "WAYLOC" || initialCommand == "WAYLOCR")
 						DeferWaypointBridgeClaim(claimPath, true, "A ToEE-to-WB Bridge waypoint command could not be read immediately. The private claim is retained in submission order and will be retried after any earlier waypoint commands.");
-					else if (!DEFERRED_MAIN_CLAIMS.Contains(claimPath))
-						DEFERRED_MAIN_CLAIMS.Add(claimPath);
+					else if (!HasDeferredMainClaim(claimPath))
+					{
+						DeferredMainClaim deferredMain = new DeferredMainClaim();
+						deferredMain.ClaimPath = claimPath;
+						deferredMain.ObjectKey = GetWaypointBridgeObjectKey();
+						DEFERRED_MAIN_CLAIMS.Add(deferredMain);
+					}
 				}
 				return;
 			}
 			if (fromDeferredMain)
-				RemoveDeferredMainClaim(claimPath);
+				deferredMainObjectKey = RemoveDeferredMainClaim(claimPath);
 			if (string.IsNullOrEmpty(wbl_data))
 			{
 				PreserveInvalidBridgeClaim(claimPath, "The message is empty.");
@@ -25318,6 +25446,12 @@ namespace ToEE_World_Builder
 			if (wbl_data_arr.Length == 0)
 			{
 				PreserveInvalidBridgeClaim(claimPath, "The message has no command operands.");
+				return;
+			}
+			if (fromDeferredMain && (wbl_data_arr[0] == "WAYLOC" || wbl_data_arr[0] == "WAYLOCR")
+				&& !string.Equals(GetWaypointBridgeObjectKey(), deferredMainObjectKey, StringComparison.Ordinal))
+			{
+				PreserveInvalidBridgeClaim(claimPath, "The active object or waypoint editor state changed before the deferred command could be applied.");
 				return;
 			}
 			if (fromDeferredWaypoint && wbl_data_arr[0] != "WAYLOC" && wbl_data_arr[0] != "WAYLOCR")

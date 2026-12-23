@@ -260,7 +260,7 @@ namespace ToEE_World_Builder
 
             string preserveError;
             bool mailboxChanged;
-            string preservedPath = Helper.PreserveInteropFile(message, out preserveError, out mailboxChanged);
+            string preservedPath = Helper.PreserveInteropFile(message, publicationKey, out preserveError, out mailboxChanged);
             bridgeCommandTracker.Remove(publicationKey);
             pendingBridgePublicationKey = null;
             if (preservedPath != null)
@@ -322,7 +322,7 @@ namespace ToEE_World_Builder
                                 return;
                             if (DayX.Enabled)
                             {
-                                if (!Helper.TryDeleteInteropFile())
+                                if (!Helper.TryDeleteInteropPublication(bridgePublicationKey))
                                     return;
                                 ClearPendingBridgeCommand();
                                 DayX.Text = wbl_data_arr[1];
@@ -332,7 +332,7 @@ namespace ToEE_World_Builder
                             }
                             else
                             {
-                                if (!Helper.TryDeleteInteropFile())
+                                if (!Helper.TryDeleteInteropPublication(bridgePublicationKey))
                                     return;
                                 ClearPendingBridgeCommand();
                                 MessageBox.Show("Please open a transition file first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -343,7 +343,7 @@ namespace ToEE_World_Builder
                                 return;
                             if (NightX.Enabled)
                             {
-                                if (!Helper.TryDeleteInteropFile())
+                                if (!Helper.TryDeleteInteropPublication(bridgePublicationKey))
                                     return;
                                 ClearPendingBridgeCommand();
                                 NightX.Text = wbl_data_arr[1];
@@ -353,7 +353,7 @@ namespace ToEE_World_Builder
                             }
                             else
                             {
-                                if (!Helper.TryDeleteInteropFile())
+                                if (!Helper.TryDeleteInteropPublication(bridgePublicationKey))
                                     return;
                                 ClearPendingBridgeCommand();
                                 MessageBox.Show("Please open a transition file first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -365,14 +365,21 @@ namespace ToEE_World_Builder
                     }
 
                     if (!DATA_PASS_ON)
-                        Helper.TryDeleteInteropFile();
+                        Helper.TryDeleteInteropPublication(bridgePublicationKey);
                 }
             }
         }
 
         private void DayNightEd_Load(object sender, EventArgs e)
         {
+            Helper.BridgeMailbox.SetRecipientActive("DAYNIGHT", true);
             tmrDNE.Enabled = true;
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            Helper.BridgeMailbox.SetRecipientActive("DAYNIGHT", false);
+            base.OnFormClosed(e);
         }
     }
 }

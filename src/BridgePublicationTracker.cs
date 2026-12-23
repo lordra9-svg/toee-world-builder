@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.IO;
 
 namespace ToEE_World_Builder
 {
@@ -12,6 +13,9 @@ namespace ToEE_World_Builder
 
         public bool TryBind(string publicationKey, string targetKey, out string boundTarget)
         {
+            boundTarget = null;
+            if (string.IsNullOrEmpty(publicationKey) || string.IsNullOrEmpty(targetKey))
+                return false;
             boundTarget = bindings[publicationKey] as string;
             if (boundTarget == null)
             {
@@ -48,6 +52,24 @@ namespace ToEE_World_Builder
         private bool awaitingConsumption = false;
         private string awaitingPublicationKey = null;
         private long consumedVersion = 0;
+        private Hashtable activeRecipients = new Hashtable(StringComparer.OrdinalIgnoreCase);
+
+        public void SetRecipientActive(string recipient, bool active)
+        {
+            if (string.IsNullOrEmpty(recipient))
+                return;
+            if (active)
+                activeRecipients[recipient] = true;
+            else
+                activeRecipients.Remove(recipient);
+        }
+
+        public bool IsRecipientActive(string recipient)
+        {
+            if (string.IsNullOrEmpty(recipient))
+                return true;
+            return activeRecipients.ContainsKey(recipient);
+        }
 
         public int PendingRestoreCount
         {
@@ -98,4 +120,135 @@ namespace ToEE_World_Builder
             return string.Equals(awaitingPublicationKey, currentPublicationKey, StringComparison.Ordinal);
         }
     }
+
+    public delegate string BridgePublicationKeyReader(string path);
+
+    // File operations for preserving a refused Bridge publication. Kept separate
+    // from WinForms/Helper so restore-ordering behavior can be regression tested.
+    public static class BridgeMailboxFileOps
+    {
+        public static string PreserveInteropFile(string mailboxPath, string expectedMessage, string expectedKey, BridgePublicationKeyReader keyReader, BridgeMailboxCoordinator mailbox, out string error, out bool mailboxChanged)
+        {
+            error = null;
+            mailboxChanged = false;
+            if (expectedMessage != null)
+            {
+                string currentLine;
+                try
+                {
+                    using (StreamReader sr = new StreamReader(mailboxPath))
+                        currentLine = sr.ReadLine();
+                }
+                catch (FileNotFoundException) { mailboxChanged = true; return null; }
+                catch (DirectoryNotFoundException) { mailboxChanged = true; return null; }
+                catch (Exception ex) { error = ex.Message; return null; }
+                if (!string.Equals(currentLine, expectedMessage, StringComparison.Ordinal))
+                {
+                    mailboxChanged = true;
+                    return null;
+                }
+                if (expectedKey != null)
+                {
+                    string currentKey = keyReader == null ? null : keyReader(mailboxPath);
+                    if (currentKey == null)
+                    {
+                        error = "Could not verify the Bridge publication identity before preserving it.";
+                        return null;
+                    }
+                    if (!string.Equals(currentKey, expectedKey, StringComparison.Ordinal))
+                    {
+                        mailboxChanged = true;
+                        return null;
+                    }
+                }
+            }
+            string preservedPath = null;
+            try
+            {
+                preservedPath = HelperNextSiblingPath(mailboxPath);
+                File.Move(mailboxPath, preservedPath);
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return null;
+            }
+            if (expectedMessage != null)
+            {
+                string movedLine = null;
+                bool movedReadable = true;
+                try
+                {
+                    using (StreamReader sr = new StreamReader(preservedPath))
+                        movedLine = sr.ReadLine();
+                }
+                catch (Exception) { movedReadable = false; }
+                if (!movedReadable)
+                {
+                    error = "The preserved Bridge command could not be read to verify that it is the refused message; it remains at '" + preservedPath + "'.";
+                    return null;
+                }
+                bool matches = string.Equals(movedLine, expectedMessage, StringComparison.Ordinal);
+                if (matches && expectedKey != null)
+                {
+                    string movedKey = keyReader == null ? null : keyReader(preservedPath);
+                    if (movedKey == null)
+                    {
+                        error = "Could not verify the Bridge publication identity after preserving it; it remains at '" + preservedPath + "'.";
+                        return null;
+                    }
+                    matches = string.Equals(movedKey, expectedKey, StringComparison.Ordinal);
+                }
+                if (!matches)
+                {
+                    try
+                    {
+                        if (!File.Exists(mailboxPath))
+                        {
+                            File.Move(preservedPath, mailboxPath);
+                            mailboxChanged = true;
+                            return null;
+                        }
+                    }
+                    catch (Exception)
+                    {
+                    }
+                    error = "The mailbox changed while preserving the Bridge command; the replacement was left at '" + preservedPath + "'.";
+                    return null;
+                }
+            }
+            if (mailbox != null)
+                mailbox.AcknowledgeConsumption();
+            return preservedPath;
+        }
+
+        private static string HelperNextSiblingPath(string mailboxPath)
+        {
+            string directory = Path.GetDirectoryName(mailboxPath);
+            if (string.IsNullOrEmpty(directory))
+                directory = ".";
+            string fullDirectory = Path.GetFullPath(directory);
+            string rootDirectory = Path.GetPathRoot(fullDirectory);
+            if (string.IsNullOrEmpty(rootDirectory))
+                rootDirectory = Path.DirectorySeparatorChar.ToString();
+            if (fullDirectory.Length > rootDirectory.Length)
+                fullDirectory = fullDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (fullDirectory.Length == 0)
+                fullDirectory = Path.DirectorySeparatorChar.ToString();
+            int separatorLength = fullDirectory.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal) ? 0 : 1;
+            int maxTokenLength = 259 - (fullDirectory.Length + separatorLength) - ".claim".Length;
+            if (maxTokenLength < 1)
+                throw new IOException("Could not allocate a temporary sibling path for '" + mailboxPath + "'.");
+            int tokenLength = Math.Min(8, maxTokenLength);
+            for (int attempt = 0; attempt < 1000; attempt++)
+            {
+                string token = Guid.NewGuid().ToString("N").Substring(0, tokenLength);
+                string candidate = Path.Combine(fullDirectory, token + ".claim");
+                if (!File.Exists(candidate) && !Directory.Exists(candidate))
+                    return candidate;
+            }
+            throw new IOException("Could not allocate a temporary sibling path for '" + mailboxPath + "'.");
+        }
+    }
+
 }

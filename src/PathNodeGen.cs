@@ -114,6 +114,7 @@ namespace ToEE_World_Builder
 
 		protected override void OnFormClosed(FormClosedEventArgs e)
 		{
+			Helper.BridgeMailbox.SetRecipientActive("PATHNODE", false);
 			tmrPND.Stop();
 			base.OnFormClosed(e);
 		}
@@ -1257,7 +1258,7 @@ namespace ToEE_World_Builder
 
             string preserveError;
             bool mailboxChanged;
-            string preservedPath = Helper.PreserveInteropFile(message, out preserveError, out mailboxChanged);
+            string preservedPath = Helper.PreserveInteropFile(message, publicationKey, out preserveError, out mailboxChanged);
             bridgeCommandTracker.Remove(publicationKey);
             pendingBridgePublicationKey = null;
             if (preservedPath != null)
@@ -1319,7 +1320,7 @@ namespace ToEE_World_Builder
                                 return;
                             if (btnAddNode.Enabled)
                             {
-                                if (!Helper.TryDeleteInteropFile())
+                                if (!Helper.TryDeleteInteropPublication(bridgePublicationKey))
                                     return;
                                 ClearPendingBridgeCommand();
                                 NodeX.Text = wbl_data_arr[1];
@@ -1329,7 +1330,7 @@ namespace ToEE_World_Builder
                             }
                             else
                             {
-                                if (!Helper.TryDeleteInteropFile())
+                                if (!Helper.TryDeleteInteropPublication(bridgePublicationKey))
                                     return;
                                 ClearPendingBridgeCommand();
                                 MessageBox.Show("Please create a path node file first! (e.g. click 'New' or 'Open')", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -1342,13 +1343,14 @@ namespace ToEE_World_Builder
                     }
 
                     if (!DATA_PASS_ON)
-                        Helper.TryDeleteInteropFile();
+                        Helper.TryDeleteInteropPublication(bridgePublicationKey);
                 }
             }
         }
 
         private void PathNodeGen_Load(object sender, EventArgs e)
         {
+            Helper.BridgeMailbox.SetRecipientActive("PATHNODE", true);
             tmrPND.Enabled = true;
         }
     }

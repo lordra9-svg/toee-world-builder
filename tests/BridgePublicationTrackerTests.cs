@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using ToEE_World_Builder;
 
 public static class BridgePublicationTrackerTests
@@ -68,11 +69,83 @@ public static class BridgePublicationTrackerTests
         Assert(!mailbox.CanSecondaryEditorPoll("pub-A"), "cleared presentation blocks polling while queue remains");
     }
 
+
+    private static string ReadKey(string path)
+    {
+        return File.ReadAllText(path).Trim();
+    }
+
+    private static void TestPreservationPathAcknowledgesAndHoldsFreshCommand()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "wb-bridge-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string mailboxPath = Path.Combine(dir, "wb200_il.lri");
+            File.WriteAllText(mailboxPath, "DAYLOC 1 2 3");
+            BridgeMailboxCoordinator mailbox = new BridgeMailboxCoordinator();
+            mailbox.PendingRestoreCount = 1;
+            string expectedKey = ReadKey(mailboxPath);
+            mailbox.BeginRestorePresentation(expectedKey);
+
+            string error;
+            bool mailboxChanged;
+            string preserved = BridgeMailboxFileOps.PreserveInteropFile(mailboxPath, "DAYLOC 1 2 3", expectedKey, ReadKey, mailbox, out error, out mailboxChanged);
+            Assert(preserved != null, "preservation should succeed for matching publication:" + error);
+            Assert(File.Exists(preserved), "preserved claim should exist");
+            Assert(!File.Exists(mailboxPath), "mailbox should be empty after preservation");
+            Assert(!mailbox.AwaitingConsumption, "preservation must acknowledge consumption");
+
+            string freshKey = "DAYLOC 4 5 6";
+            Assert(!mailbox.CanSecondaryEditorPoll(freshKey), "fresh command must wait behind the older queued restore after preservation");
+            mailbox.BeginRestorePresentation("DAYLOC 7 8 9");
+            Assert(mailbox.CanSecondaryEditorPoll("DAYLOC 7 8 9"), "presented restored command may proceed");
+            Assert(!mailbox.CanSecondaryEditorPoll(freshKey), "fresh command still waits while restore is pending");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch (Exception) { }
+        }
+    }
+
+    private static void TestIdentityFailureDoesNotBindOrProcess()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "wb-bridge-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string mailboxPath = Path.Combine(dir, "wb200_il.lri");
+            File.WriteAllText(mailboxPath, "PNDLOC 1 2");
+            BridgeMailboxCoordinator mailbox = new BridgeMailboxCoordinator();
+            BridgePublicationTracker tracker = new BridgePublicationTracker();
+            mailbox.PendingRestoreCount = 1;
+            mailbox.BeginRestorePresentation("pub-A");
+            Assert(!mailbox.CanSecondaryEditorPoll(null), "null identity must not be pollable");
+            string bound;
+            Assert(!tracker.TryBind(null, "document-1", out bound), "null identity must not bind");
+            Assert(tracker.Count == 0, "failed identity lookup must not create a binding");
+
+            string error;
+            bool mailboxChanged;
+            string preserved = BridgeMailboxFileOps.PreserveInteropFile(mailboxPath, "PNDLOC 1 2", "pub-A", null, mailbox, out error, out mailboxChanged);
+            Assert(preserved == null && !mailboxChanged, "identity failure must not preserve or report mailbox changed");
+            Assert(!string.IsNullOrEmpty(error), "identity failure must report an error");
+            Assert(File.Exists(mailboxPath), "mailbox file must remain untouched on identity failure");
+            Assert(mailbox.AwaitingConsumption, "failed preservation must not acknowledge consumption");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch (Exception) { }
+        }
+    }
+
     public static int Main()
     {
         TestIdenticalQueuedPublicationsKeepSeparateBindings();
         TestPreservedRestoredCommandHoldsFreshCommandBehindQueue();
         TestPermitRequiresPresentedPublicationIdentity();
+        TestPreservationPathAcknowledgesAndHoldsFreshCommand();
+        TestIdentityFailureDoesNotBindOrProcess();
         Console.WriteLine("BridgePublicationTracker tests passed");
         return 0;
     }

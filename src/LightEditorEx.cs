@@ -511,6 +511,12 @@ namespace ToEE_World_Builder
                 e.Cancel = true;
         }
 
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            Helper.BridgeMailbox.SetRecipientActive("LIGHT", false);
+            base.OnFormClosed(e);
+        }
+
         private void SetLightEdInterfaceState(bool state)
         {
             int_state = state;
@@ -621,6 +627,7 @@ namespace ToEE_World_Builder
 
         private void LightEditorEx_Load(object sender, EventArgs e)
         {
+            Helper.BridgeMailbox.SetRecipientActive("LIGHT", true);
             SetLightEdInterfaceState(false); // disable buttons by default
             tmrLGT.Enabled = true;
         }
@@ -864,10 +871,9 @@ namespace ToEE_World_Builder
         private string GetBridgeTargetKey()
         {
             int lightIndex = (int)CurLight.Value;
-            string lightKey = "";
             if (lightIndex >= 0 && lightIndex < lightIdentities.Count)
-                lightKey = (string)lightIdentities[lightIndex];
-            return lightDocumentGeneration.ToString() + "|" + lightIndex.ToString() + "|" + lightKey;
+                return lightDocumentGeneration.ToString() + "|light|" + (string)lightIdentities[lightIndex];
+            return lightDocumentGeneration.ToString() + "|nolight|" + lightIndex.ToString();
         }
 
         private bool TryBindBridgeCommand(string message, string publicationKey)
@@ -880,7 +886,7 @@ namespace ToEE_World_Builder
 
             string preserveError;
             bool mailboxChanged;
-            string preservedPath = Helper.PreserveInteropFile(message, out preserveError, out mailboxChanged);
+            string preservedPath = Helper.PreserveInteropFile(message, publicationKey, out preserveError, out mailboxChanged);
             bridgeCommandTracker.Remove(publicationKey);
             pendingBridgePublicationKey = null;
             if (preservedPath != null)
@@ -942,7 +948,7 @@ namespace ToEE_World_Builder
                                 return;
                             if (PriX.Enabled)
                             {
-                                if (!Helper.TryDeleteInteropFile())
+                                if (!Helper.TryDeleteInteropPublication(bridgePublicationKey))
                                     return;
                                 ClearPendingBridgeCommand();
                                 PriX.Text = wbl_data_arr[1];
@@ -951,7 +957,7 @@ namespace ToEE_World_Builder
                             }
                             else
                             {
-                                if (!Helper.TryDeleteInteropFile())
+                                if (!Helper.TryDeleteInteropPublication(bridgePublicationKey))
                                     return;
                                 ClearPendingBridgeCommand();
                                 MessageBox.Show("Please open a sector file in the light editor first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -963,7 +969,7 @@ namespace ToEE_World_Builder
                     }
 
                     if (!DATA_PASS_ON)
-                        Helper.TryDeleteInteropFile();
+                        Helper.TryDeleteInteropPublication(bridgePublicationKey);
                 }
             }
         }
