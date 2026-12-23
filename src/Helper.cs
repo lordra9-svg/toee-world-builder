@@ -93,6 +93,16 @@ namespace ToEE_World_Builder
         public static bool InteropPollingEnabled = true;
         public static bool InteropDeleteWarningShown = false;
         public static Hashtable InteropDeleteRetryAfterByPath = new Hashtable(StringComparer.OrdinalIgnoreCase);
+        // Number of commands Main currently holds in its private restore queue.
+        // Other editors keep their pending binding while the mailbox is
+        // temporarily absent because Main is about to restore one of these.
+        public static int InteropRestorePendingCount = 0;
+        private static long InteropMailboxConsumedVersion = 0;
+
+        public static long GetInteropMailboxConsumedVersion()
+        {
+            return InteropMailboxConsumedVersion;
+        }
 
         public static bool TryProbeInteropFile(string path, out bool exists, out string error)
         {
@@ -125,6 +135,8 @@ namespace ToEE_World_Builder
             {
                 File.Delete(path);
                 InteropDeleteRetryAfterByPath.Remove(path);
+                if (string.Equals(path, InteropPath, StringComparison.OrdinalIgnoreCase))
+                    InteropMailboxConsumedVersion++;
                 return true;
             }
             catch (Exception ex)
@@ -225,7 +237,14 @@ namespace ToEE_World_Builder
                         movedLine = sr.ReadLine();
                 }
                 catch (Exception) { movedReadable = false; }
-                if (!movedReadable || !string.Equals(movedLine, expectedMessage, StringComparison.Ordinal))
+                if (!movedReadable)
+                {
+                    // Do not guess whether the moved file is a replacement: keep it
+                    // outside polling and let the caller disable polling and report it.
+                    error = "The preserved Bridge command could not be read to verify that it is the refused message; it remains at '" + preservedPath + "'.";
+                    return null;
+                }
+                if (!string.Equals(movedLine, expectedMessage, StringComparison.Ordinal))
                 {
                     // The mailbox was replaced between verification and the move.
                     // Return the replacement without overwriting a newer mailbox.

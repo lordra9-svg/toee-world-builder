@@ -23168,25 +23168,67 @@ namespace ToEE_World_Builder
 								throw new IOException("Backup file is missing: " + op.BackupPath);
 							if (File.Exists(op.TargetPath))
 							{
-								if (!FileMatchesHash(op.TargetPath, op.CommittedHash))
+								// Move the published file out of the way first, then verify the
+								// moved file. A non-cooperating writer that edits between the
+								// check and replacement can therefore never have its edit lost.
+								string displacedPath = GetSiblingTempPath(op.TargetPath, ".rbk");
+								File.Move(op.TargetPath, displacedPath);
+								if (!FileMatchesHash(displacedPath, op.CommittedHash))
+								{
+									try
+									{
+										if (!File.Exists(op.TargetPath))
+											File.Move(displacedPath, op.TargetPath);
+									}
+									catch (Exception) { }
+									if (File.Exists(displacedPath))
+										throw new IOException("Rollback conflict: the target file was changed by another editor; the changed file was preserved at " + displacedPath + " and the original at " + op.BackupPath + ".");
 									throw new IOException("Rollback conflict: the target file was changed by another editor and was left untouched; the original is preserved at " + op.BackupPath + ".");
-								File.Replace(op.BackupPath, op.TargetPath, null);
+								}
+								try
+								{
+									File.Move(op.BackupPath, op.TargetPath);
+								}
+								catch (Exception restoreEx)
+								{
+									try
+									{
+										if (!File.Exists(op.TargetPath))
+											File.Move(displacedPath, op.TargetPath);
+									}
+									catch (Exception) { }
+									throw new IOException("Could not restore the backup over the published file: " + restoreEx.Message + " (backup: " + op.BackupPath + "; published file: " + displacedPath + ")", restoreEx);
+								}
+								op.BackupPath = null;
+								TryDeleteFileQuietly(displacedPath);
 							}
 							else
 							{
 								File.Move(op.BackupPath, op.TargetPath);
+								op.BackupPath = null;
 							}
-							op.BackupPath = null;
 						}
 						else
 						{
 							// Original was absent before this save. Remove the new file only
-							// when it is still the exact file this save published.
+							// when the moved file is still the exact file this save published.
 							if (File.Exists(op.TargetPath))
 							{
-								if (!FileMatchesHash(op.TargetPath, op.CommittedHash))
+								string displacedPath = GetSiblingTempPath(op.TargetPath, ".rbk");
+								File.Move(op.TargetPath, displacedPath);
+								if (!FileMatchesHash(displacedPath, op.CommittedHash))
+								{
+									try
+									{
+										if (!File.Exists(op.TargetPath))
+											File.Move(displacedPath, op.TargetPath);
+									}
+									catch (Exception) { }
+									if (File.Exists(displacedPath))
+										throw new IOException("Rollback conflict: a file published by another editor now exists at the target path; the changed file was preserved at " + displacedPath + ".");
 									throw new IOException("Rollback conflict: a file published by another editor now exists at the target path and was left untouched.");
-								File.Delete(op.TargetPath);
+								}
+								TryDeleteFileQuietly(displacedPath);
 							}
 						}
 						op.RolledBack = true;
@@ -24863,12 +24905,19 @@ namespace ToEE_World_Builder
 		private string LAST_RESTORED_BRIDGE_HASH = null;
 		private DateTime LAST_RESTORED_BRIDGE_WRITE_TIME = DateTime.MinValue;
 		private long LAST_RESTORED_BRIDGE_LENGTH = -1;
+		private long LAST_RESTORED_BRIDGE_CONSUMED_VERSION = -1;
 
 		private void ClearLastRestoredBridgeMessage()
 		{
 			LAST_RESTORED_BRIDGE_HASH = null;
 			LAST_RESTORED_BRIDGE_WRITE_TIME = DateTime.MinValue;
 			LAST_RESTORED_BRIDGE_LENGTH = -1;
+			LAST_RESTORED_BRIDGE_CONSUMED_VERSION = -1;
+		}
+
+		private void SyncPendingBridgeRestoreState()
+		{
+			Helper.InteropRestorePendingCount = PENDING_BRIDGE_RESTORE_PATHS.Count;
 		}
 
 		private bool IsMainBridgeCommand(string command)
@@ -24897,6 +24946,7 @@ namespace ToEE_World_Builder
 			{
 				if (!PENDING_BRIDGE_RESTORE_PATHS.Contains(claimPath))
 					PENDING_BRIDGE_RESTORE_PATHS.Add(claimPath);
+				SyncPendingBridgeRestoreState();
 				MessageBox.Show("A pending ToEE-to-WB Bridge message could not be returned to the mailbox immediately. It was preserved at:\n\n" + preservedPath + "\n\nThe mailbox is occupied by another file or could not be updated. World Builder will return the preserved file to:\n\n" + Helper.InteropPath + "\n\nautomatically once the mailbox path is available.", "Bridge cleanup warning", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 			}
 		}
@@ -24913,21 +24963,29 @@ namespace ToEE_World_Builder
 				{
 					if (LAST_RESTORED_BRIDGE_HASH != null)
 					{
-						DateTime writeTime;
-						long length;
-						string mailboxHash;
-						if (!TryReadBridgeFingerprint(Helper.InteropPath, out writeTime, out length, out mailboxHash))
-							return;
-						if (string.Equals(mailboxHash, LAST_RESTORED_BRIDGE_HASH, StringComparison.Ordinal)
-							&& length == LAST_RESTORED_BRIDGE_LENGTH
-							&& writeTime == LAST_RESTORED_BRIDGE_WRITE_TIME)
-							return;
+						// If any editor deleted the restored mailbox file, a new file
+						// now present is a fresh publication even when identical.
+						if (Helper.GetInteropMailboxConsumedVersion() != LAST_RESTORED_BRIDGE_CONSUMED_VERSION)
+							ClearLastRestoredBridgeMessage();
+						else
+						{
+							DateTime writeTime;
+							long length;
+							string mailboxHash;
+							if (!TryReadBridgeFingerprint(Helper.InteropPath, out writeTime, out length, out mailboxHash))
+								return;
+							if (string.Equals(mailboxHash, LAST_RESTORED_BRIDGE_HASH, StringComparison.Ordinal)
+								&& length == LAST_RESTORED_BRIDGE_LENGTH
+								&& writeTime == LAST_RESTORED_BRIDGE_WRITE_TIME)
+								return;
+						}
 					}
 					string newerClaim = GetSiblingTempPath(Helper.InteropPath, ".claim");
 					try
 					{
 						File.Move(Helper.InteropPath, newerClaim);
 						PENDING_BRIDGE_RESTORE_PATHS.Add(newerClaim);
+						SyncPendingBridgeRestoreState();
 						ClearLastRestoredBridgeMessage();
 					}
 					catch (Exception)
@@ -24944,23 +25002,29 @@ namespace ToEE_World_Builder
 				{
 					string oldestProbeError;
 					if (!ProbeBridgePath(oldest, out oldestProbeError) && oldestProbeError == null)
+					{
 						PENDING_BRIDGE_RESTORE_PATHS.RemoveAt(0);
+						SyncPendingBridgeRestoreState();
+					}
 					return;
 				}
 				if (TryRestoreClaimedBridgeFile(oldest) != null)
 					return;
 				PENDING_BRIDGE_RESTORE_PATHS.RemoveAt(0);
+				SyncPendingBridgeRestoreState();
 				if (PENDING_BRIDGE_RESTORE_PATHS.Count > 0 && oldestHash != null)
 				{
 					LAST_RESTORED_BRIDGE_HASH = oldestHash;
 					LAST_RESTORED_BRIDGE_WRITE_TIME = oldestWriteTime;
 					LAST_RESTORED_BRIDGE_LENGTH = oldestLength;
+					LAST_RESTORED_BRIDGE_CONSUMED_VERSION = Helper.GetInteropMailboxConsumedVersion();
 				}
 				else
 					ClearLastRestoredBridgeMessage();
 				return;
 			}
 			ClearLastRestoredBridgeMessage();
+			SyncPendingBridgeRestoreState();
 		}
 
 		private void PreserveInvalidBridgeClaim(string claimPath, string reason)

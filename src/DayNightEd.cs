@@ -273,7 +273,7 @@ namespace ToEE_World_Builder
             else if (!mailboxChanged)
             {
                 Helper.InteropPollingEnabled = false;
-                MessageBox.Show("A pending ToEE-to-WB Bridge command was not applied because the active transition target changed before the mailbox file could be cleared.\n\nPreserving the mailbox file failed: " + (preserveError ?? "The mailbox path could not be updated.") + "\n\nBridge polling has been disabled; the message remains in the mailbox and will not be applied to the new target.", "Bridge command not applied", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show("A pending ToEE-to-WB Bridge command was not applied because the active transition target changed before the mailbox file could be cleared.\n\nPreserving the mailbox file failed: " + (preserveError ?? "The mailbox path could not be updated.") + "\n\nBridge polling has been disabled; the pending message will not be applied to the new target.", "Bridge command not applied", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
             return false;
         }
@@ -293,7 +293,7 @@ namespace ToEE_World_Builder
                 string interopProbeError;
                 if (!Helper.TryProbeInteropFile(Helper.InteropPath, out interopExists, out interopProbeError))
                     return;
-                if (!interopExists && pendingBridgeMessage != null)
+                if (!interopExists && pendingBridgeMessage != null && Helper.InteropRestorePendingCount == 0)
                     ClearPendingBridgeCommand();
             }
             if (Helper.InteropPollingEnabled && File.Exists(Helper.InteropPath))
