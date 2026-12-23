@@ -9,7 +9,7 @@ public static class BridgePublicationTrackerTests
             throw new Exception(message);
     }
 
-    public static int Main()
+    private static void TestIdenticalQueuedPublicationsKeepSeparateBindings()
     {
         BridgePublicationTracker tracker = new BridgePublicationTracker();
         string bound;
@@ -26,7 +26,53 @@ public static class BridgePublicationTrackerTests
         tracker.Clear();
         Assert(tracker.TryBind("pub-new", "document-2", out bound), "cleared tracker should bind to the new document");
         Assert(bound == "document-2", "new binding should use document-2");
+    }
 
+    private static void TestPreservedRestoredCommandHoldsFreshCommandBehindQueue()
+    {
+        BridgeMailboxCoordinator mailbox = new BridgeMailboxCoordinator();
+        BridgePublicationTracker tracker = new BridgePublicationTracker();
+        string bound;
+
+        // Main restored A while B remains in its restore queue.
+        mailbox.PendingRestoreCount = 1;
+        mailbox.BeginRestorePresentation("pub-A");
+        Assert(tracker.TryBind("pub-A", "document-old", out bound), "A initially binds to the original document");
+
+        // The document changes, so the editor preserves A instead of applying it.
+        Assert(!tracker.TryBind("pub-A", "document-new", out bound), "A must not bind to the successor document");
+        tracker.Remove("pub-A");
+        mailbox.AcknowledgeConsumption();
+
+        // Fresh command C arrives before Main restores queued B: C must wait.
+        Assert(!mailbox.CanSecondaryEditorPoll("pub-C"), "fresh command must wait behind older queued restore B");
+        Assert(!mailbox.CanSecondaryEditorPoll("pub-B"), "B is not pollable until Main presents it");
+
+        // Main presents B with the exact physical identity; now B may be consumed.
+        mailbox.BeginRestorePresentation("pub-B");
+        Assert(mailbox.CanSecondaryEditorPoll("pub-B"), "presented restored command B may be consumed");
+        Assert(!mailbox.CanSecondaryEditorPoll("pub-C"), "a replacement publication must not consume B's permit");
+        mailbox.AcknowledgeConsumption();
+        mailbox.PendingRestoreCount = 0; // Main restored the last queued command
+        Assert(mailbox.CanSecondaryEditorPoll("pub-C"), "fresh command may proceed once the restore queue drains");
+    }
+
+    private static void TestPermitRequiresPresentedPublicationIdentity()
+    {
+        BridgeMailboxCoordinator mailbox = new BridgeMailboxCoordinator();
+        mailbox.PendingRestoreCount = 1;
+        mailbox.BeginRestorePresentation("pub-A");
+        Assert(!mailbox.CanSecondaryEditorPoll("pub-C"), "replacement C cannot use A's permit");
+        Assert(mailbox.CanSecondaryEditorPoll("pub-A"), "exact presented A is allowed");
+        mailbox.ClearPresentation();
+        Assert(!mailbox.CanSecondaryEditorPoll("pub-A"), "cleared presentation blocks polling while queue remains");
+    }
+
+    public static int Main()
+    {
+        TestIdenticalQueuedPublicationsKeepSeparateBindings();
+        TestPreservedRestoredCommandHoldsFreshCommandBehindQueue();
+        TestPermitRequiresPresentedPublicationIdentity();
         Console.WriteLine("BridgePublicationTracker tests passed");
         return 0;
     }

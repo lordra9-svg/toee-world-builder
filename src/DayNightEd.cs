@@ -38,9 +38,9 @@ namespace ToEE_World_Builder
         private byte[] MOB_GUID_BYTES = new byte[24];
         private string nxd_file = "";
         private ArrayList nxd_nodes = new ArrayList();
-        private int nxdDocumentGeneration = 0;
+        private long nxdDocumentGeneration = 0;
         private string pendingBridgePublicationKey = null;
-        private BridgePublicationTracker bridgeCommandTracker = new BridgePublicationTracker();
+        private static BridgePublicationTracker bridgeCommandTracker = new BridgePublicationTracker();
 
         private NXD LoadNode(BinaryReader br)
         {
@@ -110,7 +110,7 @@ namespace ToEE_World_Builder
         {
             if (openFileDialog1.ShowDialog() == DialogResult.OK)
             {
-                nxdDocumentGeneration++;
+                nxdDocumentGeneration = Helper.NextBridgeDocumentGeneration();
                 nxd_nodes.Clear();
                 lstMOBs.Items.Clear();
 
@@ -247,7 +247,7 @@ namespace ToEE_World_Builder
                 if (node.G_GUID != null && node.G_GUID.Length >= 24)
                     entryKey = Helper.GEN_ConvertBytesToStringGUID(node.G_GUID);
             }
-            return nxdDocumentGeneration.ToString() + "|" + entryKey;
+            return nxdDocumentGeneration.ToString() + "|" + lstMOBs.SelectedIndex.ToString() + "|" + entryKey;
         }
 
         private bool TryBindBridgeCommand(string message, string publicationKey)
@@ -295,31 +295,24 @@ namespace ToEE_World_Builder
                 string interopProbeError;
                 if (!Helper.TryProbeInteropFile(Helper.InteropPath, out interopExists, out interopProbeError))
                     return;
-                if (!interopExists && Helper.InteropRestorePendingCount == 0)
+                if (!interopExists && Helper.BridgeMailbox.PendingRestoreCount == 0)
                     ClearAllPendingBridgeCommands();
             }
-            // While Main holds older queued restores and is not currently
-            // presenting the next one in the mailbox, a fresh publication must
-            // wait so it cannot overtake those older commands.
-            if (Helper.InteropPollingEnabled && Helper.InteropRestorePendingCount > 0 && !Helper.InteropRestoreAwaitingConsumption)
+            if (!Helper.InteropPollingEnabled)
                 return;
-            if (Helper.InteropPollingEnabled && File.Exists(Helper.InteropPath))
+            string bridgeMessage;
+            string bridgePublicationKey;
+            if (!Helper.TryReadInteropPublication(out bridgeMessage, out bridgePublicationKey))
+                return;
+            // While Main holds older queued restores, only the exact physical
+            // publication Main presented may be consumed by a secondary editor.
+            if (!Helper.BridgeMailbox.CanSecondaryEditorPoll(bridgePublicationKey))
+                return;
             {
-                string wbl_data = "";
+                string wbl_data = bridgeMessage;
                 bool DATA_PASS_ON = false;
-                try
-                {
-                    StreamReader sr = new StreamReader(Helper.InteropPath);
-                    wbl_data = sr.ReadLine();
-                    sr.Close();
-                }
-                catch (Exception) { }
                 if (wbl_data != "")
                 {
-                    string bridgeMessage = wbl_data;
-                    string bridgePublicationKey = Helper.GetInteropPublicationKey(Helper.InteropPath);
-                    if (bridgePublicationKey == null)
-                        return;
                     string[] wbl_data_arr = wbl_data.Split(' ');
                     wbl_data = "";
                     switch (wbl_data_arr[0])

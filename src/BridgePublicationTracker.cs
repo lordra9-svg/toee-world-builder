@@ -38,4 +38,64 @@ namespace ToEE_World_Builder
             get { return bindings.Count; }
         }
     }
+
+    // Coordinates Main's restore queue with secondary editors. A fresh public
+    // publication may only be consumed when no older restore is pending, or
+    // when it is the exact physical publication Main just presented.
+    public class BridgeMailboxCoordinator
+    {
+        private int pendingRestoreCount = 0;
+        private bool awaitingConsumption = false;
+        private string awaitingPublicationKey = null;
+        private long consumedVersion = 0;
+
+        public int PendingRestoreCount
+        {
+            get { return pendingRestoreCount; }
+            set { pendingRestoreCount = value; }
+        }
+
+        public long ConsumedVersion
+        {
+            get { return consumedVersion; }
+        }
+
+        public bool AwaitingConsumption
+        {
+            get { return awaitingConsumption; }
+        }
+
+        public string AwaitingPublicationKey
+        {
+            get { return awaitingPublicationKey; }
+        }
+
+        public void BeginRestorePresentation(string publicationKey)
+        {
+            awaitingConsumption = true;
+            awaitingPublicationKey = publicationKey;
+        }
+
+        public void ClearPresentation()
+        {
+            awaitingConsumption = false;
+            awaitingPublicationKey = null;
+        }
+
+        public void AcknowledgeConsumption()
+        {
+            consumedVersion++;
+            awaitingConsumption = false;
+            awaitingPublicationKey = null;
+        }
+
+        public bool CanSecondaryEditorPoll(string currentPublicationKey)
+        {
+            if (pendingRestoreCount == 0)
+                return true;
+            if (!awaitingConsumption || awaitingPublicationKey == null || currentPublicationKey == null)
+                return false;
+            return string.Equals(awaitingPublicationKey, currentPublicationKey, StringComparison.Ordinal);
+        }
+    }
 }

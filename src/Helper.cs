@@ -93,22 +93,23 @@ namespace ToEE_World_Builder
         public static bool InteropPollingEnabled = true;
         public static bool InteropDeleteWarningShown = false;
         public static Hashtable InteropDeleteRetryAfterByPath = new Hashtable(StringComparer.OrdinalIgnoreCase);
-        // Number of commands Main currently holds in its private restore queue.
-        // Other editors keep their pending binding while the mailbox is
-        // temporarily absent because Main is about to restore one of these.
-        public static int InteropRestorePendingCount = 0;
-        public static bool InteropRestoreAwaitingConsumption = false;
-        private static long InteropMailboxConsumedVersion = 0;
+        public static BridgeMailboxCoordinator BridgeMailbox = new BridgeMailboxCoordinator();
+        private static long BridgeDocumentGenerationCounter = 0;
+
+        public static long NextBridgeDocumentGeneration()
+        {
+            BridgeDocumentGenerationCounter++;
+            return BridgeDocumentGenerationCounter;
+        }
 
         public static long GetInteropMailboxConsumedVersion()
         {
-            return InteropMailboxConsumedVersion;
+            return BridgeMailbox.ConsumedVersion;
         }
 
         private static void AcknowledgeInteropMailboxConsumption()
         {
-            InteropMailboxConsumedVersion++;
-            InteropRestoreAwaitingConsumption = false;
+            BridgeMailbox.AcknowledgeConsumption();
         }
 
         [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
@@ -142,47 +143,69 @@ namespace ToEE_World_Builder
         [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool CloseHandle(IntPtr handle);
 
-        // Returns an identity for the physical publication file. File identity survives
-        // renames through Private claims/restore queues, and differs for a new file even
-        // when its content and timestamp match another publication.
-        public static string GetInteropPublicationKey(string path)
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool ReadFile(IntPtr fileHandle, byte[] buffer, uint bytesToRead, out uint bytesRead, IntPtr overlapped);
+
+        private static string BuildPublicationKey(BridgeFileInformation info, string message)
         {
+            long writeTime = ((long)info.LastWriteTime.High << 32) | info.LastWriteTime.Low;
+            long size = ((long)info.SizeHigh << 32) | info.SizeLow;
+            return "fh:" + info.VolumeSerialNumber.ToString("X8") + ":" + info.FileIndexHigh.ToString("X8") + ":" + info.FileIndexLow.ToString("X8") + ":" + writeTime.ToString() + ":" + size.ToString() + ":" + (message ?? "");
+        }
+
+        // Reads the command line and its physical publication identity from one
+        // open handle. Fails safely (returns false) when Win32 file identity is
+        // unavailable instead of guessing from ambiguous metadata.
+        private static bool TryReadInteropPublicationFromPath(string path, out string message, out string publicationKey)
+        {
+            message = null;
+            publicationKey = null;
             try
             {
                 IntPtr handle = CreateFile(path, 0x80000000, 7, IntPtr.Zero, 3, 0, IntPtr.Zero);
-                if (handle != IntPtr.Zero && handle != new IntPtr(-1))
+                if (handle == IntPtr.Zero || handle == new IntPtr(-1))
+                    return false;
+                try
                 {
-                    try
-                    {
-                        BridgeFileInformation info;
-                        if (GetFileInformationByHandle(handle, out info))
-                            return "fh:" + info.VolumeSerialNumber.ToString("X8") + ":" + info.FileIndexHigh.ToString("X8") + ":" + info.FileIndexLow.ToString("X8");
-                    }
-                    finally
-                    {
-                        CloseHandle(handle);
-                    }
+                    BridgeFileInformation info;
+                    if (!GetFileInformationByHandle(handle, out info))
+                        return false;
+                    byte[] buffer = new byte[4096];
+                    uint bytesRead;
+                    if (!ReadFile(handle, buffer, (uint)buffer.Length, out bytesRead, IntPtr.Zero) || bytesRead == 0)
+                        return false;
+                    int lineLength = 0;
+                    while (lineLength < bytesRead && buffer[lineLength] != 13 && buffer[lineLength] != 10)
+                        lineLength++;
+                    message = System.Text.Encoding.UTF8.GetString(buffer, 0, lineLength);
+                    publicationKey = BuildPublicationKey(info, message);
+                    return message != null;
+                }
+                finally
+                {
+                    CloseHandle(handle);
                 }
             }
             catch (Exception)
             {
+                message = null;
+                publicationKey = null;
+                return false;
             }
-            try
-            {
-                FileInfo info = new FileInfo(path);
-                if (!info.Exists)
-                    return null;
-                using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
-                using (System.Security.Cryptography.SHA256Managed sha = new System.Security.Cryptography.SHA256Managed())
-                {
-                    string hash = BitConverter.ToString(sha.ComputeHash(fs));
-                    return "fp:" + info.LastWriteTimeUtc.Ticks + ":" + info.Length + ":" + hash;
-                }
-            }
-            catch (Exception)
-            {
+        }
+
+        public static bool TryReadInteropPublication(out string message, out string publicationKey)
+        {
+            return TryReadInteropPublicationFromPath(InteropPath, out message, out publicationKey);
+        }
+
+        public static string GetInteropPublicationKey(string path)
+        {
+            string message;
+            string key;
+            if (!TryReadInteropPublicationFromPath(path, out message, out key))
                 return null;
-            }
+            return key;
         }
 
         public static bool TryProbeInteropFile(string path, out bool exists, out string error)

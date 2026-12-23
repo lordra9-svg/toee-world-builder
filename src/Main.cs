@@ -24900,6 +24900,7 @@ namespace ToEE_World_Builder
 		private DateTime LAST_RESTORED_BRIDGE_WRITE_TIME = DateTime.MinValue;
 		private long LAST_RESTORED_BRIDGE_LENGTH = -1;
 		private long LAST_RESTORED_BRIDGE_CONSUMED_VERSION = -1;
+		private string LAST_RESTORED_BRIDGE_PUBLICATION_KEY = null;
 
 		private void ClearLastRestoredBridgeMessage()
 		{
@@ -24907,12 +24908,13 @@ namespace ToEE_World_Builder
 			LAST_RESTORED_BRIDGE_WRITE_TIME = DateTime.MinValue;
 			LAST_RESTORED_BRIDGE_LENGTH = -1;
 			LAST_RESTORED_BRIDGE_CONSUMED_VERSION = -1;
-			Helper.InteropRestoreAwaitingConsumption = false;
+			LAST_RESTORED_BRIDGE_PUBLICATION_KEY = null;
+			Helper.BridgeMailbox.ClearPresentation();
 		}
 
 		private void SyncPendingBridgeRestoreState()
 		{
-			Helper.InteropRestorePendingCount = PENDING_BRIDGE_RESTORE_PATHS.Count;
+			Helper.BridgeMailbox.PendingRestoreCount = PENDING_BRIDGE_RESTORE_PATHS.Count;
 		}
 
 		private bool IsMainBridgeCommand(string command)
@@ -24969,9 +24971,11 @@ namespace ToEE_World_Builder
 							string mailboxHash;
 							if (!TryReadBridgeFingerprint(Helper.InteropPath, out writeTime, out length, out mailboxHash))
 								return;
+							string mailboxPublicationKey = Helper.GetInteropPublicationKey(Helper.InteropPath);
 							if (string.Equals(mailboxHash, LAST_RESTORED_BRIDGE_HASH, StringComparison.Ordinal)
 								&& length == LAST_RESTORED_BRIDGE_LENGTH
-								&& writeTime == LAST_RESTORED_BRIDGE_WRITE_TIME)
+								&& writeTime == LAST_RESTORED_BRIDGE_WRITE_TIME
+								&& string.Equals(mailboxPublicationKey, LAST_RESTORED_BRIDGE_PUBLICATION_KEY, StringComparison.Ordinal))
 								return;
 						}
 					}
@@ -25013,7 +25017,8 @@ namespace ToEE_World_Builder
 					LAST_RESTORED_BRIDGE_WRITE_TIME = oldestWriteTime;
 					LAST_RESTORED_BRIDGE_LENGTH = oldestLength;
 					LAST_RESTORED_BRIDGE_CONSUMED_VERSION = Helper.GetInteropMailboxConsumedVersion();
-					Helper.InteropRestoreAwaitingConsumption = true;
+					LAST_RESTORED_BRIDGE_PUBLICATION_KEY = Helper.GetInteropPublicationKey(Helper.InteropPath);
+					Helper.BridgeMailbox.BeginRestorePresentation(LAST_RESTORED_BRIDGE_PUBLICATION_KEY);
 				}
 				else
 					ClearLastRestoredBridgeMessage();

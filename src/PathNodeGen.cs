@@ -81,9 +81,9 @@ namespace ToEE_World_Builder
         private Timer tmrPND;
         private ToolStripMenuItem experimentalToolStripMenuItem;
         private IContainer components;
-        private int pndDocumentGeneration = 0;
+        private long pndDocumentGeneration = 0;
         private string pendingBridgePublicationKey = null;
-        private BridgePublicationTracker bridgeCommandTracker = new BridgePublicationTracker();
+        private static BridgePublicationTracker bridgeCommandTracker = new BridgePublicationTracker();
 
 		public PathNodeGen()
 		{
@@ -115,7 +115,6 @@ namespace ToEE_World_Builder
 		protected override void OnFormClosed(FormClosedEventArgs e)
 		{
 			tmrPND.Stop();
-			ClearAllPendingBridgeCommands();
 			base.OnFormClosed(e);
 		}
 
@@ -633,7 +632,7 @@ namespace ToEE_World_Builder
 		{
 			if (OpenPND.ShowDialog() == DialogResult.OK)
 			{
-				pndDocumentGeneration++;
+				pndDocumentGeneration = Helper.NextBridgeDocumentGeneration();
 				PNDHelper.CURRENT_TOP_ID = 0;
 				lstNodes.Items.Clear();
 				lstLinks.Items.Clear();
@@ -735,7 +734,7 @@ namespace ToEE_World_Builder
 					return;
 			}
 
-			pndDocumentGeneration++;
+			pndDocumentGeneration = Helper.NextBridgeDocumentGeneration();
 			PNDHelper.CURRENT_TOP_ID = 0;
 			lstNodes.Items.Clear();
 			lstLinks.Items.Clear();
@@ -1044,7 +1043,7 @@ namespace ToEE_World_Builder
                 if (pWnd.r_Step <= 0)
                     return;
 
-                pndDocumentGeneration++;
+                pndDocumentGeneration = Helper.NextBridgeDocumentGeneration();
                 // New PND file
                 PNDHelper.CURRENT_TOP_ID = 0;
                 lstNodes.Items.Clear();
@@ -1293,31 +1292,24 @@ namespace ToEE_World_Builder
                 string interopProbeError;
                 if (!Helper.TryProbeInteropFile(Helper.InteropPath, out interopExists, out interopProbeError))
                     return;
-                if (!interopExists && Helper.InteropRestorePendingCount == 0)
+                if (!interopExists && Helper.BridgeMailbox.PendingRestoreCount == 0)
                     ClearAllPendingBridgeCommands();
             }
-            // While Main holds older queued restores and is not currently
-            // presenting the next one in the mailbox, a fresh publication must
-            // wait so it cannot overtake those older commands.
-            if (Helper.InteropPollingEnabled && Helper.InteropRestorePendingCount > 0 && !Helper.InteropRestoreAwaitingConsumption)
+            if (!Helper.InteropPollingEnabled)
                 return;
-            if (Helper.InteropPollingEnabled && File.Exists(Helper.InteropPath))
+            string bridgeMessage;
+            string bridgePublicationKey;
+            if (!Helper.TryReadInteropPublication(out bridgeMessage, out bridgePublicationKey))
+                return;
+            // While Main holds older queued restores, only the exact physical
+            // publication Main presented may be consumed by a secondary editor.
+            if (!Helper.BridgeMailbox.CanSecondaryEditorPoll(bridgePublicationKey))
+                return;
             {
-                string wbl_data = "";
+                string wbl_data = bridgeMessage;
                 bool DATA_PASS_ON = false;
-                try
-                {
-                    StreamReader sr = new StreamReader(Helper.InteropPath);
-                    wbl_data = sr.ReadLine();
-                    sr.Close();
-                }
-                catch (Exception) { }
                 if (wbl_data != "")
                 {
-                    string bridgeMessage = wbl_data;
-                    string bridgePublicationKey = Helper.GetInteropPublicationKey(Helper.InteropPath);
-                    if (bridgePublicationKey == null)
-                        return;
                     string[] wbl_data_arr = wbl_data.Split(' ');
                     wbl_data = "";
                     switch (wbl_data_arr[0])

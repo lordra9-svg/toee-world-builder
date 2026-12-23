@@ -36,10 +36,10 @@ namespace ToEE_World_Builder
         public Helper.LightEx light = new Helper.LightEx(); // a light to be edited
         public string cur_sector = "";             // current sector file to be edited
         private string loadedSectorHash = null;    // SEC content hash when opened
-        private int lightDocumentGeneration = 0;
+        private long lightDocumentGeneration = 0;
         private ArrayList lightIdentities = new ArrayList();
         private string pendingBridgePublicationKey = null;
-        private BridgePublicationTracker bridgeCommandTracker = new BridgePublicationTracker();
+        private static BridgePublicationTracker bridgeCommandTracker = new BridgePublicationTracker();
 
         public LightEditorEx()
         {
@@ -460,7 +460,7 @@ namespace ToEE_World_Builder
                     return;
                 }
 
-                lightDocumentGeneration++;
+                lightDocumentGeneration = Helper.NextBridgeDocumentGeneration();
                 cur_sector = sectorPath;
                 CurSector.Text = oDlg.FileToOpen + ".sec";
                 using (MemoryStream mem = new MemoryStream(sectorBytes))
@@ -867,7 +867,7 @@ namespace ToEE_World_Builder
             string lightKey = "";
             if (lightIndex >= 0 && lightIndex < lightIdentities.Count)
                 lightKey = (string)lightIdentities[lightIndex];
-            return lightDocumentGeneration.ToString() + "|" + lightKey;
+            return lightDocumentGeneration.ToString() + "|" + lightIndex.ToString() + "|" + lightKey;
         }
 
         private bool TryBindBridgeCommand(string message, string publicationKey)
@@ -915,31 +915,24 @@ namespace ToEE_World_Builder
                 string interopProbeError;
                 if (!Helper.TryProbeInteropFile(Helper.InteropPath, out interopExists, out interopProbeError))
                     return;
-                if (!interopExists && Helper.InteropRestorePendingCount == 0)
+                if (!interopExists && Helper.BridgeMailbox.PendingRestoreCount == 0)
                     ClearAllPendingBridgeCommands();
             }
-            // While Main holds older queued restores and is not currently
-            // presenting the next one in the mailbox, a fresh publication must
-            // wait so it cannot overtake those older commands.
-            if (Helper.InteropPollingEnabled && Helper.InteropRestorePendingCount > 0 && !Helper.InteropRestoreAwaitingConsumption)
+            if (!Helper.InteropPollingEnabled)
                 return;
-            if (Helper.InteropPollingEnabled && File.Exists(Helper.InteropPath))
+            string bridgeMessage;
+            string bridgePublicationKey;
+            if (!Helper.TryReadInteropPublication(out bridgeMessage, out bridgePublicationKey))
+                return;
+            // While Main holds older queued restores, only the exact physical
+            // publication Main presented may be consumed by a secondary editor.
+            if (!Helper.BridgeMailbox.CanSecondaryEditorPoll(bridgePublicationKey))
+                return;
             {
-                string wbl_data = "";
+                string wbl_data = bridgeMessage;
                 bool DATA_PASS_ON = false;
-                try
-                {
-                    StreamReader sr = new StreamReader(Helper.InteropPath);
-                    wbl_data = sr.ReadLine();
-                    sr.Close();
-                }
-                catch (Exception) { }
                 if (wbl_data != "")
                 {
-                    string bridgeMessage = wbl_data;
-                    string bridgePublicationKey = Helper.GetInteropPublicationKey(Helper.InteropPath);
-                    if (bridgePublicationKey == null)
-                        return;
                     string[] wbl_data_arr = wbl_data.Split(' ');
                     wbl_data = "";
                     switch (wbl_data_arr[0])
