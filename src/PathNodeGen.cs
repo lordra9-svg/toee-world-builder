@@ -1260,13 +1260,15 @@ namespace ToEE_World_Builder
             if (string.Equals(pendingBridgeTargetKey, targetKey, StringComparison.Ordinal))
                 return true;
 
+            string pendingMessage = pendingBridgeMessage;
             string preserveError;
-            string preservedPath = Helper.PreserveInteropFile(out preserveError);
+            bool mailboxChanged;
+            string preservedPath = Helper.PreserveInteropFile(pendingMessage, out preserveError, out mailboxChanged);
             pendingBridgeMessage = null;
             pendingBridgeTargetKey = null;
             if (preservedPath != null)
                 MessageBox.Show("A pending ToEE-to-WB Bridge command was not applied because the active path-node document changed before the mailbox file could be cleared.\n\nThe command was preserved outside the polling mailbox at:\n\n" + preservedPath, "Bridge command preserved", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            else
+            else if (!mailboxChanged)
             {
                 Helper.InteropPollingEnabled = false;
                 MessageBox.Show("A pending ToEE-to-WB Bridge command was not applied because the active path-node document changed before the mailbox file could be cleared.\n\nPreserving the mailbox file failed: " + (preserveError ?? "The mailbox path could not be updated.") + "\n\nBridge polling has been disabled; the message remains in the mailbox and will not be applied to the new target.", "Bridge command not applied", MessageBoxButtons.OK, MessageBoxIcon.Warning);

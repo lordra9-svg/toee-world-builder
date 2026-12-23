@@ -146,7 +146,12 @@ namespace ToEE_World_Builder
             string directory = Path.GetDirectoryName(targetPath);
             if (string.IsNullOrEmpty(directory))
                 directory = ".";
-            string fullDirectory = Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string fullDirectory = Path.GetFullPath(directory);
+            string rootDirectory = Path.GetPathRoot(fullDirectory);
+            if (string.IsNullOrEmpty(rootDirectory))
+                rootDirectory = Path.DirectorySeparatorChar.ToString();
+            if (fullDirectory.Length > rootDirectory.Length)
+                fullDirectory = fullDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             if (fullDirectory.Length == 0)
                 fullDirectory = Path.DirectorySeparatorChar.ToString();
             int maxPathLength = 259; // legacy .NET Framework limit leaves room for the terminating null
@@ -170,18 +175,77 @@ namespace ToEE_World_Builder
         // that cannot be applied to the current editor target.
         public static string PreserveInteropFile(out string error)
         {
+            bool mailboxChanged;
+            return PreserveInteropFile(null, out error, out mailboxChanged);
+        }
+
+        // Preserve the mailbox file only when it still contains expectedMessage.
+        // Returns null with mailboxChanged set when the mailbox is gone or now
+        // holds a different publication; callers should leave polling enabled
+        // and let the next tick process that publication normally.
+        public static string PreserveInteropFile(string expectedMessage, out string error, out bool mailboxChanged)
+        {
             error = null;
+            mailboxChanged = false;
+            if (expectedMessage != null)
+            {
+                string currentLine;
+                try
+                {
+                    using (StreamReader sr = new StreamReader(InteropPath))
+                        currentLine = sr.ReadLine();
+                }
+                catch (FileNotFoundException) { mailboxChanged = true; return null; }
+                catch (DirectoryNotFoundException) { mailboxChanged = true; return null; }
+                catch (Exception ex) { error = ex.Message; return null; }
+                if (!string.Equals(currentLine, expectedMessage, StringComparison.Ordinal))
+                {
+                    mailboxChanged = true;
+                    return null;
+                }
+            }
+            string preservedPath = null;
             try
             {
-                string preservedPath = GetSiblingTempPath(InteropPath, ".claim");
+                preservedPath = GetSiblingTempPath(InteropPath, ".claim");
                 File.Move(InteropPath, preservedPath);
-                return preservedPath;
             }
             catch (Exception ex)
             {
                 error = ex.Message;
                 return null;
             }
+            if (expectedMessage != null)
+            {
+                string movedLine = null;
+                bool movedReadable = true;
+                try
+                {
+                    using (StreamReader sr = new StreamReader(preservedPath))
+                        movedLine = sr.ReadLine();
+                }
+                catch (Exception) { movedReadable = false; }
+                if (!movedReadable || !string.Equals(movedLine, expectedMessage, StringComparison.Ordinal))
+                {
+                    // The mailbox was replaced between verification and the move.
+                    // Return the replacement without overwriting a newer mailbox.
+                    try
+                    {
+                        if (!File.Exists(InteropPath))
+                        {
+                            File.Move(preservedPath, InteropPath);
+                            mailboxChanged = true;
+                            return null;
+                        }
+                    }
+                    catch (Exception)
+                    {
+                    }
+                    error = "The mailbox changed while preserving the Bridge command; the replacement was left at '" + preservedPath + "'.";
+                    return null;
+                }
+            }
+            return preservedPath;
         }
 
         public static Hashtable Proto_By_ID = new Hashtable();

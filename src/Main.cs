@@ -24861,6 +24861,15 @@ namespace ToEE_World_Builder
 		private ArrayList PENDING_BRIDGE_CLAIM_PATHS = new ArrayList();
 		private ArrayList PENDING_BRIDGE_RESTORE_PATHS = new ArrayList();
 		private string LAST_RESTORED_BRIDGE_HASH = null;
+		private DateTime LAST_RESTORED_BRIDGE_WRITE_TIME = DateTime.MinValue;
+		private long LAST_RESTORED_BRIDGE_LENGTH = -1;
+
+		private void ClearLastRestoredBridgeMessage()
+		{
+			LAST_RESTORED_BRIDGE_HASH = null;
+			LAST_RESTORED_BRIDGE_WRITE_TIME = DateTime.MinValue;
+			LAST_RESTORED_BRIDGE_LENGTH = -1;
+		}
 
 		private bool IsMainBridgeCommand(string command)
 		{
@@ -24909,7 +24918,9 @@ namespace ToEE_World_Builder
 						string mailboxHash;
 						if (!TryReadBridgeFingerprint(Helper.InteropPath, out writeTime, out length, out mailboxHash))
 							return;
-						if (string.Equals(mailboxHash, LAST_RESTORED_BRIDGE_HASH, StringComparison.Ordinal))
+						if (string.Equals(mailboxHash, LAST_RESTORED_BRIDGE_HASH, StringComparison.Ordinal)
+							&& length == LAST_RESTORED_BRIDGE_LENGTH
+							&& writeTime == LAST_RESTORED_BRIDGE_WRITE_TIME)
 							return;
 					}
 					string newerClaim = GetSiblingTempPath(Helper.InteropPath, ".claim");
@@ -24917,7 +24928,7 @@ namespace ToEE_World_Builder
 					{
 						File.Move(Helper.InteropPath, newerClaim);
 						PENDING_BRIDGE_RESTORE_PATHS.Add(newerClaim);
-						LAST_RESTORED_BRIDGE_HASH = null;
+						ClearLastRestoredBridgeMessage();
 					}
 					catch (Exception)
 					{
@@ -24939,10 +24950,17 @@ namespace ToEE_World_Builder
 				if (TryRestoreClaimedBridgeFile(oldest) != null)
 					return;
 				PENDING_BRIDGE_RESTORE_PATHS.RemoveAt(0);
-				LAST_RESTORED_BRIDGE_HASH = PENDING_BRIDGE_RESTORE_PATHS.Count > 0 ? oldestHash : null;
+				if (PENDING_BRIDGE_RESTORE_PATHS.Count > 0 && oldestHash != null)
+				{
+					LAST_RESTORED_BRIDGE_HASH = oldestHash;
+					LAST_RESTORED_BRIDGE_WRITE_TIME = oldestWriteTime;
+					LAST_RESTORED_BRIDGE_LENGTH = oldestLength;
+				}
+				else
+					ClearLastRestoredBridgeMessage();
 				return;
 			}
-			LAST_RESTORED_BRIDGE_HASH = null;
+			ClearLastRestoredBridgeMessage();
 		}
 
 		private void PreserveInvalidBridgeClaim(string claimPath, string reason)
@@ -25187,6 +25205,10 @@ namespace ToEE_World_Builder
 			{
 				return;
 			}
+			// Main has taken the restored publication (if any) out of the mailbox;
+			// a later identical command is a new submission and must not be
+			// mistaken for the pending restored file.
+			ClearLastRestoredBridgeMessage();
 
 			ProcessClaimedBridgeMessage(claimPath, false, preview_arr[0], false);
 		}
