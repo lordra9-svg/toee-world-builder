@@ -25192,8 +25192,11 @@ namespace ToEE_World_Builder
 			if (fromDeferredWaypoint && wbl_data_arr[0] != "WAYLOC" && wbl_data_arr[0] != "WAYLOCR")
 			{
 				RemoveDeferredWaypointClaim(claimPath);
-				RestoreBridgeClaim(claimPath);
-				return;
+				if (!IsMainBridgeCommand(wbl_data_arr[0]))
+				{
+					RestoreBridgeClaim(claimPath);
+					return;
+				}
 			}
 			bool recognizedBridgeCommand = true;
 			string currencySeparator = System.Globalization.NumberFormatInfo.CurrentInfo.CurrencyDecimalSeparator;
