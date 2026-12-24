@@ -201,8 +201,21 @@ public static class BridgePublicationTrackerTests
         }
     }
 
+
+    private static void TestAllocatorAuthoritativePathAndWrap()
+    {
+        string installPath = "install/ToEE World Builder.sar";
+        string staleLaunchPath = "launch/ToEE World Builder.sar";
+        Assert(SarcAllocator.SelectAuthoritativePath(installPath, staleLaunchPath, true) == installPath,
+            "install allocator must remain authoritative when a stale launch copy exists");
+        Assert(SarcAllocator.NextIndex(6000, 5) == 6005, "normal increment should advance allocator");
+        Assert(SarcAllocator.NextIndex(0x1BF0, 5) == 0x1BF5, "increment below threshold should not wrap");
+        Assert(SarcAllocator.NextIndex(0x1BFD, 5) == 0x1661, "increment past threshold must wrap to 0x1661");
+    }
+
     public static int Main()
     {
+        TestAllocatorAuthoritativePathAndWrap();
         TestPreservationRejectsSameTextReplacement();
         TestIdenticalQueuedPublicationsKeepSeparateBindings();
         TestPreservedRestoredCommandHoldsFreshCommandBehindQueue();

@@ -51,6 +51,7 @@ namespace ToEE_World_Builder
         private int pendingRestoreCount = 0;
         private bool awaitingConsumption = false;
         private string awaitingPublicationKey = null;
+        private string awaitingRecipient = null;
         private long consumedVersion = 0;
         private Hashtable activeRecipients = new Hashtable(StringComparer.OrdinalIgnoreCase);
 
@@ -92,16 +93,28 @@ namespace ToEE_World_Builder
             get { return awaitingPublicationKey; }
         }
 
+        public string AwaitingRecipient
+        {
+            get { return awaitingRecipient; }
+        }
+
         public void BeginRestorePresentation(string publicationKey)
+        {
+            BeginRestorePresentation(publicationKey, null);
+        }
+
+        public void BeginRestorePresentation(string publicationKey, string recipient)
         {
             awaitingConsumption = true;
             awaitingPublicationKey = publicationKey;
+            awaitingRecipient = recipient;
         }
 
         public void ClearPresentation()
         {
             awaitingConsumption = false;
             awaitingPublicationKey = null;
+            awaitingRecipient = null;
         }
 
         public void AcknowledgeConsumption()
@@ -109,6 +122,7 @@ namespace ToEE_World_Builder
             consumedVersion++;
             awaitingConsumption = false;
             awaitingPublicationKey = null;
+            awaitingRecipient = null;
         }
 
         public bool CanSecondaryEditorPoll(string currentPublicationKey)

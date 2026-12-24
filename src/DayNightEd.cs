@@ -38,6 +38,7 @@ namespace ToEE_World_Builder
         private byte[] MOB_GUID_BYTES = new byte[24];
         private string nxd_file = "";
         private ArrayList nxd_nodes = new ArrayList();
+        private ArrayList nxdRowKeys = new ArrayList();
         private long nxdDocumentGeneration = 0;
         private string pendingBridgePublicationKey = null;
         private static BridgePublicationTracker bridgeCommandTracker = new BridgePublicationTracker();
@@ -112,6 +113,7 @@ namespace ToEE_World_Builder
             {
                 nxdDocumentGeneration = Helper.NextBridgeDocumentGeneration();
                 nxd_nodes.Clear();
+                nxdRowKeys.Clear();
                 lstMOBs.Items.Clear();
 
                 nxd_file = openFileDialog1.FileName;
@@ -136,6 +138,7 @@ namespace ToEE_World_Builder
                 {
                     NXD node = LoadNode(br);
                     nxd_nodes.Add(node);
+                    nxdRowKeys.Add(Guid.NewGuid().ToString("N"));
                     lstMOBs.Items.Add(Helper.GEN_ConvertBytesToStringGUID(node.G_GUID));
                 }
             }
@@ -204,8 +207,11 @@ namespace ToEE_World_Builder
             if (MessageBox.Show("Are you sure you want to delete the current transition entry?", "Please confirm operation", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.No)
                 return;
 
-            nxd_nodes.RemoveAt(lstMOBs.SelectedIndex);
-            lstMOBs.Items.RemoveAt(lstMOBs.SelectedIndex);
+            int removedIndex = lstMOBs.SelectedIndex;
+            nxd_nodes.RemoveAt(removedIndex);
+            if (removedIndex < nxdRowKeys.Count)
+                nxdRowKeys.RemoveAt(removedIndex);
+            lstMOBs.Items.RemoveAt(removedIndex);
 
             MessageBox.Show("Transition Entry Deleted.", "Done", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
@@ -231,6 +237,7 @@ namespace ToEE_World_Builder
                 node.night_ofsy = Single.Parse(NightOfsY.Text);
 
                 nxd_nodes.Add(node);
+                nxdRowKeys.Add(Guid.NewGuid().ToString("N"));
                 lstMOBs.Items.Add(lm.GUID);
                 lstMOBs.SelectedIndex = lstMOBs.Items.Count - 1;
 
@@ -240,14 +247,9 @@ namespace ToEE_World_Builder
 
         private string GetBridgeTargetKey()
         {
-            string entryKey = "";
-            if (lstMOBs.SelectedIndex >= 0 && lstMOBs.SelectedIndex < nxd_nodes.Count)
-            {
-                NXD node = (NXD)nxd_nodes[lstMOBs.SelectedIndex];
-                if (node.G_GUID != null && node.G_GUID.Length >= 24)
-                    entryKey = Helper.GEN_ConvertBytesToStringGUID(node.G_GUID);
-            }
-            return nxdDocumentGeneration.ToString() + "|" + lstMOBs.SelectedIndex.ToString() + "|" + entryKey;
+            if (lstMOBs.SelectedIndex >= 0 && lstMOBs.SelectedIndex < nxdRowKeys.Count)
+                return nxdDocumentGeneration.ToString() + "|row|" + (string)nxdRowKeys[lstMOBs.SelectedIndex];
+            return nxdDocumentGeneration.ToString() + "|norow|" + lstMOBs.SelectedIndex.ToString();
         }
 
         private bool TryBindBridgeCommand(string message, string publicationKey)
@@ -376,7 +378,7 @@ namespace ToEE_World_Builder
         {
             tmrDNE.Stop();
             Helper.BridgeMailbox.SetRecipientActive("DAYNIGHT", false);
-            Helper.ReclaimPresentedInteropPublication();
+            Helper.ReclaimPresentedInteropPublication("DAYNIGHT");
             base.OnFormClosed(e);
         }
     }

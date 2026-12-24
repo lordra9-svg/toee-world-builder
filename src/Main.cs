@@ -12788,7 +12788,7 @@ namespace ToEE_World_Builder
 						bool appReadFailed = false;
 						if (appExists && IsValidSarcFile(appSarc, out appReadFailed, out existingError))
 						{
-							Helper.SarcAllocatorPath = launchSarc;
+							Helper.SarcAllocatorPath = SarcAllocator.SelectAuthoritativePath(appSarc, launchSarc, true);
 							return true;
 						}
 						if (appExists && appReadFailed)
@@ -12806,7 +12806,7 @@ namespace ToEE_World_Builder
 							File.Replace(tempPath, appSarc, null);
 						else
 							File.Move(tempPath, appSarc);
-						Helper.SarcAllocatorPath = launchSarc;
+						Helper.SarcAllocatorPath = SarcAllocator.SelectAuthoritativePath(appSarc, launchSarc, true);
 						return true;
 					}
 					catch (Exception ex)
@@ -25021,18 +25021,19 @@ namespace ToEE_World_Builder
 
 		private void RestoreBridgeClaim(string claimPath)
 		{
-			string preservedPath = TryRestoreClaimedBridgeFile(claimPath);
-			if (preservedPath != null)
-			{
-				if (!PENDING_BRIDGE_RESTORE_PATHS.Contains(claimPath))
-					PENDING_BRIDGE_RESTORE_PATHS.Add(claimPath);
-				SyncPendingBridgeRestoreState();
-				MessageBox.Show("A pending ToEE-to-WB Bridge message could not be returned to the mailbox immediately. It was preserved at:\n\n" + preservedPath + "\n\nThe mailbox is occupied by another file or could not be updated. World Builder will return the preserved file to:\n\n" + Helper.InteropPath + "\n\nautomatically once the mailbox path is available.", "Bridge cleanup warning", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-			}
+			// A claim classified from an older unread queue belongs ahead of newer
+			// queued restores; let Service present it under a normal permit.
+			if (!PENDING_BRIDGE_RESTORE_PATHS.Contains(claimPath))
+				PENDING_BRIDGE_RESTORE_PATHS.Insert(0, claimPath);
+			SyncPendingBridgeRestoreState();
 		}
 
 		private void ServicePendingBridgeRestores()
 		{
+			string awaitingRecipient = Helper.BridgeMailbox.AwaitingRecipient;
+			if (Helper.BridgeMailbox.AwaitingConsumption && !string.IsNullOrEmpty(awaitingRecipient)
+				&& !Helper.BridgeMailbox.IsRecipientActive(awaitingRecipient))
+				Helper.ReclaimPresentedInteropPublication(awaitingRecipient);
 			ArrayList reclaimed = Helper.TakeReclaimedBridgeClaims();
 			if (reclaimed.Count > 0)
 			{
@@ -25138,6 +25139,7 @@ namespace ToEE_World_Builder
 					ReportBlockedBridgeRestore(oldest, "Could not determine the pending claim's publication identity.");
 					return;
 				}
+				string oldestRecipient = GetBridgeRecipientForClaim(oldest);
 				if (TryRestoreClaimedBridgeFile(oldest) != null)
 				{
 					ReportBlockedBridgeRestore(oldest, "Could not return the pending claim to the mailbox path.");
@@ -25146,20 +25148,21 @@ namespace ToEE_World_Builder
 				PENDING_BRIDGE_RESTORE_PATHS.RemoveAt(0);
 				SyncPendingBridgeRestoreState();
 				ResetBlockedBridgeRestore();
-				if (HasPendingBridgeBarrierWork() && oldestHash != null)
+				if (oldestHash != null && (oldestRecipient != null || HasPendingBridgeBarrierWork()))
 				{
 					LAST_RESTORED_BRIDGE_HASH = oldestHash;
 					LAST_RESTORED_BRIDGE_WRITE_TIME = oldestWriteTime;
 					LAST_RESTORED_BRIDGE_LENGTH = oldestLength;
 					LAST_RESTORED_BRIDGE_CONSUMED_VERSION = Helper.GetInteropMailboxConsumedVersion();
 					LAST_RESTORED_BRIDGE_PUBLICATION_KEY = oldestPublicationKey;
-					Helper.BridgeMailbox.BeginRestorePresentation(oldestPublicationKey);
+					Helper.BridgeMailbox.BeginRestorePresentation(oldestPublicationKey, oldestRecipient);
 				}
 				else
 					ClearLastRestoredBridgeMessage();
 				return;
 			}
-			ClearLastRestoredBridgeMessage();
+			if (!Helper.BridgeMailbox.AwaitingConsumption)
+				ClearLastRestoredBridgeMessage();
 			SyncPendingBridgeRestoreState();
 			ResetBlockedBridgeRestore();
 		}

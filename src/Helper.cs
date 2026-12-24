@@ -232,9 +232,13 @@ namespace ToEE_World_Builder
 
         // If an editor closes while Main has presented its restore, move that
         // exact publication back to a private claim so Main can re-queue it.
-        public static void ReclaimPresentedInteropPublication()
+        public static void ReclaimPresentedInteropPublication(string closingRecipient)
         {
             if (!BridgeMailbox.AwaitingConsumption)
+                return;
+            string expectedRecipient = BridgeMailbox.AwaitingRecipient;
+            if (string.IsNullOrEmpty(expectedRecipient)
+                || !string.Equals(expectedRecipient, closingRecipient, StringComparison.OrdinalIgnoreCase))
                 return;
             string expectedKey = BridgeMailbox.AwaitingPublicationKey;
             if (string.IsNullOrEmpty(expectedKey) || !File.Exists(InteropPath))
@@ -250,11 +254,13 @@ namespace ToEE_World_Builder
             }
             catch (Exception)
             {
+                // Keep presentation state so Main retries while recipient is inactive.
                 return;
             }
             if (!string.Equals(GetInteropPublicationKey(claimPath), expectedKey, StringComparison.Ordinal))
             {
-                TryReturnClaimToMailbox(claimPath);
+                if (!TryReturnClaimToMailbox(claimPath))
+                    ReportUnrecoverableInteropClaim(claimPath, "A replacement publication claimed during editor close could not be returned to the mailbox.");
                 return;
             }
             ReclaimedBridgeClaims.Add(claimPath);
@@ -898,8 +904,7 @@ namespace ToEE_World_Builder
                                 sa_mem_index = UInt32.Parse(sa_str_arr[1]);
                             }
                         }
-                        UInt32 sa_mem_indexA = sa_mem_index + (UInt32)(NewRandom().Next(5, 8));
-                        if (sa_mem_indexA > 0x1BFF) sa_mem_indexA = 0x1661;
+                        UInt32 sa_mem_indexA = SarcAllocator.NextIndex(sa_mem_index, NewRandom().Next(5, 8));
                         string sarcContent = "// FOR THE SAKE OF YOUR OWN SANITY, DO **NOT** MODIFY THIS FILE!!!" + Environment.NewLine +
                             "// MODIFYING THIS FILE CAN CAUSE FATAL ERRORS WHILE SAVING BACK MOBILE OBJECTS !" + Environment.NewLine +
                             Environment.NewLine + "SARC=" + sa_mem_indexA.ToString() + Environment.NewLine + "[END INTERNAL PATCH]" + Environment.NewLine;

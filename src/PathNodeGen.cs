@@ -115,7 +115,7 @@ namespace ToEE_World_Builder
 		protected override void OnFormClosed(FormClosedEventArgs e)
 		{
 			Helper.BridgeMailbox.SetRecipientActive("PATHNODE", false);
-            Helper.ReclaimPresentedInteropPublication();
+            Helper.ReclaimPresentedInteropPublication("PATHNODE");
 			tmrPND.Stop();
 			base.OnFormClosed(e);
 		}
