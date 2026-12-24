@@ -515,6 +515,7 @@ namespace ToEE_World_Builder
         {
             tmrLGT.Stop();
             Helper.BridgeMailbox.SetRecipientActive("LIGHT", false);
+            Helper.ReclaimPresentedInteropPublication();
             base.OnFormClosed(e);
         }
 

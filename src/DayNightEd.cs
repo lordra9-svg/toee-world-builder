@@ -376,6 +376,7 @@ namespace ToEE_World_Builder
         {
             tmrDNE.Stop();
             Helper.BridgeMailbox.SetRecipientActive("DAYNIGHT", false);
+            Helper.ReclaimPresentedInteropPublication();
             base.OnFormClosed(e);
         }
     }

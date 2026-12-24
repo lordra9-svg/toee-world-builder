@@ -12750,38 +12750,6 @@ namespace ToEE_World_Builder
 			catch (Exception ex) { error = ex.Message; return false; }
 		}
 
-		private static void ReconcileSarcAllocatorCopies(string launchSarc, string appSarc)
-		{
-			string tempPath = null;
-			try
-			{
-				if (File.ReadAllText(launchSarc) == File.ReadAllText(appSarc))
-					return;
-				bool launchNewer = File.GetLastWriteTimeUtc(launchSarc) > File.GetLastWriteTimeUtc(appSarc);
-				string source = launchNewer ? launchSarc : appSarc;
-				string destination = launchNewer ? appSarc : launchSarc;
-				tempPath = Helper.GetSiblingTempPath(destination, ".tmp");
-				File.Copy(source, tempPath, false);
-				string validationError;
-				bool readFailed;
-				if (!IsValidSarcFile(tempPath, out readFailed, out validationError))
-					throw new IOException("The newer SARC allocator copy is invalid: " + validationError);
-				File.Replace(tempPath, destination, null);
-				tempPath = null;
-			}
-			catch (Exception)
-			{
-			}
-			finally
-			{
-				if (tempPath != null)
-				{
-					try { File.Delete(tempPath); }
-					catch (Exception) { }
-				}
-			}
-		}
-
 		private static bool EnsureSarcAllocatorAdopted(string launchDir, string appDir)
 		{
 			string launchSarc = launchDir;
@@ -12798,7 +12766,10 @@ namespace ToEE_World_Builder
 						string launchFull = Path.GetFullPath(launchDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 						string appFull = Path.GetFullPath(appDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 						if (string.Equals(launchFull, appFull, StringComparison.OrdinalIgnoreCase))
+						{
+							Helper.SarcAllocatorPath = Path.Combine(appDir, "ToEE World Builder.sar");
 							return true;
+						}
 						launchSarc = Path.Combine(launchDir, "ToEE World Builder.sar");
 						string appSarc = Path.Combine(appDir, "ToEE World Builder.sar");
 						string probeError;
@@ -12806,7 +12777,10 @@ namespace ToEE_World_Builder
 						if (probeError != null)
 							throw new IOException("Could not inspect the launch-directory SARC file: " + probeError);
 						if (!launchExists)
+						{
+							Helper.SarcAllocatorPath = appSarc;
 							return true;
+						}
 						bool appExists = ProbeSarcFileExists(appSarc, out probeError);
 						if (probeError != null)
 							throw new IOException("Could not inspect the install-directory SARC file: " + probeError);
@@ -12814,13 +12788,7 @@ namespace ToEE_World_Builder
 						bool appReadFailed = false;
 						if (appExists && IsValidSarcFile(appSarc, out appReadFailed, out existingError))
 						{
-							bool launchMirrorReadFailed;
-							string launchMirrorError;
-							if (IsValidSarcFile(launchSarc, out launchMirrorReadFailed, out launchMirrorError))
-							{
-								ReconcileSarcAllocatorCopies(launchSarc, appSarc);
-								Helper.SarcMirrorPath = launchSarc;
-							}
+							Helper.SarcAllocatorPath = launchSarc;
 							return true;
 						}
 						if (appExists && appReadFailed)
@@ -12838,7 +12806,7 @@ namespace ToEE_World_Builder
 							File.Replace(tempPath, appSarc, null);
 						else
 							File.Move(tempPath, appSarc);
-						Helper.SarcMirrorPath = launchSarc;
+						Helper.SarcAllocatorPath = launchSarc;
 						return true;
 					}
 					catch (Exception ex)
@@ -25065,6 +25033,16 @@ namespace ToEE_World_Builder
 
 		private void ServicePendingBridgeRestores()
 		{
+			ArrayList reclaimed = Helper.TakeReclaimedBridgeClaims();
+			if (reclaimed.Count > 0)
+			{
+				for (int i = reclaimed.Count - 1; i >= 0; i--)
+					PENDING_BRIDGE_RESTORE_PATHS.Insert(0, reclaimed[i]);
+				SyncPendingBridgeRestoreState();
+			}
+			// Do not present an already queued restore ahead of an older unread claim.
+			if (DEFERRED_MAIN_CLAIMS.Count > 0 || CountBarrierDeferredWaypointClaims() > 0)
+				return;
 			while (PENDING_BRIDGE_RESTORE_PATHS.Count > 0)
 			{
 				string mailboxProbeError;

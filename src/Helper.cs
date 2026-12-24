@@ -94,7 +94,8 @@ namespace ToEE_World_Builder
         public static bool InteropDeleteWarningShown = false;
         public static Hashtable InteropDeleteRetryAfterByPath = new Hashtable(StringComparer.OrdinalIgnoreCase);
         public static BridgeMailboxCoordinator BridgeMailbox = new BridgeMailboxCoordinator();
-        public static string SarcMirrorPath = null;
+        public static string SarcAllocatorPath = "ToEE World Builder.sar";
+        private static ArrayList ReclaimedBridgeClaims = new ArrayList();
         private static long BridgeDocumentGenerationCounter = 0;
 
         public static long NextBridgeDocumentGeneration()
@@ -227,6 +228,44 @@ namespace ToEE_World_Builder
             if (!TryReadInteropPublicationFromPath(path, out message, out key))
                 return null;
             return key;
+        }
+
+        // If an editor closes while Main has presented its restore, move that
+        // exact publication back to a private claim so Main can re-queue it.
+        public static void ReclaimPresentedInteropPublication()
+        {
+            if (!BridgeMailbox.AwaitingConsumption)
+                return;
+            string expectedKey = BridgeMailbox.AwaitingPublicationKey;
+            if (string.IsNullOrEmpty(expectedKey) || !File.Exists(InteropPath))
+                return;
+            string currentKey = GetInteropPublicationKey(InteropPath);
+            if (!string.Equals(currentKey, expectedKey, StringComparison.Ordinal))
+                return;
+            string claimPath;
+            try
+            {
+                claimPath = GetSiblingTempPath(InteropPath, ".claim");
+                File.Move(InteropPath, claimPath);
+            }
+            catch (Exception)
+            {
+                return;
+            }
+            if (!string.Equals(GetInteropPublicationKey(claimPath), expectedKey, StringComparison.Ordinal))
+            {
+                TryReturnClaimToMailbox(claimPath);
+                return;
+            }
+            ReclaimedBridgeClaims.Add(claimPath);
+            BridgeMailbox.ClearPresentation();
+        }
+
+        public static ArrayList TakeReclaimedBridgeClaims()
+        {
+            ArrayList result = ReclaimedBridgeClaims;
+            ReclaimedBridgeClaims = new ArrayList();
+            return result;
         }
 
         public static bool TryProbeInteropFile(string path, out bool exists, out string error)
@@ -840,12 +879,14 @@ namespace ToEE_World_Builder
                         catch (System.Threading.AbandonedMutexException) { lockTaken = true; }
                         if (!lockTaken)
                             throw new IOException("Timed out waiting for another World Builder session to update the SARC allocator.");
-                        // Read-modify-write under the shared allocator mutex so two
-                        // sessions cannot issue the same index.
+                        // Read-modify-write on the single authoritative allocator
+                        // path under the shared mutex so sessions cannot issue or
+                        // roll back the same allocation history.
+                        string allocatorPath = string.IsNullOrEmpty(SarcAllocatorPath) ? "ToEE World Builder.sar" : SarcAllocatorPath;
                         UInt32 sa_mem_index = 0;
                         string sa_str;
                         string[] sa_str_arr;
-                        using (StreamReader sr = new StreamReader("ToEE World Builder.sar"))
+                        using (StreamReader sr = new StreamReader(allocatorPath))
                         {
                             while ((sa_str = sr.ReadLine()) != "[END INTERNAL PATCH]")
                             {
@@ -862,19 +903,7 @@ namespace ToEE_World_Builder
                         string sarcContent = "// FOR THE SAKE OF YOUR OWN SANITY, DO **NOT** MODIFY THIS FILE!!!" + Environment.NewLine +
                             "// MODIFYING THIS FILE CAN CAUSE FATAL ERRORS WHILE SAVING BACK MOBILE OBJECTS !" + Environment.NewLine +
                             Environment.NewLine + "SARC=" + sa_mem_indexA.ToString() + Environment.NewLine + "[END INTERNAL PATCH]" + Environment.NewLine;
-                        File.WriteAllText("ToEE World Builder.sar", sarcContent);
-                        if (!string.IsNullOrEmpty(SarcMirrorPath) && File.Exists(SarcMirrorPath))
-                        {
-                            try
-                            {
-                                string mirrorTemp = GetSiblingTempPath(SarcMirrorPath, ".tmp");
-                                File.WriteAllText(mirrorTemp, sarcContent);
-                                File.Replace(mirrorTemp, SarcMirrorPath, null);
-                            }
-                            catch (Exception)
-                            {
-                            }
-                        }
+                        File.WriteAllText(allocatorPath, sarcContent);
                         return sa_mem_index;
                     }
                     finally
