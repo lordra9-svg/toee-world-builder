@@ -293,9 +293,15 @@ namespace ToEE_World_Builder
             foreach (string path in paths)
             {
                 string expectedKey = UnclassifiedBridgeClaims[path] as string;
-                if (!File.Exists(path))
+                bool claimExists;
+                string probeError;
+                if (!TryProbeInteropFile(path, out claimExists, out probeError))
+                    continue;
+                if (!claimExists)
                 {
                     UnclassifiedBridgeClaims.Remove(path);
+                    if (BridgeMailbox.PendingRestoreCount > 0)
+                        BridgeMailbox.PendingRestoreCount--;
                     continue;
                 }
                 string actualKey = GetInteropPublicationKey(path);
