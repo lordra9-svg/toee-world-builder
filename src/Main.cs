@@ -12753,6 +12753,7 @@ namespace ToEE_World_Builder
 		private static bool EnsureSarcAllocatorAdopted(string launchDir, string appDir)
 		{
 			string launchSarc = launchDir;
+			DialogResult pendingConflictChoice = DialogResult.None;
 			using (Mutex allocatorLock = new Mutex(false, "ToEE World Builder SARC Allocator"))
 			{
 				while (true)
@@ -12794,12 +12795,30 @@ namespace ToEE_World_Builder
 						bool launchValid = IsValidSarcFile(launchSarc, out launchReadFailed, out validationError);
 						if (appValid)
 						{
-							if (launchValid && File.ReadAllText(launchSarc) != File.ReadAllText(appSarc))
+							string launchText = launchValid ? File.ReadAllText(launchSarc) : null;
+							string appText = File.ReadAllText(appSarc);
+							if (launchValid && launchText != appText)
 							{
-								DialogResult conflictChoice = MessageBox.Show("Two different SARC allocators were found:" + Environment.NewLine + Environment.NewLine + launchSarc + Environment.NewLine + appSarc + Environment.NewLine + Environment.NewLine + "Choose Yes to use the launch-directory allocator (copy it to the install directory), No to use the install-directory allocator, or Cancel to stop startup.", "SARC allocator conflict", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning);
-								if (conflictChoice == DialogResult.Cancel)
-									return false;
-								if (conflictChoice == DialogResult.Yes)
+								string ackPath = launchSarc + ".ack";
+								string ackText = null;
+								try { if (File.Exists(ackPath)) ackText = File.ReadAllText(ackPath); }
+								catch (Exception) { }
+								if (string.Equals(ackText, launchText, StringComparison.Ordinal))
+								{
+									// This launch snapshot was already explicitly decided; use install.
+									Helper.SarcAllocatorPath = SarcAllocator.SelectAuthoritativePath(appSarc, launchSarc, true);
+									return true;
+								}
+								if (pendingConflictChoice == DialogResult.None)
+								{
+									allocatorLock.ReleaseMutex();
+									lockTaken = false;
+									pendingConflictChoice = MessageBox.Show("Two different SARC allocators were found:" + Environment.NewLine + Environment.NewLine + launchSarc + Environment.NewLine + appSarc + Environment.NewLine + Environment.NewLine + "Choose Yes to use the launch-directory allocator (copy it to the install directory, preserving the old install copy as a backup), No to use the install-directory allocator, or Cancel to stop startup.", "SARC allocator conflict", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning);
+									if (pendingConflictChoice == DialogResult.Cancel)
+										return false;
+									continue;
+								}
+								if (pendingConflictChoice == DialogResult.Yes)
 								{
 									tempPath = Helper.GetSiblingTempPath(appSarc, ".tmp");
 									File.Copy(launchSarc, tempPath, false);
@@ -12807,10 +12826,16 @@ namespace ToEE_World_Builder
 									string tempCheckError;
 									if (!IsValidSarcFile(tempPath, out tempCheckFailed, out tempCheckError))
 										throw new IOException("The copied SARC file is invalid: " + tempCheckError);
-									File.Replace(tempPath, appSarc, null);
+									string backupPath = Helper.GetSiblingTempPath(appSarc, ".bak");
+									File.Replace(tempPath, appSarc, backupPath);
 									tempPath = null;
 								}
+								try { File.WriteAllText(ackPath, launchText); }
+								catch (Exception) { }
+								pendingConflictChoice = DialogResult.None;
 							}
+							else
+								pendingConflictChoice = DialogResult.None;
 							Helper.SarcAllocatorPath = SarcAllocator.SelectAuthoritativePath(appSarc, launchSarc, true);
 							return true;
 						}
@@ -24958,45 +24983,43 @@ namespace ToEE_World_Builder
 			BLOCKED_BRIDGE_RESTORE_WARNED_PATH = null;
 		}
 
-		private bool TryGetBridgeRecipientForClaim(string claimPath, out string recipient, out bool isMainCommand)
+		private enum BridgeClaimClassification { ReadFailed, Invalid, Main, Secondary }
+
+		private BridgeClaimClassification ClassifyBridgeClaim(string claimPath, out string recipient)
 		{
 			recipient = null;
-			isMainCommand = false;
 			try
 			{
 				using (StreamReader sr = new StreamReader(claimPath))
 				{
 					string line = sr.ReadLine();
-					if (string.IsNullOrEmpty(line))
-						return false;
+					if (line == null)
+						return BridgeClaimClassification.Invalid;
 					string[] fields = SplitBridgeFields(line);
 					if (fields.Length == 0)
-						return false;
+						return BridgeClaimClassification.Invalid;
 					if (IsMainBridgeCommand(fields[0]))
-					{
-						isMainCommand = true;
-						return true;
-					}
+						return BridgeClaimClassification.Main;
 					switch (fields[0])
 					{
 						case "DAYLOC":
 						case "NGTLOC":
 							recipient = "DAYNIGHT";
-							return true;
+							return BridgeClaimClassification.Secondary;
 						case "PNDLOC":
 							recipient = "PATHNODE";
-							return true;
+							return BridgeClaimClassification.Secondary;
 						case "LGTLOC":
 							recipient = "LIGHT";
-							return true;
+							return BridgeClaimClassification.Secondary;
 						default:
-							return false;
+							return BridgeClaimClassification.Invalid;
 					}
 				}
 			}
 			catch (Exception)
 			{
-				return false;
+				return BridgeClaimClassification.ReadFailed;
 			}
 		}
 
@@ -25024,12 +25047,12 @@ namespace ToEE_World_Builder
 
 		private bool HasPendingBridgeBarrierWork()
 		{
-			return PENDING_BRIDGE_RESTORE_PATHS.Count > 0 || DEFERRED_MAIN_CLAIMS.Count > 0 || CountBarrierDeferredWaypointClaims() > 0;
+			return PENDING_BRIDGE_RESTORE_PATHS.Count > 0 || DEFERRED_MAIN_CLAIMS.Count > 0 || CountBarrierDeferredWaypointClaims() > 0 || Helper.UnclassifiedReclaimedClaimCount() > 0;
 		}
 
 		private void SyncPendingBridgeRestoreState()
 		{
-			Helper.BridgeMailbox.PendingRestoreCount = PENDING_BRIDGE_RESTORE_PATHS.Count + DEFERRED_MAIN_CLAIMS.Count + CountBarrierDeferredWaypointClaims();
+			Helper.BridgeMailbox.PendingRestoreCount = PENDING_BRIDGE_RESTORE_PATHS.Count + DEFERRED_MAIN_CLAIMS.Count + CountBarrierDeferredWaypointClaims() + Helper.UnclassifiedReclaimedClaimCount();
 		}
 
 		private bool IsMainBridgeCommand(string command)
@@ -25066,11 +25089,19 @@ namespace ToEE_World_Builder
 			if (Helper.BridgeMailbox.AwaitingConsumption && !string.IsNullOrEmpty(awaitingRecipient)
 				&& !Helper.BridgeMailbox.IsRecipientActive(awaitingRecipient))
 				Helper.ReclaimPresentedInteropPublication(awaitingRecipient);
+			Helper.ReclassifyUnclassifiedBridgeClaims();
 			ArrayList reclaimed = Helper.TakeReclaimedBridgeClaims();
 			if (reclaimed.Count > 0)
 			{
 				for (int i = reclaimed.Count - 1; i >= 0; i--)
 					PENDING_BRIDGE_RESTORE_PATHS.Insert(0, reclaimed[i]);
+				SyncPendingBridgeRestoreState();
+			}
+			ArrayList replacements = Helper.TakeReplacementBridgeClaims();
+			if (replacements.Count > 0)
+			{
+				foreach (string replacement in replacements)
+					PENDING_BRIDGE_RESTORE_PATHS.Add(replacement);
 				SyncPendingBridgeRestoreState();
 			}
 			// Do not present an already queued restore ahead of an older unread claim.
@@ -25130,12 +25161,31 @@ namespace ToEE_World_Builder
 				int deliverIndex = -1;
 				string chosenRecipient = null;
 				string firstRecipient;
-				bool firstIsMain;
-				if (!TryGetBridgeRecipientForClaim((string)PENDING_BRIDGE_RESTORE_PATHS[0], out firstRecipient, out firstIsMain))
+				BridgeClaimClassification firstKind = ClassifyBridgeClaim((string)PENDING_BRIDGE_RESTORE_PATHS[0], out firstRecipient);
+				if (firstKind == BridgeClaimClassification.ReadFailed || firstKind == BridgeClaimClassification.Invalid)
 				{
-					ReportBlockedBridgeRestore((string)PENDING_BRIDGE_RESTORE_PATHS[0], "Could not classify the pending claim's recipient.");
+					string probeError;
+					bool claimExists = ProbeBridgePath((string)PENDING_BRIDGE_RESTORE_PATHS[0], out probeError);
+					if (!claimExists && probeError == null)
+					{
+						PENDING_BRIDGE_RESTORE_PATHS.RemoveAt(0);
+						SyncPendingBridgeRestoreState();
+						ResetBlockedBridgeRestore();
+						continue;
+					}
+					if (firstKind == BridgeClaimClassification.Invalid)
+					{
+						string invalidPath = (string)PENDING_BRIDGE_RESTORE_PATHS[0];
+						PENDING_BRIDGE_RESTORE_PATHS.RemoveAt(0);
+						SyncPendingBridgeRestoreState();
+						ResetBlockedBridgeRestore();
+						PreserveInvalidBridgeClaim(invalidPath, "The queued Bridge command is empty or not recognized.");
+						continue;
+					}
+					ReportBlockedBridgeRestore((string)PENDING_BRIDGE_RESTORE_PATHS[0], probeError ?? "Could not classify the pending claim's recipient.");
 					return;
 				}
+				bool firstIsMain = firstKind == BridgeClaimClassification.Main;
 				if (firstIsMain || Helper.BridgeMailbox.IsRecipientActive(firstRecipient))
 				{
 					deliverIndex = 0;
@@ -25148,10 +25198,8 @@ namespace ToEE_World_Builder
 					for (int i = 1; i < PENDING_BRIDGE_RESTORE_PATHS.Count; i++)
 					{
 						string candidateRecipient;
-						bool candidateIsMain;
-						if (!TryGetBridgeRecipientForClaim((string)PENDING_BRIDGE_RESTORE_PATHS[i], out candidateRecipient, out candidateIsMain))
-							continue;
-						if (candidateIsMain)
+						BridgeClaimClassification candidateKind = ClassifyBridgeClaim((string)PENDING_BRIDGE_RESTORE_PATHS[i], out candidateRecipient);
+						if (candidateKind == BridgeClaimClassification.Main)
 						{
 							deliverIndex = i;
 							chosenRecipient = "MAIN";
@@ -25616,9 +25664,19 @@ namespace ToEE_World_Builder
 			if (fromDeferredWaypoint && wbl_data_arr[0] != "WAYLOC" && wbl_data_arr[0] != "WAYLOCR")
 			{
 				RemoveDeferredWaypointClaim(claimPath);
-				if (!IsMainBridgeCommand(wbl_data_arr[0]))
+				string classifiedRecipient;
+				BridgeClaimClassification classifiedKind = ClassifyBridgeClaim(claimPath, out classifiedRecipient);
+				if (classifiedKind == BridgeClaimClassification.Main || classifiedKind == BridgeClaimClassification.Secondary)
 				{
-					RestoreBridgeClaim(claimPath);
+					if (classifiedKind == BridgeClaimClassification.Secondary)
+					{
+						RestoreBridgeClaim(claimPath);
+						return;
+					}
+				}
+				else
+				{
+					PreserveInvalidBridgeClaim(claimPath, "The queued Bridge command is empty or not recognized.");
 					return;
 				}
 			}
@@ -25934,10 +25992,7 @@ namespace ToEE_World_Builder
 
 			if (!recognizedBridgeCommand)
 			{
-				if (fromDeferredWaypoint)
-					PreserveInvalidBridgeClaim(claimPath, "The queued waypoint command is no longer recognized.");
-				else
-					RestoreBridgeClaim(claimPath);
+				PreserveInvalidBridgeClaim(claimPath, fromDeferredWaypoint ? "The queued waypoint command is no longer recognized." : "The Bridge command is not recognized.");
 				return;
 			}
 

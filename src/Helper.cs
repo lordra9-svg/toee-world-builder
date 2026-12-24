@@ -96,6 +96,8 @@ namespace ToEE_World_Builder
         public static BridgeMailboxCoordinator BridgeMailbox = new BridgeMailboxCoordinator();
         public static string SarcAllocatorPath = "ToEE World Builder.sar";
         private static ArrayList ReclaimedBridgeClaims = new ArrayList();
+        private static ArrayList ReplacementBridgeClaims = new ArrayList();
+        private static Hashtable UnclassifiedBridgeClaims = new Hashtable(StringComparer.Ordinal);
         private static long BridgeDocumentGenerationCounter = 0;
 
         public static long NextBridgeDocumentGeneration()
@@ -257,25 +259,69 @@ namespace ToEE_World_Builder
                 // Keep presentation state so Main retries while recipient is inactive.
                 return;
             }
-            if (!string.Equals(GetInteropPublicationKey(claimPath), expectedKey, StringComparison.Ordinal))
+            string movedKey = GetInteropPublicationKey(claimPath);
+            if (movedKey == null)
             {
+                // Identity unavailable: retain unclassified until priority can be determined.
+                UnclassifiedBridgeClaims[claimPath] = expectedKey;
+                BridgeMailbox.ClearPresentation();
+                return;
+            }
+            if (!string.Equals(movedKey, expectedKey, StringComparison.Ordinal))
+            {
+                BridgeMailbox.ClearPresentation();
                 if (TryReturnClaimToMailbox(claimPath))
                     return;
-                // Keep the replacement recoverable through Main without
-                // disabling polling for unrelated editors.
-                ReclaimedBridgeClaims.Add(claimPath);
-                BridgeMailbox.ClearPresentation();
-                System.Windows.Forms.MessageBox.Show("A Bridge publication replaced the presented restore during editor close and could not be returned to the mailbox automatically. It was preserved and queued for recovery at:" + Environment.NewLine + Environment.NewLine + claimPath, "Bridge command preserved", System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Warning);
+                // Confirmed replacement: preserve behind existing restores, not as
+                // the exact presented restore's front-priority recovery claim.
+                ReplacementBridgeClaims.Add(claimPath);
+                System.Windows.Forms.MessageBox.Show("A Bridge publication replaced the presented restore during editor close and could not be returned to the mailbox automatically. It was preserved and queued behind existing restores at:" + Environment.NewLine + Environment.NewLine + claimPath, "Bridge command preserved", System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Warning);
                 return;
             }
             ReclaimedBridgeClaims.Add(claimPath);
             BridgeMailbox.ClearPresentation();
         }
 
+        public static void ReclassifyUnclassifiedBridgeClaims()
+        {
+            if (UnclassifiedBridgeClaims.Count == 0)
+                return;
+            ArrayList paths = new ArrayList(UnclassifiedBridgeClaims.Keys);
+            foreach (string path in paths)
+            {
+                string expectedKey = UnclassifiedBridgeClaims[path] as string;
+                if (!File.Exists(path))
+                {
+                    UnclassifiedBridgeClaims.Remove(path);
+                    continue;
+                }
+                string actualKey = GetInteropPublicationKey(path);
+                if (actualKey == null)
+                    continue;
+                UnclassifiedBridgeClaims.Remove(path);
+                if (string.Equals(actualKey, expectedKey, StringComparison.Ordinal))
+                    ReclaimedBridgeClaims.Add(path);
+                else
+                    ReplacementBridgeClaims.Add(path);
+            }
+        }
+
+        public static int UnclassifiedReclaimedClaimCount()
+        {
+            return UnclassifiedBridgeClaims.Count;
+        }
+
         public static ArrayList TakeReclaimedBridgeClaims()
         {
             ArrayList result = ReclaimedBridgeClaims;
             ReclaimedBridgeClaims = new ArrayList();
+            return result;
+        }
+
+        public static ArrayList TakeReplacementBridgeClaims()
+        {
+            ArrayList result = ReplacementBridgeClaims;
+            ReplacementBridgeClaims = new ArrayList();
             return result;
         }
 
