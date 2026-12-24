@@ -112,6 +112,7 @@ namespace ToEE_World_Builder
             if (openFileDialog1.ShowDialog() == DialogResult.OK)
             {
                 nxdDocumentGeneration = Helper.NextBridgeDocumentGeneration();
+                Helper.BridgeMailbox.SetRecipientActive("DAYNIGHT", true);
                 nxd_nodes.Clear();
                 nxdRowKeys.Clear();
                 lstMOBs.Items.Clear();
@@ -370,7 +371,6 @@ namespace ToEE_World_Builder
 
         private void DayNightEd_Load(object sender, EventArgs e)
         {
-            Helper.BridgeMailbox.SetRecipientActive("DAYNIGHT", true);
             tmrDNE.Enabled = true;
         }
 

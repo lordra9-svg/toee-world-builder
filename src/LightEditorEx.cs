@@ -461,6 +461,7 @@ namespace ToEE_World_Builder
                 }
 
                 lightDocumentGeneration = Helper.NextBridgeDocumentGeneration();
+                Helper.BridgeMailbox.SetRecipientActive("LIGHT", true);
                 cur_sector = sectorPath;
                 CurSector.Text = oDlg.FileToOpen + ".sec";
                 using (MemoryStream mem = new MemoryStream(sectorBytes))
@@ -629,7 +630,6 @@ namespace ToEE_World_Builder
 
         private void LightEditorEx_Load(object sender, EventArgs e)
         {
-            Helper.BridgeMailbox.SetRecipientActive("LIGHT", true);
             SetLightEdInterfaceState(false); // disable buttons by default
             tmrLGT.Enabled = true;
         }

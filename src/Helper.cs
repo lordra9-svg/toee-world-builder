@@ -259,8 +259,13 @@ namespace ToEE_World_Builder
             }
             if (!string.Equals(GetInteropPublicationKey(claimPath), expectedKey, StringComparison.Ordinal))
             {
-                if (!TryReturnClaimToMailbox(claimPath))
-                    ReportUnrecoverableInteropClaim(claimPath, "A replacement publication claimed during editor close could not be returned to the mailbox.");
+                if (TryReturnClaimToMailbox(claimPath))
+                    return;
+                // Keep the replacement recoverable through Main without
+                // disabling polling for unrelated editors.
+                ReclaimedBridgeClaims.Add(claimPath);
+                BridgeMailbox.ClearPresentation();
+                System.Windows.Forms.MessageBox.Show("A Bridge publication replaced the presented restore during editor close and could not be returned to the mailbox automatically. It was preserved and queued for recovery at:" + Environment.NewLine + Environment.NewLine + claimPath, "Bridge command preserved", System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Warning);
                 return;
             }
             ReclaimedBridgeClaims.Add(claimPath);

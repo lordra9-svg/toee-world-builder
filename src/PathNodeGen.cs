@@ -635,6 +635,7 @@ namespace ToEE_World_Builder
 			if (OpenPND.ShowDialog() == DialogResult.OK)
 			{
 				pndDocumentGeneration = Helper.NextBridgeDocumentGeneration();
+				Helper.BridgeMailbox.SetRecipientActive("PATHNODE", true);
 				PNDHelper.CURRENT_TOP_ID = 0;
 				lstNodes.Items.Clear();
 				lstLinks.Items.Clear();
@@ -737,6 +738,7 @@ namespace ToEE_World_Builder
 			}
 
 			pndDocumentGeneration = Helper.NextBridgeDocumentGeneration();
+			Helper.BridgeMailbox.SetRecipientActive("PATHNODE", true);
 			PNDHelper.CURRENT_TOP_ID = 0;
 			lstNodes.Items.Clear();
 			lstLinks.Items.Clear();
@@ -1046,6 +1048,7 @@ namespace ToEE_World_Builder
                     return;
 
                 pndDocumentGeneration = Helper.NextBridgeDocumentGeneration();
+                Helper.BridgeMailbox.SetRecipientActive("PATHNODE", true);
                 // New PND file
                 PNDHelper.CURRENT_TOP_ID = 0;
                 lstNodes.Items.Clear();
@@ -1347,7 +1350,6 @@ namespace ToEE_World_Builder
 
         private void PathNodeGen_Load(object sender, EventArgs e)
         {
-            Helper.BridgeMailbox.SetRecipientActive("PATHNODE", true);
             tmrPND.Enabled = true;
         }
     }

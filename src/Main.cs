@@ -12786,16 +12786,35 @@ namespace ToEE_World_Builder
 							throw new IOException("Could not inspect the install-directory SARC file: " + probeError);
 						string existingError = null;
 						bool appReadFailed = false;
-						if (appExists && IsValidSarcFile(appSarc, out appReadFailed, out existingError))
-						{
-							Helper.SarcAllocatorPath = SarcAllocator.SelectAuthoritativePath(appSarc, launchSarc, true);
-							return true;
-						}
+						bool appValid = appExists && IsValidSarcFile(appSarc, out appReadFailed, out existingError);
 						if (appExists && appReadFailed)
 							throw new IOException("Could not read the install-directory SARC file: " + existingError);
 						string validationError;
-						bool launchReadFailed;
-						if (!IsValidSarcFile(launchSarc, out launchReadFailed, out validationError))
+						bool launchReadFailed = false;
+						bool launchValid = IsValidSarcFile(launchSarc, out launchReadFailed, out validationError);
+						if (appValid)
+						{
+							if (launchValid && File.ReadAllText(launchSarc) != File.ReadAllText(appSarc))
+							{
+								DialogResult conflictChoice = MessageBox.Show("Two different SARC allocators were found:" + Environment.NewLine + Environment.NewLine + launchSarc + Environment.NewLine + appSarc + Environment.NewLine + Environment.NewLine + "Choose Yes to use the launch-directory allocator (copy it to the install directory), No to use the install-directory allocator, or Cancel to stop startup.", "SARC allocator conflict", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning);
+								if (conflictChoice == DialogResult.Cancel)
+									return false;
+								if (conflictChoice == DialogResult.Yes)
+								{
+									tempPath = Helper.GetSiblingTempPath(appSarc, ".tmp");
+									File.Copy(launchSarc, tempPath, false);
+									bool tempCheckFailed;
+									string tempCheckError;
+									if (!IsValidSarcFile(tempPath, out tempCheckFailed, out tempCheckError))
+										throw new IOException("The copied SARC file is invalid: " + tempCheckError);
+									File.Replace(tempPath, appSarc, null);
+									tempPath = null;
+								}
+							}
+							Helper.SarcAllocatorPath = SarcAllocator.SelectAuthoritativePath(appSarc, launchSarc, true);
+							return true;
+						}
+						if (!launchValid)
 							throw new IOException((launchReadFailed ? "Could not read the launch-directory SARC file: " : "") + validationError);
 						tempPath = Helper.GetSiblingTempPath(appSarc, ".tmp");
 						File.Copy(launchSarc, tempPath, false);
@@ -24939,32 +24958,45 @@ namespace ToEE_World_Builder
 			BLOCKED_BRIDGE_RESTORE_WARNED_PATH = null;
 		}
 
-		private static string GetBridgeRecipientForClaim(string claimPath)
+		private bool TryGetBridgeRecipientForClaim(string claimPath, out string recipient, out bool isMainCommand)
 		{
+			recipient = null;
+			isMainCommand = false;
 			try
 			{
 				using (StreamReader sr = new StreamReader(claimPath))
 				{
 					string line = sr.ReadLine();
 					if (string.IsNullOrEmpty(line))
-						return null;
-					switch (line.Split(' ')[0])
+						return false;
+					string[] fields = SplitBridgeFields(line);
+					if (fields.Length == 0)
+						return false;
+					if (IsMainBridgeCommand(fields[0]))
+					{
+						isMainCommand = true;
+						return true;
+					}
+					switch (fields[0])
 					{
 						case "DAYLOC":
 						case "NGTLOC":
-							return "DAYNIGHT";
+							recipient = "DAYNIGHT";
+							return true;
 						case "PNDLOC":
-							return "PATHNODE";
+							recipient = "PATHNODE";
+							return true;
 						case "LGTLOC":
-							return "LIGHT";
+							recipient = "LIGHT";
+							return true;
 						default:
-							return null;
+							return false;
 					}
 				}
 			}
 			catch (Exception)
 			{
-				return null;
+				return false;
 			}
 		}
 
@@ -25096,14 +25128,35 @@ namespace ToEE_World_Builder
 					continue;
 				}
 				int deliverIndex = -1;
-				for (int i = 0; i < PENDING_BRIDGE_RESTORE_PATHS.Count; i++)
+				string chosenRecipient = null;
+				string firstRecipient;
+				bool firstIsMain;
+				if (!TryGetBridgeRecipientForClaim((string)PENDING_BRIDGE_RESTORE_PATHS[0], out firstRecipient, out firstIsMain))
 				{
-					string candidate = (string)PENDING_BRIDGE_RESTORE_PATHS[i];
-					string recipient = GetBridgeRecipientForClaim(candidate);
-					if (recipient == null || Helper.BridgeMailbox.IsRecipientActive(recipient))
+					ReportBlockedBridgeRestore((string)PENDING_BRIDGE_RESTORE_PATHS[0], "Could not classify the pending claim's recipient.");
+					return;
+				}
+				if (firstIsMain || Helper.BridgeMailbox.IsRecipientActive(firstRecipient))
+				{
+					deliverIndex = 0;
+					chosenRecipient = firstRecipient;
+				}
+				else
+				{
+					// An inactive secondary recipient's older command blocks newer
+					// secondary work; only a later Main command may proceed.
+					for (int i = 1; i < PENDING_BRIDGE_RESTORE_PATHS.Count; i++)
 					{
-						deliverIndex = i;
-						break;
+						string candidateRecipient;
+						bool candidateIsMain;
+						if (!TryGetBridgeRecipientForClaim((string)PENDING_BRIDGE_RESTORE_PATHS[i], out candidateRecipient, out candidateIsMain))
+							continue;
+						if (candidateIsMain)
+						{
+							deliverIndex = i;
+							chosenRecipient = null;
+							break;
+						}
 					}
 				}
 				if (deliverIndex < 0)
@@ -25139,7 +25192,7 @@ namespace ToEE_World_Builder
 					ReportBlockedBridgeRestore(oldest, "Could not determine the pending claim's publication identity.");
 					return;
 				}
-				string oldestRecipient = GetBridgeRecipientForClaim(oldest);
+				string oldestRecipient = chosenRecipient;
 				if (TryRestoreClaimedBridgeFile(oldest) != null)
 				{
 					ReportBlockedBridgeRestore(oldest, "Could not return the pending claim to the mailbox path.");
