@@ -12799,37 +12799,24 @@ namespace ToEE_World_Builder
 						{
 							string launchText = launchValid ? File.ReadAllText(launchSarc) : null;
 							string appText = File.ReadAllText(appSarc);
-							if (launchValid && launchText != appText)
+							bool allocatorConflict = launchValid && launchText != appText;
+							if (pendingConflictChoice != DialogResult.None)
 							{
-								string ackPath = launchSarc + ".ack";
-								string ackText = null;
-								try { if (File.Exists(ackPath)) ackText = File.ReadAllText(ackPath); }
-								catch (Exception) { }
-								if (string.Equals(ackText, launchText, StringComparison.Ordinal))
-								{
-									// This launch snapshot was already explicitly decided; use install.
-									Helper.SarcAllocatorPath = SarcAllocator.SelectAuthoritativePath(appSarc, launchSarc, true);
-									return true;
-								}
-								if (pendingConflictChoice != DialogResult.None
-									&& (!string.Equals(launchText, pendingLaunchSnapshot, StringComparison.Ordinal)
-										|| !string.Equals(appText, pendingAppSnapshot, StringComparison.Ordinal)))
+								bool snapshotsUnchanged = allocatorConflict
+									&& string.Equals(launchText, pendingLaunchSnapshot, StringComparison.Ordinal)
+									&& string.Equals(appText, pendingAppSnapshot, StringComparison.Ordinal);
+								if (!snapshotsUnchanged)
 								{
 									pendingConflictChoice = DialogResult.None;
 									pendingLaunchSnapshot = null;
 									pendingAppSnapshot = null;
+									MessageBox.Show("The SARC allocator files changed while the conflict decision was pending. The previous choice was discarded and the current files will be re-evaluated.", "SARC allocator conflict superseded", MessageBoxButtons.OK, MessageBoxIcon.Information);
 								}
-								if (pendingConflictChoice == DialogResult.None)
-								{
-									pendingLaunchSnapshot = launchText;
-									pendingAppSnapshot = appText;
-									allocatorLock.ReleaseMutex();
-									lockTaken = false;
-									pendingConflictChoice = MessageBox.Show("Two different SARC allocators were found:" + Environment.NewLine + Environment.NewLine + launchSarc + Environment.NewLine + appSarc + Environment.NewLine + Environment.NewLine + "Choose Yes to use the launch-directory allocator (copy it to the install directory, preserving the old install copy as a backup), No to use the install-directory allocator, or Cancel to stop startup.", "SARC allocator conflict", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning);
-									if (pendingConflictChoice == DialogResult.Cancel)
-										return false;
-									continue;
-								}
+							}
+							if (allocatorConflict && pendingConflictChoice != DialogResult.None)
+							{
+								string ackPath = launchSarc + ".ack";
+								string ackValue = appFull + Environment.NewLine + launchText;
 								if (pendingConflictChoice == DialogResult.Yes)
 								{
 									tempPath = Helper.GetSiblingTempPath(appSarc, ".tmp");
@@ -12842,18 +12829,38 @@ namespace ToEE_World_Builder
 									File.Replace(tempPath, appSarc, backupPath);
 									tempPath = null;
 								}
-								try { File.WriteAllText(ackPath, launchText); }
+								try { File.WriteAllText(ackPath, ackValue); }
 								catch (Exception) { }
 								pendingConflictChoice = DialogResult.None;
 								pendingLaunchSnapshot = null;
 								pendingAppSnapshot = null;
+								Helper.SarcAllocatorPath = SarcAllocator.SelectAuthoritativePath(appSarc, launchSarc, true);
+								return true;
 							}
-							else
+							if (allocatorConflict)
 							{
-								pendingConflictChoice = DialogResult.None;
-								pendingLaunchSnapshot = null;
-								pendingAppSnapshot = null;
+								string ackPath = launchSarc + ".ack";
+								string ackValue = appFull + Environment.NewLine + launchText;
+								string ackText = null;
+								try { if (File.Exists(ackPath)) ackText = File.ReadAllText(ackPath); }
+								catch (Exception) { }
+								if (string.Equals(ackText, ackValue, StringComparison.Ordinal))
+								{
+									Helper.SarcAllocatorPath = SarcAllocator.SelectAuthoritativePath(appSarc, launchSarc, true);
+									return true;
+								}
+								pendingLaunchSnapshot = launchText;
+								pendingAppSnapshot = appText;
+								allocatorLock.ReleaseMutex();
+								lockTaken = false;
+								pendingConflictChoice = MessageBox.Show("Two different SARC allocators were found:" + Environment.NewLine + Environment.NewLine + launchSarc + Environment.NewLine + appSarc + Environment.NewLine + Environment.NewLine + "Choose Yes to use the launch-directory allocator (copy it to the install directory, preserving the old install copy as a backup), No to use the install-directory allocator, or Cancel to stop startup.", "SARC allocator conflict", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning);
+								if (pendingConflictChoice == DialogResult.Cancel)
+									return false;
+								continue;
 							}
+							pendingConflictChoice = DialogResult.None;
+							pendingLaunchSnapshot = null;
+							pendingAppSnapshot = null;
 							Helper.SarcAllocatorPath = SarcAllocator.SelectAuthoritativePath(appSarc, launchSarc, true);
 							return true;
 						}

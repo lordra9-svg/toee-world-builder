@@ -178,7 +178,7 @@ namespace ToEE_World_Builder
                         return false;
                     byte[] buffer = new byte[4096];
                     uint bytesRead;
-                    if (!ReadFile(handle, buffer, (uint)buffer.Length, out bytesRead, IntPtr.Zero) || bytesRead == 0)
+                    if (!ReadFile(handle, buffer, (uint)buffer.Length, out bytesRead, IntPtr.Zero))
                         return false;
                     int lineLength = 0;
                     while (lineLength < bytesRead && buffer[lineLength] != 13 && buffer[lineLength] != 10)
@@ -187,7 +187,7 @@ namespace ToEE_World_Builder
                     if (message.Length > 0 && message[0] == '﻿')
                         message = message.Substring(1);
                     publicationKey = BuildPublicationKey(info, message);
-                    return message != null;
+                    return true;
                 }
                 finally
                 {
@@ -968,7 +968,25 @@ namespace ToEE_World_Builder
                         string sarcContent = "// FOR THE SAKE OF YOUR OWN SANITY, DO **NOT** MODIFY THIS FILE!!!" + Environment.NewLine +
                             "// MODIFYING THIS FILE CAN CAUSE FATAL ERRORS WHILE SAVING BACK MOBILE OBJECTS !" + Environment.NewLine +
                             Environment.NewLine + "SARC=" + sa_mem_indexA.ToString() + Environment.NewLine + "[END INTERNAL PATCH]" + Environment.NewLine;
-                        File.WriteAllText(allocatorPath, sarcContent);
+                        string allocatorTemp = null;
+                        try
+                        {
+                            allocatorTemp = GetSiblingTempPath(allocatorPath, ".tmp");
+                            File.WriteAllText(allocatorTemp, sarcContent);
+                            if (File.Exists(allocatorPath))
+                                File.Replace(allocatorTemp, allocatorPath, null);
+                            else
+                                File.Move(allocatorTemp, allocatorPath);
+                            allocatorTemp = null;
+                        }
+                        finally
+                        {
+                            if (allocatorTemp != null)
+                            {
+                                try { File.Delete(allocatorTemp); }
+                                catch (Exception) { }
+                            }
+                        }
                         return sa_mem_index;
                     }
                     finally
