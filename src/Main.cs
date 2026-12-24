@@ -25293,6 +25293,17 @@ namespace ToEE_World_Builder
 			}
 		}
 
+		private DeferredWaypointClaim FindDeferredWaypointClaim(string claimPath)
+		{
+			for (int i = 0; i < DEFERRED_WAYPOINT_CLAIMS.Count; i++)
+			{
+				DeferredWaypointClaim deferred = (DeferredWaypointClaim)DEFERRED_WAYPOINT_CLAIMS[i];
+				if (string.Equals(deferred.ClaimPath, claimPath, StringComparison.Ordinal))
+					return deferred;
+			}
+			return null;
+		}
+
 		private string TakeReadyDeferredWaypointClaim()
 		{
 			for (int i = 0; i < DEFERRED_WAYPOINT_CLAIMS.Count; i++)
@@ -25310,6 +25321,11 @@ namespace ToEE_World_Builder
 					i--;
 					continue;
 				}
+				// A barrier-held claim came from an unread preview whose actual
+				// recipient is not known yet. Return it for classification before
+				// applying waypoint-specific checks.
+				if (deferred.PublicBarrierHeld)
+					return deferred.ClaimPath;
 				if (!vWayX.Enabled || !string.Equals(GetWaypointBridgeObjectKey(), deferred.ObjectKey, StringComparison.Ordinal))
 				{
 					DEFERRED_WAYPOINT_CLAIMS.RemoveAt(i);
@@ -25514,6 +25530,25 @@ namespace ToEE_World_Builder
 				{
 					RestoreBridgeClaim(claimPath);
 					return;
+				}
+			}
+			if (fromDeferredWaypoint && (wbl_data_arr[0] == "WAYLOC" || wbl_data_arr[0] == "WAYLOCR"))
+			{
+				DeferredWaypointClaim deferredWp = FindDeferredWaypointClaim(claimPath);
+				if (deferredWp != null)
+				{
+					if (deferredWp.PublicBarrierHeld)
+					{
+						deferredWp.PublicBarrierHeld = false;
+						SyncPendingBridgeRestoreState();
+					}
+					if (!vWayX.Enabled || !string.Equals(GetWaypointBridgeObjectKey(), deferredWp.ObjectKey, StringComparison.Ordinal))
+					{
+						PreserveInvalidBridgeClaim(claimPath, "The active object or waypoint editor state changed before the deferred command could be applied.");
+						return;
+					}
+					if (!IsWaypointEditorFieldsValid(wbl_data_arr[0] == "WAYLOCR"))
+						return;
 				}
 			}
 			bool recognizedBridgeCommand = true;

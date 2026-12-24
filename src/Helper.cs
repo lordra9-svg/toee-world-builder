@@ -306,6 +306,7 @@ namespace ToEE_World_Builder
             {
                 File.Delete(claimPath);
                 InteropDeleteRetryAfterByPath.Remove(claimPath);
+                InteropDeleteRetryAfterByPath.Remove(InteropPath);
                 AcknowledgeInteropMailboxConsumption();
                 return true;
             }
