@@ -280,6 +280,9 @@ namespace ToEE_World_Builder
         {
             if (string.IsNullOrEmpty(expectedPublicationKey))
                 return false;
+            object retryObj = InteropDeleteRetryAfterByPath[InteropPath];
+            if (retryObj is DateTime && DateTime.UtcNow < (DateTime)retryObj)
+                return false;
             string claimPath;
             try
             {
@@ -309,7 +312,15 @@ namespace ToEE_World_Builder
             catch (Exception ex)
             {
                 if (TryReturnClaimToMailbox(claimPath))
+                {
+                    InteropDeleteRetryAfterByPath[InteropPath] = DateTime.UtcNow.AddSeconds(1);
+                    if (!InteropDeleteWarningShown)
+                    {
+                        InteropDeleteWarningShown = true;
+                        System.Windows.Forms.MessageBox.Show("The checked ToEE-to-WB Bridge publication could not be cleared." + Environment.NewLine + Environment.NewLine + InteropPath + Environment.NewLine + Environment.NewLine + ex.Message, "Bridge cleanup failed", System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Warning);
+                    }
                     return false;
+                }
                 ReportUnrecoverableInteropClaim(claimPath, "The checked publication could not be deleted: " + ex.Message);
                 return false;
             }

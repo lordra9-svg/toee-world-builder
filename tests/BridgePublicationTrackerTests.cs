@@ -85,12 +85,13 @@ public static class BridgePublicationTrackerTests
             File.WriteAllText(mailboxPath, "DAYLOC 1 2 3");
             BridgeMailboxCoordinator mailbox = new BridgeMailboxCoordinator();
             mailbox.PendingRestoreCount = 1;
-            string expectedKey = ReadKey(mailboxPath);
+            string expectedKey = "pub-A";
             mailbox.BeginRestorePresentation(expectedKey);
+            BridgePublicationKeyReader stableKey = delegate(string path) { return "pub-A"; };
 
             string error;
             bool mailboxChanged;
-            string preserved = BridgeMailboxFileOps.PreserveInteropFile(mailboxPath, "DAYLOC 1 2 3", expectedKey, ReadKey, mailbox, out error, out mailboxChanged);
+            string preserved = BridgeMailboxFileOps.PreserveInteropFile(mailboxPath, "DAYLOC 1 2 3", expectedKey, stableKey, mailbox, out error, out mailboxChanged);
             Assert(preserved != null, "preservation should succeed for matching publication:" + error);
             Assert(File.Exists(preserved), "preserved claim should exist");
             Assert(!File.Exists(mailboxPath), "mailbox should be empty after preservation");
@@ -162,8 +163,47 @@ public static class BridgePublicationTrackerTests
         }
     }
 
+
+    private static void TestPreservationRejectsSameTextReplacement()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "wb-bridge-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string mailboxPath = Path.Combine(dir, "wb200_il.lri");
+            File.WriteAllText(mailboxPath, "DAYLOC 1 2 3");
+            BridgeMailboxCoordinator mailbox = new BridgeMailboxCoordinator();
+            mailbox.PendingRestoreCount = 1;
+            mailbox.BeginRestorePresentation("pub-A");
+            long consumedBefore = mailbox.ConsumedVersion;
+            string error;
+            bool mailboxChanged;
+            BridgePublicationKeyReader replacementKey = delegate(string path) { return "pub-B"; };
+            string preserved = BridgeMailboxFileOps.PreserveInteropFile(mailboxPath, "DAYLOC 1 2 3", "pub-A", replacementKey, mailbox, out error, out mailboxChanged);
+            Assert(preserved == null && mailboxChanged, "same-text replacement before preservation must not be preserved");
+            Assert(File.Exists(mailboxPath), "replacement must remain in the mailbox");
+            Assert(mailbox.ConsumedVersion == consumedBefore, "mismatch must not acknowledge consumption");
+
+            int calls = 0;
+            BridgePublicationKeyReader changingKey = delegate(string path)
+            {
+                calls++;
+                return calls == 1 ? "pub-A" : "pub-B";
+            };
+            preserved = BridgeMailboxFileOps.PreserveInteropFile(mailboxPath, "DAYLOC 1 2 3", "pub-A", changingKey, mailbox, out error, out mailboxChanged);
+            Assert(preserved == null && mailboxChanged, "replacement between check and move must be returned to the mailbox");
+            Assert(File.Exists(mailboxPath), "replacement must be back in the mailbox after failed verification");
+            Assert(mailbox.ConsumedVersion == consumedBefore, "post-move mismatch must not acknowledge consumption");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch (Exception) { }
+        }
+    }
+
     public static int Main()
     {
+        TestPreservationRejectsSameTextReplacement();
         TestIdenticalQueuedPublicationsKeepSeparateBindings();
         TestPreservedRestoredCommandHoldsFreshCommandBehindQueue();
         TestPermitRequiresPresentedPublicationIdentity();
