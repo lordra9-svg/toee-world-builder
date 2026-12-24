@@ -67,7 +67,7 @@ namespace ToEE_World_Builder
 
         public bool IsRecipientActive(string recipient)
         {
-            if (string.IsNullOrEmpty(recipient))
+            if (string.IsNullOrEmpty(recipient) || string.Equals(recipient, "MAIN", StringComparison.OrdinalIgnoreCase))
                 return true;
             return activeRecipients.ContainsKey(recipient);
         }

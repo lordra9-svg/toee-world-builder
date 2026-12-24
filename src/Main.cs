@@ -25139,7 +25139,7 @@ namespace ToEE_World_Builder
 				if (firstIsMain || Helper.BridgeMailbox.IsRecipientActive(firstRecipient))
 				{
 					deliverIndex = 0;
-					chosenRecipient = firstRecipient;
+					chosenRecipient = firstIsMain ? "MAIN" : firstRecipient;
 				}
 				else
 				{
@@ -25154,7 +25154,7 @@ namespace ToEE_World_Builder
 						if (candidateIsMain)
 						{
 							deliverIndex = i;
-							chosenRecipient = null;
+							chosenRecipient = "MAIN";
 							break;
 						}
 					}
