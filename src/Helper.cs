@@ -950,20 +950,33 @@ namespace ToEE_World_Builder
                         // roll back the same allocation history.
                         string allocatorPath = string.IsNullOrEmpty(SarcAllocatorPath) ? "ToEE World Builder.sar" : SarcAllocatorPath;
                         UInt32 sa_mem_index = 0;
-                        string sa_str;
-                        string[] sa_str_arr;
+                        bool foundSarcValue = false;
+                        bool foundEndMarker = false;
                         using (StreamReader sr = new StreamReader(allocatorPath))
                         {
-                            while ((sa_str = sr.ReadLine()) != "[END INTERNAL PATCH]")
+                            string line;
+                            while ((line = sr.ReadLine()) != null)
                             {
-                                if (sa_str.Trim() == "")
+                                if (line == "[END INTERNAL PATCH]")
+                                {
+                                    foundEndMarker = true;
+                                    break;
+                                }
+                                if (line.Trim() == "")
                                     continue;
-                                if (sa_str.Length >= 2 && sa_str.Substring(0, 2) == "//")
+                                if (line.Length >= 2 && line.Substring(0, 2) == "//")
                                     continue;
-                                sa_str_arr = sa_str.Split('=');
-                                sa_mem_index = UInt32.Parse(sa_str_arr[1]);
+                                string[] parts = line.Split('=');
+                                if (parts.Length < 2 || !UInt32.TryParse(parts[1], out sa_mem_index))
+                                    throw new IOException("The SARC allocator file contains a malformed value.");
+                                if (parts[0] == "SARC")
+                                    foundSarcValue = true;
                             }
                         }
+                        if (!foundEndMarker)
+                            throw new IOException("The SARC allocator file is missing its end marker.");
+                        if (!foundSarcValue)
+                            throw new IOException("The SARC allocator file has no SARC allocation entry.");
                         UInt32 sa_mem_indexA = SarcAllocator.NextIndex(sa_mem_index, NewRandom().Next(5, 8));
                         string sarcContent = "// FOR THE SAKE OF YOUR OWN SANITY, DO **NOT** MODIFY THIS FILE!!!" + Environment.NewLine +
                             "// MODIFYING THIS FILE CAN CAUSE FATAL ERRORS WHILE SAVING BACK MOBILE OBJECTS !" + Environment.NewLine +
