@@ -25047,12 +25047,12 @@ namespace ToEE_World_Builder
 
 		private bool HasPendingBridgeBarrierWork()
 		{
-			return PENDING_BRIDGE_RESTORE_PATHS.Count > 0 || DEFERRED_MAIN_CLAIMS.Count > 0 || CountBarrierDeferredWaypointClaims() > 0 || Helper.UnclassifiedReclaimedClaimCount() > 0;
+			return PENDING_BRIDGE_RESTORE_PATHS.Count > 0 || DEFERRED_MAIN_CLAIMS.Count > 0 || CountBarrierDeferredWaypointClaims() > 0 || Helper.PendingReclaimedClaimCount() > 0;
 		}
 
 		private void SyncPendingBridgeRestoreState()
 		{
-			Helper.BridgeMailbox.PendingRestoreCount = PENDING_BRIDGE_RESTORE_PATHS.Count + DEFERRED_MAIN_CLAIMS.Count + CountBarrierDeferredWaypointClaims() + Helper.UnclassifiedReclaimedClaimCount();
+			Helper.BridgeMailbox.PendingRestoreCount = PENDING_BRIDGE_RESTORE_PATHS.Count + DEFERRED_MAIN_CLAIMS.Count + CountBarrierDeferredWaypointClaims() + Helper.PendingReclaimedClaimCount();
 		}
 
 		private bool IsMainBridgeCommand(string command)

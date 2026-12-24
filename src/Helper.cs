@@ -264,6 +264,7 @@ namespace ToEE_World_Builder
             {
                 // Identity unavailable: retain unclassified until priority can be determined.
                 UnclassifiedBridgeClaims[claimPath] = expectedKey;
+                BridgeMailbox.PendingRestoreCount++;
                 BridgeMailbox.ClearPresentation();
                 return;
             }
@@ -275,10 +276,12 @@ namespace ToEE_World_Builder
                 // Confirmed replacement: preserve behind existing restores, not as
                 // the exact presented restore's front-priority recovery claim.
                 ReplacementBridgeClaims.Add(claimPath);
+                BridgeMailbox.PendingRestoreCount++;
                 System.Windows.Forms.MessageBox.Show("A Bridge publication replaced the presented restore during editor close and could not be returned to the mailbox automatically. It was preserved and queued behind existing restores at:" + Environment.NewLine + Environment.NewLine + claimPath, "Bridge command preserved", System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Warning);
                 return;
             }
             ReclaimedBridgeClaims.Add(claimPath);
+            BridgeMailbox.PendingRestoreCount++;
             BridgeMailbox.ClearPresentation();
         }
 
@@ -306,9 +309,9 @@ namespace ToEE_World_Builder
             }
         }
 
-        public static int UnclassifiedReclaimedClaimCount()
+        public static int PendingReclaimedClaimCount()
         {
-            return UnclassifiedBridgeClaims.Count;
+            return ReclaimedBridgeClaims.Count + ReplacementBridgeClaims.Count + UnclassifiedBridgeClaims.Count;
         }
 
         public static ArrayList TakeReclaimedBridgeClaims()

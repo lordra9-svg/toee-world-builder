@@ -461,7 +461,6 @@ namespace ToEE_World_Builder
                 }
 
                 lightDocumentGeneration = Helper.NextBridgeDocumentGeneration();
-                Helper.BridgeMailbox.SetRecipientActive("LIGHT", true);
                 cur_sector = sectorPath;
                 CurSector.Text = oDlg.FileToOpen + ".sec";
                 using (MemoryStream mem = new MemoryStream(sectorBytes))
@@ -498,6 +497,7 @@ namespace ToEE_World_Builder
                     PriLightType.SelectedIndex = 0;
                     SecLightType.SelectedIndex = 0;
                 }
+                Helper.BridgeMailbox.SetRecipientActive("LIGHT", true);
             }
         }
 
