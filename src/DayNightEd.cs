@@ -374,6 +374,7 @@ namespace ToEE_World_Builder
 
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
+            tmrDNE.Stop();
             Helper.BridgeMailbox.SetRecipientActive("DAYNIGHT", false);
             base.OnFormClosed(e);
         }

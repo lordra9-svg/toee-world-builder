@@ -513,6 +513,7 @@ namespace ToEE_World_Builder
 
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
+            tmrLGT.Stop();
             Helper.BridgeMailbox.SetRecipientActive("LIGHT", false);
             base.OnFormClosed(e);
         }

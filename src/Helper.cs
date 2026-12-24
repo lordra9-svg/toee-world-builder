@@ -94,6 +94,7 @@ namespace ToEE_World_Builder
         public static bool InteropDeleteWarningShown = false;
         public static Hashtable InteropDeleteRetryAfterByPath = new Hashtable(StringComparer.OrdinalIgnoreCase);
         public static BridgeMailboxCoordinator BridgeMailbox = new BridgeMailboxCoordinator();
+        public static string SarcMirrorPath = null;
         private static long BridgeDocumentGenerationCounter = 0;
 
         public static long NextBridgeDocumentGeneration()
@@ -162,7 +163,9 @@ namespace ToEE_World_Builder
             publicationKey = null;
             try
             {
-                IntPtr handle = CreateFile(path, 0x80000000, 7, IntPtr.Zero, 3, 0, IntPtr.Zero);
+                // Share read+delete (not write): allows mailbox replacement/delete
+                // while excluding an in-progress writer from exposing a partial command.
+                IntPtr handle = CreateFile(path, 0x80000000, 5, IntPtr.Zero, 3, 0, IntPtr.Zero);
                 if (handle == IntPtr.Zero || handle == new IntPtr(-1))
                     return false;
                 try
@@ -289,8 +292,22 @@ namespace ToEE_World_Builder
                 claimPath = GetSiblingTempPath(InteropPath, ".claim");
                 File.Move(InteropPath, claimPath);
             }
-            catch (Exception)
+            catch (FileNotFoundException)
             {
+                return false;
+            }
+            catch (DirectoryNotFoundException)
+            {
+                return false;
+            }
+            catch (Exception ex)
+            {
+                InteropDeleteRetryAfterByPath[InteropPath] = DateTime.UtcNow.AddSeconds(1);
+                if (!InteropDeleteWarningShown)
+                {
+                    InteropDeleteWarningShown = true;
+                    System.Windows.Forms.MessageBox.Show("The ToEE-to-WB Bridge publication could not be claimed for processing." + Environment.NewLine + Environment.NewLine + InteropPath + Environment.NewLine + Environment.NewLine + ex.Message, "Bridge cleanup failed", System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Warning);
+                }
                 return false;
             }
             string movedKey = GetInteropPublicationKey(claimPath);
@@ -842,13 +859,21 @@ namespace ToEE_World_Builder
                         }
                         UInt32 sa_mem_indexA = sa_mem_index + (UInt32)(NewRandom().Next(5, 8));
                         if (sa_mem_indexA > 0x1BFF) sa_mem_indexA = 0x1661;
-                        using (StreamWriter sw = new StreamWriter("ToEE World Builder.sar"))
+                        string sarcContent = "// FOR THE SAKE OF YOUR OWN SANITY, DO **NOT** MODIFY THIS FILE!!!" + Environment.NewLine +
+                            "// MODIFYING THIS FILE CAN CAUSE FATAL ERRORS WHILE SAVING BACK MOBILE OBJECTS !" + Environment.NewLine +
+                            Environment.NewLine + "SARC=" + sa_mem_indexA.ToString() + Environment.NewLine + "[END INTERNAL PATCH]" + Environment.NewLine;
+                        File.WriteAllText("ToEE World Builder.sar", sarcContent);
+                        if (!string.IsNullOrEmpty(SarcMirrorPath) && File.Exists(SarcMirrorPath))
                         {
-                            sw.WriteLine("// FOR THE SAKE OF YOUR OWN SANITY, DO **NOT** MODIFY THIS FILE!!!");
-                            sw.WriteLine("// MODIFYING THIS FILE CAN CAUSE FATAL ERRORS WHILE SAVING BACK MOBILE OBJECTS !");
-                            sw.WriteLine("");
-                            sw.WriteLine("SARC=" + sa_mem_indexA.ToString());
-                            sw.WriteLine("[END INTERNAL PATCH]");
+                            try
+                            {
+                                string mirrorTemp = GetSiblingTempPath(SarcMirrorPath, ".tmp");
+                                File.WriteAllText(mirrorTemp, sarcContent);
+                                File.Replace(mirrorTemp, SarcMirrorPath, null);
+                            }
+                            catch (Exception)
+                            {
+                            }
                         }
                         return sa_mem_index;
                     }

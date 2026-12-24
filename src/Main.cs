@@ -12750,6 +12750,38 @@ namespace ToEE_World_Builder
 			catch (Exception ex) { error = ex.Message; return false; }
 		}
 
+		private static void ReconcileSarcAllocatorCopies(string launchSarc, string appSarc)
+		{
+			string tempPath = null;
+			try
+			{
+				if (File.ReadAllText(launchSarc) == File.ReadAllText(appSarc))
+					return;
+				bool launchNewer = File.GetLastWriteTimeUtc(launchSarc) > File.GetLastWriteTimeUtc(appSarc);
+				string source = launchNewer ? launchSarc : appSarc;
+				string destination = launchNewer ? appSarc : launchSarc;
+				tempPath = Helper.GetSiblingTempPath(destination, ".tmp");
+				File.Copy(source, tempPath, false);
+				string validationError;
+				bool readFailed;
+				if (!IsValidSarcFile(tempPath, out readFailed, out validationError))
+					throw new IOException("The newer SARC allocator copy is invalid: " + validationError);
+				File.Replace(tempPath, destination, null);
+				tempPath = null;
+			}
+			catch (Exception)
+			{
+			}
+			finally
+			{
+				if (tempPath != null)
+				{
+					try { File.Delete(tempPath); }
+					catch (Exception) { }
+				}
+			}
+		}
+
 		private static bool EnsureSarcAllocatorAdopted(string launchDir, string appDir)
 		{
 			string launchSarc = launchDir;
@@ -12781,7 +12813,16 @@ namespace ToEE_World_Builder
 						string existingError = null;
 						bool appReadFailed = false;
 						if (appExists && IsValidSarcFile(appSarc, out appReadFailed, out existingError))
+						{
+							bool launchMirrorReadFailed;
+							string launchMirrorError;
+							if (IsValidSarcFile(launchSarc, out launchMirrorReadFailed, out launchMirrorError))
+							{
+								ReconcileSarcAllocatorCopies(launchSarc, appSarc);
+								Helper.SarcMirrorPath = launchSarc;
+							}
 							return true;
+						}
 						if (appExists && appReadFailed)
 							throw new IOException("Could not read the install-directory SARC file: " + existingError);
 						string validationError;
@@ -12797,6 +12838,7 @@ namespace ToEE_World_Builder
 							File.Replace(tempPath, appSarc, null);
 						else
 							File.Move(tempPath, appSarc);
+						Helper.SarcMirrorPath = launchSarc;
 						return true;
 					}
 					catch (Exception ex)
@@ -25349,6 +25391,20 @@ namespace ToEE_World_Builder
 			string preserved = "";
 			foreach (DeferredWaypointClaim deferred in DEFERRED_WAYPOINT_CLAIMS)
 			{
+				if (deferred.PublicBarrierHeld)
+				{
+					// An unread preview claim may actually belong to Main or a
+					// secondary editor. Transfer it to Main classification instead
+					// of dropping it when the waypoint object changes.
+					if (!HasDeferredMainClaim(deferred.ClaimPath))
+					{
+						DeferredMainClaim transferred = new DeferredMainClaim();
+						transferred.ClaimPath = deferred.ClaimPath;
+						transferred.ObjectKey = deferred.ObjectKey;
+						DEFERRED_MAIN_CLAIMS.Add(transferred);
+					}
+					continue;
+				}
 				string claimProbeError;
 				if (ProbeBridgePath(deferred.ClaimPath, out claimProbeError) || claimProbeError != null)
 					preserved += deferred.ClaimPath + Environment.NewLine;
