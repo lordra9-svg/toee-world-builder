@@ -25132,8 +25132,9 @@ namespace ToEE_World_Builder
 					PENDING_BRIDGE_RESTORE_PATHS.Add(replacement);
 				SyncPendingBridgeRestoreState();
 			}
-			// Do not present an already queued restore ahead of an older unread claim.
-			if (DEFERRED_MAIN_CLAIMS.Count > 0 || CountBarrierDeferredWaypointClaims() > 0)
+			// Do not present an already queued restore ahead of an older unread claim
+			// or an unclassified editor-close reclaim.
+			if (DEFERRED_MAIN_CLAIMS.Count > 0 || CountBarrierDeferredWaypointClaims() > 0 || Helper.PendingReclaimedClaimCount() > 0)
 				return;
 			while (PENDING_BRIDGE_RESTORE_PATHS.Count > 0)
 			{
@@ -25572,7 +25573,7 @@ namespace ToEE_World_Builder
 			// Do not consume a newer public mailbox command while an older claim
 			// still waits in Main's restore queue. Allow Main to consume the
 			// exact publication ServicePendingBridgeRestores presented.
-			if (PENDING_BRIDGE_RESTORE_PATHS.Count > 0)
+			if (HasPendingBridgeBarrierWork())
 			{
 				string presentedKey = Helper.GetInteropPublicationKey(Helper.InteropPath);
 				if (!Helper.BridgeMailbox.AwaitingConsumption || string.IsNullOrEmpty(presentedKey)

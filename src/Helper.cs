@@ -183,6 +183,8 @@ namespace ToEE_World_Builder
                     int lineLength = 0;
                     while (lineLength < bytesRead && buffer[lineLength] != 13 && buffer[lineLength] != 10)
                         lineLength++;
+                    if (lineLength == bytesRead && bytesRead == (uint)buffer.Length)
+                        return false; // reject an overlong/truncated first line
                     message = System.Text.Encoding.UTF8.GetString(buffer, 0, lineLength);
                     if (message.Length > 0 && message[0] == '﻿')
                         message = message.Substring(1);
