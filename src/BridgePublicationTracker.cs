@@ -127,11 +127,12 @@ namespace ToEE_World_Builder
 
         public bool CanSecondaryEditorPoll(string currentPublicationKey)
         {
+            if (awaitingConsumption && awaitingPublicationKey != null)
+                return currentPublicationKey != null
+                    && string.Equals(awaitingPublicationKey, currentPublicationKey, StringComparison.Ordinal);
             if (pendingRestoreCount == 0)
                 return true;
-            if (!awaitingConsumption || awaitingPublicationKey == null || currentPublicationKey == null)
-                return false;
-            return string.Equals(awaitingPublicationKey, currentPublicationKey, StringComparison.Ordinal);
+            return false;
         }
     }
 

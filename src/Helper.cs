@@ -97,6 +97,7 @@ namespace ToEE_World_Builder
         public static string SarcAllocatorPath = "ToEE World Builder.sar";
         private static ArrayList ReclaimedBridgeClaims = new ArrayList();
         private static ArrayList ReplacementBridgeClaims = new ArrayList();
+        private static ArrayList InvalidBridgeClaims = new ArrayList();
         private static Hashtable UnclassifiedBridgeClaims = new Hashtable(StringComparer.Ordinal);
         private static long BridgeDocumentGenerationCounter = 0;
 
@@ -150,6 +151,15 @@ namespace ToEE_World_Builder
         [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool ReadFile(IntPtr fileHandle, byte[] buffer, uint bytesToRead, out uint bytesRead, IntPtr overlapped);
 
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        private static extern bool CreateHardLink(string fileName, string existingFileName, IntPtr securityAttributes);
+
+        public static bool TryCreateHardLink(string existingPath, string newPath)
+        {
+            try { return CreateHardLink(newPath, existingPath, IntPtr.Zero); }
+            catch (Exception) { return false; }
+        }
+
         private static string BuildPublicationKey(BridgeFileInformation info, string message)
         {
             long writeTime = ((long)info.LastWriteTime.High << 32) | info.LastWriteTime.Low;
@@ -162,8 +172,15 @@ namespace ToEE_World_Builder
         // unavailable instead of guessing from ambiguous metadata.
         private static bool TryReadInteropPublicationFromPath(string path, out string message, out string publicationKey)
         {
+            bool terminalRejected;
+            return TryReadInteropPublicationFromPath(path, out message, out publicationKey, out terminalRejected);
+        }
+
+        private static bool TryReadInteropPublicationFromPath(string path, out string message, out string publicationKey, out bool terminalRejected)
+        {
             message = null;
             publicationKey = null;
+            terminalRejected = false;
             try
             {
                 // Share read+delete (not write): allows mailbox replacement/delete
@@ -184,7 +201,10 @@ namespace ToEE_World_Builder
                     while (lineLength < bytesRead && buffer[lineLength] != 13 && buffer[lineLength] != 10)
                         lineLength++;
                     if (lineLength == bytesRead && bytesRead == (uint)buffer.Length)
-                        return false; // reject an overlong/truncated first line
+                    {
+                        terminalRejected = true;
+                        return false; // reject an overlong/truncated first line terminally
+                    }
                     message = System.Text.Encoding.UTF8.GetString(buffer, 0, lineLength);
                     if (message.Length > 0 && message[0] == '﻿')
                         message = message.Substring(1);
@@ -306,9 +326,19 @@ namespace ToEE_World_Builder
                         BridgeMailbox.PendingRestoreCount--;
                     continue;
                 }
-                string actualKey = GetInteropPublicationKey(path);
-                if (actualKey == null)
+                string actualMessage;
+                string actualKey;
+                bool terminalRejected;
+                if (!TryReadInteropPublicationFromPath(path, out actualMessage, out actualKey, out terminalRejected))
+                {
+                    if (!terminalRejected)
+                        continue;
+                    UnclassifiedBridgeClaims.Remove(path);
+                    InvalidBridgeClaims.Add(path);
+                    if (BridgeMailbox.PendingRestoreCount > 0)
+                        BridgeMailbox.PendingRestoreCount--;
                     continue;
+                }
                 UnclassifiedBridgeClaims.Remove(path);
                 if (string.Equals(actualKey, expectedKey, StringComparison.Ordinal))
                     ReclaimedBridgeClaims.Add(path);
@@ -333,6 +363,13 @@ namespace ToEE_World_Builder
         {
             ArrayList result = ReplacementBridgeClaims;
             ReplacementBridgeClaims = new ArrayList();
+            return result;
+        }
+
+        public static ArrayList TakeInvalidReclaimedBridgeClaims()
+        {
+            ArrayList result = InvalidBridgeClaims;
+            InvalidBridgeClaims = new ArrayList();
             return result;
         }
 
@@ -984,15 +1021,25 @@ namespace ToEE_World_Builder
                             "// MODIFYING THIS FILE CAN CAUSE FATAL ERRORS WHILE SAVING BACK MOBILE OBJECTS !" + Environment.NewLine +
                             Environment.NewLine + "SARC=" + sa_mem_indexA.ToString() + Environment.NewLine + "[END INTERNAL PATCH]" + Environment.NewLine;
                         string allocatorTemp = null;
+                        string allocatorBackup = null;
                         try
                         {
                             allocatorTemp = GetSiblingTempPath(allocatorPath, ".tmp");
                             File.WriteAllText(allocatorTemp, sarcContent);
                             if (File.Exists(allocatorPath))
-                                File.Replace(allocatorTemp, allocatorPath, null);
+                            {
+                                allocatorBackup = GetSiblingTempPath(allocatorPath, ".bak");
+                                File.Replace(allocatorTemp, allocatorPath, allocatorBackup);
+                            }
                             else
                                 File.Move(allocatorTemp, allocatorPath);
                             allocatorTemp = null;
+                            if (allocatorBackup != null)
+                            {
+                                try { File.Delete(allocatorBackup); }
+                                catch (Exception) { }
+                                allocatorBackup = null;
+                            }
                         }
                         finally
                         {
