@@ -1020,35 +1020,9 @@ namespace ToEE_World_Builder
                         string sarcContent = "// FOR THE SAKE OF YOUR OWN SANITY, DO **NOT** MODIFY THIS FILE!!!" + Environment.NewLine +
                             "// MODIFYING THIS FILE CAN CAUSE FATAL ERRORS WHILE SAVING BACK MOBILE OBJECTS !" + Environment.NewLine +
                             Environment.NewLine + "SARC=" + sa_mem_indexA.ToString() + Environment.NewLine + "[END INTERNAL PATCH]" + Environment.NewLine;
-                        string allocatorTemp = null;
-                        string allocatorBackup = null;
-                        try
-                        {
-                            allocatorTemp = GetSiblingTempPath(allocatorPath, ".tmp");
-                            File.WriteAllText(allocatorTemp, sarcContent);
-                            if (File.Exists(allocatorPath))
-                            {
-                                allocatorBackup = GetSiblingTempPath(allocatorPath, ".bak");
-                                File.Replace(allocatorTemp, allocatorPath, allocatorBackup);
-                            }
-                            else
-                                File.Move(allocatorTemp, allocatorPath);
-                            allocatorTemp = null;
-                            if (allocatorBackup != null)
-                            {
-                                try { File.Delete(allocatorBackup); }
-                                catch (Exception) { }
-                                allocatorBackup = null;
-                            }
-                        }
-                        finally
-                        {
-                            if (allocatorTemp != null)
-                            {
-                                try { File.Delete(allocatorTemp); }
-                                catch (Exception) { }
-                            }
-                        }
+                        string allocatorTemp = GetSiblingTempPath(allocatorPath, ".tmp");
+                        string allocatorBackup = SarcAllocator.GetBackupPath(allocatorPath);
+                        SarcAllocator.WriteAllocatorFile(allocatorPath, sarcContent, allocatorTemp, allocatorBackup, null);
                         return sa_mem_index;
                     }
                     finally

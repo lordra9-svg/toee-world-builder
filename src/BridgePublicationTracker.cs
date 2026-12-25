@@ -136,6 +136,25 @@ namespace ToEE_World_Builder
         }
     }
 
+    // Carries claim-time waypoint bindings through Main's presented-restore
+    // lifecycle, including the hard-link fallback path.
+    public static class BridgeRestoreBinding
+    {
+        public static string ResolvePresentationObjectKey(string pendingObjectKey, bool keptPrivateClaim)
+        {
+            return pendingObjectKey;
+        }
+
+        public static bool IsRestoredWaypointCompatible(string command, string restoreObjectKey, string currentObjectKey)
+        {
+            if (command != "WAYLOC" && command != "WAYLOCR")
+                return true;
+            if (string.IsNullOrEmpty(restoreObjectKey))
+                return true;
+            return string.Equals(restoreObjectKey, currentObjectKey, StringComparison.Ordinal);
+        }
+    }
+
     public delegate string BridgePublicationKeyReader(string path);
 
     public delegate string BridgePublicationReader(string path, out string message);

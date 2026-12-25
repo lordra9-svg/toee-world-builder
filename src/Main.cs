@@ -12762,19 +12762,36 @@ namespace ToEE_World_Builder
 				{
 					string tempPath = null;
 					bool lockTaken = false;
+					bool showSupersededNotice = false;
 					try
 					{
 						try { lockTaken = allocatorLock.WaitOne(); }
 						catch (AbandonedMutexException) { lockTaken = true; }
 						string launchFull = Path.GetFullPath(launchDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 						string appFull = Path.GetFullPath(appDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-						if (string.Equals(launchFull, appFull, StringComparison.OrdinalIgnoreCase))
-						{
-							Helper.SarcAllocatorPath = Path.Combine(appDir, "ToEE World Builder.sar");
-							return true;
-						}
 						launchSarc = Path.Combine(launchDir, "ToEE World Builder.sar");
 						string appSarc = Path.Combine(appDir, "ToEE World Builder.sar");
+						if (!File.Exists(appSarc))
+						{
+							string allocatorBackupPath = SarcAllocator.GetBackupPath(appSarc);
+							if (File.Exists(allocatorBackupPath))
+							{
+								bool backupReadFailed;
+								string backupValidationError;
+								if (!IsValidSarcFile(allocatorBackupPath, out backupReadFailed, out backupValidationError))
+									throw new IOException("The previous SARC allocator backup at '" + allocatorBackupPath + "' is invalid; startup will not create a default allocator. " + backupValidationError);
+								try { File.Move(allocatorBackupPath, appSarc); }
+								catch (Exception ex)
+								{
+									throw new IOException("The previous SARC allocator backup at '" + allocatorBackupPath + "' could not be restored to '" + appSarc + "'; startup will not create a default allocator. " + ex.Message, ex);
+								}
+							}
+						}
+						if (string.Equals(launchFull, appFull, StringComparison.OrdinalIgnoreCase))
+						{
+							Helper.SarcAllocatorPath = appSarc;
+							return true;
+						}
 						string probeError;
 						bool launchExists = ProbeSarcFileExists(launchSarc, out probeError);
 						if (probeError != null)
@@ -12810,8 +12827,18 @@ namespace ToEE_World_Builder
 									pendingConflictChoice = DialogResult.None;
 									pendingLaunchSnapshot = null;
 									pendingAppSnapshot = null;
-									MessageBox.Show("The SARC allocator files changed while the conflict decision was pending. The previous choice was discarded and the current files will be re-evaluated.", "SARC allocator conflict superseded", MessageBoxButtons.OK, MessageBoxIcon.Information);
+									showSupersededNotice = true;
 								}
+							}
+							if (showSupersededNotice)
+							{
+								if (lockTaken)
+								{
+									allocatorLock.ReleaseMutex();
+									lockTaken = false;
+								}
+								MessageBox.Show("The SARC allocator files changed while the conflict decision was pending. The previous choice was discarded and the current files will be re-evaluated.", "SARC allocator conflict superseded", MessageBoxButtons.OK, MessageBoxIcon.Information);
+								continue;
 							}
 							if (allocatorConflict && pendingConflictChoice != DialogResult.None)
 							{
@@ -25128,29 +25155,72 @@ namespace ToEE_World_Builder
 			SyncPendingBridgeRestoreState();
 		}
 
+		private void SyncPresentedBridgeRestoreFields()
+		{
+			PRESENTED_BRIDGE_CLAIM_PATH = null;
+			PRESENTED_BRIDGE_CONSUMED_VERSION = -1;
+			PRESENTED_BRIDGE_OBJECT_KEY = null;
+			PRESENTED_BRIDGE_KEEP_CLAIM = false;
+		}
+
 		private void ServicePendingBridgeRestores()
 		{
 			string awaitingRecipient = Helper.BridgeMailbox.AwaitingRecipient;
 			if (Helper.BridgeMailbox.AwaitingConsumption && !string.IsNullOrEmpty(awaitingRecipient)
 				&& !Helper.BridgeMailbox.IsRecipientActive(awaitingRecipient))
 				Helper.ReclaimPresentedInteropPublication(awaitingRecipient);
-			if (PRESENTED_BRIDGE_CLAIM_PATH != null)
+			ArrayList reclaimed = null;
+			if (PRESENTED_BRIDGE_CLAIM_PATH != null || PRESENTED_BRIDGE_CONSUMED_VERSION >= 0)
 			{
-				bool presentationDone = Helper.GetInteropMailboxConsumedVersion() != PRESENTED_BRIDGE_CONSUMED_VERSION
-					|| !Helper.BridgeMailbox.AwaitingConsumption;
-				if (presentationDone)
+				bool consumptionAcknowledged = Helper.GetInteropMailboxConsumedVersion() != PRESENTED_BRIDGE_CONSUMED_VERSION;
+				if (consumptionAcknowledged)
 				{
-					if (!PRESENTED_BRIDGE_KEEP_CLAIM)
+					if (PRESENTED_BRIDGE_CLAIM_PATH != null && !PRESENTED_BRIDGE_KEEP_CLAIM)
 					{
 						PENDING_BRIDGE_RESTORE_PATHS.Remove(PRESENTED_BRIDGE_CLAIM_PATH);
 						RESTORE_CLAIM_OBJECT_KEYS.Remove(PRESENTED_BRIDGE_CLAIM_PATH);
 						TryDeleteFileQuietly(PRESENTED_BRIDGE_CLAIM_PATH);
 					}
-					PRESENTED_BRIDGE_CLAIM_PATH = null;
-					PRESENTED_BRIDGE_CONSUMED_VERSION = -1;
-					PRESENTED_BRIDGE_OBJECT_KEY = null;
-					PRESENTED_BRIDGE_KEEP_CLAIM = false;
+					SyncPresentedBridgeRestoreFields();
 					SyncPendingBridgeRestoreState();
+				}
+				else if (!Helper.BridgeMailbox.AwaitingConsumption)
+				{
+					// Cleared presentation is not consumption: editor-close reclaim
+					// may have captured a replacement publication. Transfer ownership
+					// only when the reclaimed claim is the exact presented backup;
+					// otherwise keep the private backup pending for re-presentation.
+					if (PRESENTED_BRIDGE_CLAIM_PATH != null)
+					{
+						Helper.ReclassifyUnclassifiedBridgeClaims();
+						reclaimed = Helper.TakeReclaimedBridgeClaims();
+						string presentedBackupKey = Helper.GetInteropPublicationKey(PRESENTED_BRIDGE_CLAIM_PATH);
+						int exactReclaimedIndex = -1;
+						if (!string.IsNullOrEmpty(presentedBackupKey))
+						{
+							for (int i = 0; i < reclaimed.Count; i++)
+							{
+								string reclaimedKey = Helper.GetInteropPublicationKey((string)reclaimed[i]);
+								if (string.Equals(reclaimedKey, presentedBackupKey, StringComparison.Ordinal))
+								{
+									exactReclaimedIndex = i;
+									break;
+								}
+							}
+						}
+						if (exactReclaimedIndex >= 0)
+						{
+							string exactReclaimedPath = (string)reclaimed[exactReclaimedIndex];
+							string oldObjectKey = RESTORE_CLAIM_OBJECT_KEYS[PRESENTED_BRIDGE_CLAIM_PATH] as string;
+							if (!string.IsNullOrEmpty(oldObjectKey))
+								RESTORE_CLAIM_OBJECT_KEYS[exactReclaimedPath] = oldObjectKey;
+							PENDING_BRIDGE_RESTORE_PATHS.Remove(PRESENTED_BRIDGE_CLAIM_PATH);
+							RESTORE_CLAIM_OBJECT_KEYS.Remove(PRESENTED_BRIDGE_CLAIM_PATH);
+							TryDeleteFileQuietly(PRESENTED_BRIDGE_CLAIM_PATH);
+							SyncPendingBridgeRestoreState();
+						}
+					}
+					SyncPresentedBridgeRestoreFields();
 				}
 				else
 				{
@@ -25169,35 +25239,35 @@ namespace ToEE_World_Builder
 							}
 							catch (Exception ex)
 							{
-								ReportBlockedBridgeRestore(PRESENTED_BRIDGE_CLAIM_PATH, "Could not preserve the replacement publication: " + ex.Message);
+								ReportBlockedBridgeRestore(PRESENTED_BRIDGE_CLAIM_PATH ?? expectedPresentedKey, "Could not preserve the replacement publication: " + ex.Message);
 								return;
 							}
 						}
 						ClearLastRestoredBridgeMessage();
-						PRESENTED_BRIDGE_CLAIM_PATH = null;
-						PRESENTED_BRIDGE_CONSUMED_VERSION = -1;
-						PRESENTED_BRIDGE_OBJECT_KEY = null;
-						PRESENTED_BRIDGE_KEEP_CLAIM = false;
+						SyncPresentedBridgeRestoreFields();
 					}
 					else
 						return;
 				}
 			}
-			Helper.ReclassifyUnclassifiedBridgeClaims();
+			if (reclaimed == null)
+			{
+				Helper.ReclassifyUnclassifiedBridgeClaims();
+				reclaimed = Helper.TakeReclaimedBridgeClaims();
+			}
 			ArrayList invalidReclaimed = Helper.TakeInvalidReclaimedBridgeClaims();
+			ArrayList replacements = Helper.TakeReplacementBridgeClaims();
 			if (invalidReclaimed.Count > 0)
 			{
 				foreach (string invalidReclaimedPath in invalidReclaimed)
 					PreserveInvalidBridgeClaim(invalidReclaimedPath, "The preserved Bridge publication has an overlong or truncated command line.");
 			}
-			ArrayList reclaimed = Helper.TakeReclaimedBridgeClaims();
 			if (reclaimed.Count > 0)
 			{
 				for (int i = reclaimed.Count - 1; i >= 0; i--)
 					PENDING_BRIDGE_RESTORE_PATHS.Insert(0, reclaimed[i]);
 				SyncPendingBridgeRestoreState();
 			}
-			ArrayList replacements = Helper.TakeReplacementBridgeClaims();
 			if (replacements.Count > 0)
 			{
 				foreach (string replacement in replacements)
@@ -25373,13 +25443,19 @@ namespace ToEE_World_Builder
 				{
 					PRESENTED_BRIDGE_CLAIM_PATH = oldest;
 					PRESENTED_BRIDGE_CONSUMED_VERSION = Helper.GetInteropMailboxConsumedVersion();
-					PRESENTED_BRIDGE_OBJECT_KEY = restoreObjectKey;
+					PRESENTED_BRIDGE_OBJECT_KEY = BridgeRestoreBinding.ResolvePresentationObjectKey(restoreObjectKey, true);
 					PRESENTED_BRIDGE_KEEP_CLAIM = false;
 				}
 				else
 				{
 					PENDING_BRIDGE_RESTORE_PATHS.RemoveAt(0);
 					RESTORE_CLAIM_OBJECT_KEYS.Remove(oldest);
+					// No private hard-link backup exists on this path, but the restored
+					// publication still carries its claim-time waypoint binding.
+					PRESENTED_BRIDGE_CLAIM_PATH = null;
+					PRESENTED_BRIDGE_CONSUMED_VERSION = Helper.GetInteropMailboxConsumedVersion();
+					PRESENTED_BRIDGE_OBJECT_KEY = BridgeRestoreBinding.ResolvePresentationObjectKey(restoreObjectKey, false);
+					PRESENTED_BRIDGE_KEEP_CLAIM = false;
 				}
 				SyncPendingBridgeRestoreState();
 				ResetBlockedBridgeRestore();
@@ -25813,9 +25889,7 @@ namespace ToEE_World_Builder
 				PreserveInvalidBridgeClaim(claimPath, "The Bridge command is empty or not recognized.");
 				return;
 			}
-			if (!string.IsNullOrEmpty(restoreObjectKey)
-				&& (wbl_data_arr[0] == "WAYLOC" || wbl_data_arr[0] == "WAYLOCR")
-				&& !string.Equals(GetWaypointBridgeObjectKey(), restoreObjectKey, StringComparison.Ordinal))
+			if (!BridgeRestoreBinding.IsRestoredWaypointCompatible(wbl_data_arr[0], restoreObjectKey, GetWaypointBridgeObjectKey()))
 			{
 				PreserveInvalidBridgeClaim(claimPath, "The active object or waypoint editor state changed before the restored command could be applied.");
 				return;

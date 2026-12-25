@@ -213,6 +213,62 @@ public static class BridgePublicationTrackerTests
         Assert(SarcAllocator.NextIndex(0x1BFD, 5) == 0x1661, "increment past threshold must wrap to 0x1661");
     }
 
+    private static void TestWaypointRestoreKeepsClaimObjectKeyWithoutHardLink()
+    {
+        string claimObjectKey = "npc-A|GUID-1|route-1";
+        string presentedKey = BridgeRestoreBinding.ResolvePresentationObjectKey(claimObjectKey, false);
+        Assert(presentedKey == claimObjectKey, "hard-link fallback must retain the claim-time waypoint object key");
+        Assert(BridgeRestoreBinding.IsRestoredWaypointCompatible("WAYLOC", presentedKey, "npc-A|GUID-1|route-1"),
+            "restored WAYLOC should apply to the original NPC");
+        Assert(!BridgeRestoreBinding.IsRestoredWaypointCompatible("WAYLOC", presentedKey, "npc-B|GUID-2|route-1"),
+            "restored WAYLOC must be rejected after an NPC switch");
+        Assert(!BridgeRestoreBinding.IsRestoredWaypointCompatible("WAYLOCR", presentedKey, "npc-B|GUID-2|route-1"),
+            "restored WAYLOCR must be rejected after an NPC switch");
+        Assert(BridgeRestoreBinding.IsRestoredWaypointCompatible("OBJLOC", presentedKey, "npc-B|GUID-2|route-1"),
+            "non-waypoint commands do not use the waypoint object binding");
+    }
+
+    private static void TestAllocatorBackupRestoredAfterReplaceFailure()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "wb-allocator-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string allocatorPath = Path.Combine(dir, "ToEE World Builder.sar");
+            string tempPath = Path.Combine(dir, "new.tmp");
+            string backupPath = SarcAllocator.GetBackupPath(allocatorPath);
+            File.WriteAllText(allocatorPath, "SARC=5729" + Environment.NewLine + "[END INTERNAL PATCH]" + Environment.NewLine);
+            bool injected = false;
+            try
+            {
+                SarcAllocator.WriteAllocatorFile(allocatorPath, "SARC=5730" + Environment.NewLine + "[END INTERNAL PATCH]" + Environment.NewLine, tempPath, backupPath, delegate(string source, string destination, string backup)
+                {
+                    // Simulate ReplaceFile ERROR_UNABLE_TO_MOVE_REPLACEMENT_2 (1177):
+                    // the old allocator remains at the backup path and the target path is empty.
+                    File.Move(destination, backup);
+                    if (File.Exists(source))
+                        File.Delete(source);
+                    injected = true;
+                    throw new IOException("simulated error 1177");
+                });
+                Assert(false, "simulated replacement failure should throw");
+            }
+            catch (IOException)
+            {
+            }
+            Assert(injected, "replacement failure must be injected");
+            Assert(File.Exists(allocatorPath), "previous allocator must be restored to its original path");
+            Assert(File.ReadAllText(allocatorPath).IndexOf("SARC=5729", StringComparison.Ordinal) >= 0,
+                "restored allocator must preserve the previous allocation value");
+            Assert(!File.Exists(backupPath), "recovery should consume the backup file");
+            Assert(!File.Exists(tempPath), "failed replacement temp file should be cleaned up");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch (Exception) { }
+        }
+    }
+
     public static int Main()
     {
         TestAllocatorAuthoritativePathAndWrap();
@@ -222,6 +278,8 @@ public static class BridgePublicationTrackerTests
         TestPermitRequiresPresentedPublicationIdentity();
         TestPreservationPathAcknowledgesAndHoldsFreshCommand();
         TestIdentityFailureDoesNotBindOrProcess();
+        TestWaypointRestoreKeepsClaimObjectKeyWithoutHardLink();
+        TestAllocatorBackupRestoredAfterReplaceFailure();
         Console.WriteLine("BridgePublicationTracker tests passed");
         return 0;
     }

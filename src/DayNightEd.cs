@@ -264,7 +264,8 @@ namespace ToEE_World_Builder
             string preserveError;
             bool mailboxChanged;
             string preservedPath = Helper.PreserveInteropFile(message, publicationKey, out preserveError, out mailboxChanged);
-            bridgeCommandTracker.Remove(publicationKey);
+            if (preservedPath != null)
+                bridgeCommandTracker.Remove(publicationKey);
             pendingBridgePublicationKey = null;
             if (preservedPath != null)
                 MessageBox.Show("A pending ToEE-to-WB Bridge command was not applied because the active transition target changed before the mailbox file could be cleared.\n\nThe command was preserved outside the polling mailbox at:\n\n" + preservedPath, "Bridge command preserved", MessageBoxButtons.OK, MessageBoxIcon.Warning);
