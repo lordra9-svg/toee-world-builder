@@ -281,6 +281,15 @@ public static class BridgePublicationTrackerTests
             "restored unread waypoint command must retain its claim-time object key after an NPC switch");
         Assert(!BridgeRestoreBinding.IsRestoredWaypointCompatible("WAYLOC", deferredKey, currentKey),
             "deferred restored WAYLOC must still be rejected for the new NPC");
+        // Simulate claim-read failure deferral while NPC A is active, then retry
+        // after the active NPC switches to B.
+        string deferredWhileActive = BridgeRestoreBinding.ResolveDeferredObjectKey(restoredKey, restoredKey);
+        Assert(BridgeRestoreBinding.IsDeferredWaypointObjectCompatible("WAYLOC", deferredWhileActive, restoredKey),
+            "deferred WAYLOC may retry on the same NPC");
+        Assert(!BridgeRestoreBinding.IsDeferredWaypointObjectCompatible("WAYLOC", deferredWhileActive, currentKey),
+            "deferred WAYLOC retry after an NPC switch must be rejected");
+        Assert(BridgeRestoreBinding.IsDeferredWaypointObjectCompatible("OBJLOC", deferredWhileActive, currentKey),
+            "non-waypoint deferred commands do not use the waypoint object binding");
     }
 
     private static void TestMainClaimAcknowledgesPresentedConsumption()
@@ -376,6 +385,20 @@ public static class BridgePublicationTrackerTests
         }
     }
 
+    private static void TestConflictAcknowledgmentTracksInstallHistory()
+    {
+        string ack = SarcAllocator.FormatConflictAcknowledgment("C:\\app", "SARC=5730", "SARC=5731");
+        Assert(SarcAllocator.IsConflictAcknowledged(ack, "C:\\app", "SARC=5730", "SARC=5731"),
+            "acknowledgment should match the exact approved install history");
+        Assert(!SarcAllocator.IsConflictAcknowledged(ack, "C:\\app", "SARC=5730", "SARC=5732"),
+            "a new valid install allocator must prompt again even when launch text is unchanged");
+        Assert(!SarcAllocator.IsConflictAcknowledged(ack, "C:\\other", "SARC=5730", "SARC=5731"),
+            "a different install directory must not reuse the acknowledgment");
+        string legacyAck = "C:\\app" + "\n" + "SARC=5730";
+        Assert(!SarcAllocator.IsConflictAcknowledged(legacyAck, "C:\\app", "SARC=5730", "SARC=5731"),
+            "a legacy acknowledgment without install history must not suppress the comparison");
+    }
+
     public static int Main()
     {
         TestAllocatorAuthoritativePathAndWrap();
@@ -391,6 +414,7 @@ public static class BridgePublicationTrackerTests
         TestPresentedReclaimIdentityFailureStaysPending();
         TestAllocatorBackupRestoredAfterReplaceFailure();
         TestDefaultAllocatorCreationWaitsForMutexAndRecoversBackup();
+        TestConflictAcknowledgmentTracksInstallHistory();
         Console.WriteLine("BridgePublicationTracker tests passed");
         return 0;
     }

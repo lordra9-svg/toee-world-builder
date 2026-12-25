@@ -12756,6 +12756,9 @@ namespace ToEE_World_Builder
 			DialogResult pendingConflictChoice = DialogResult.None;
 			string pendingLaunchSnapshot = null;
 			string pendingAppSnapshot = null;
+			DialogResult pendingMalformedChoice = DialogResult.None;
+			string pendingMalformedLaunchSnapshot = null;
+			string pendingMalformedAppSnapshot = null;
 			using (Mutex allocatorLock = new Mutex(false, SarcAllocator.MutexName))
 			{
 				while (true)
@@ -12843,7 +12846,8 @@ namespace ToEE_World_Builder
 							if (allocatorConflict && pendingConflictChoice != DialogResult.None)
 							{
 								string ackPath = launchSarc + ".ack";
-								string ackValue = appFull + Environment.NewLine + launchText;
+								string approvedInstallText = pendingConflictChoice == DialogResult.Yes ? launchText : appText;
+								string ackValue = SarcAllocator.FormatConflictAcknowledgment(appFull, launchText, approvedInstallText);
 								if (pendingConflictChoice == DialogResult.Yes)
 								{
 									tempPath = Helper.GetSiblingTempPath(appSarc, ".tmp");
@@ -12867,11 +12871,10 @@ namespace ToEE_World_Builder
 							if (allocatorConflict)
 							{
 								string ackPath = launchSarc + ".ack";
-								string ackValue = appFull + Environment.NewLine + launchText;
 								string ackText = null;
 								try { if (File.Exists(ackPath)) ackText = File.ReadAllText(ackPath); }
 								catch (Exception) { }
-								if (string.Equals(ackText, ackValue, StringComparison.Ordinal))
+								if (SarcAllocator.IsConflictAcknowledged(ackText, appFull, launchText, appText))
 								{
 									Helper.SarcAllocatorPath = SarcAllocator.SelectAuthoritativePath(appSarc, launchSarc, true);
 									return true;
@@ -12893,15 +12896,94 @@ namespace ToEE_World_Builder
 						}
 						if (!launchValid)
 							throw new IOException((launchReadFailed ? "Could not read the launch-directory SARC file: " : "") + validationError);
+						if (appExists)
+						{
+							string malformedLaunchText;
+							string malformedAppText;
+							try
+							{
+								malformedLaunchText = File.ReadAllText(launchSarc);
+								malformedAppText = File.ReadAllText(appSarc);
+							}
+							catch (Exception ex)
+							{
+								throw new IOException("Could not read the SARC allocator files for malformed-install recovery: " + ex.Message, ex);
+							}
+							if (pendingMalformedChoice != DialogResult.None)
+							{
+								bool malformedSnapshotsUnchanged = string.Equals(malformedLaunchText, pendingMalformedLaunchSnapshot, StringComparison.Ordinal)
+									&& string.Equals(malformedAppText, pendingMalformedAppSnapshot, StringComparison.Ordinal);
+								if (!malformedSnapshotsUnchanged)
+								{
+									pendingMalformedChoice = DialogResult.None;
+									pendingMalformedLaunchSnapshot = null;
+									pendingMalformedAppSnapshot = null;
+									if (lockTaken)
+									{
+										allocatorLock.ReleaseMutex();
+										lockTaken = false;
+									}
+									MessageBox.Show("The SARC allocator files changed while the malformed-install decision was pending. The previous choice was discarded and the current files will be re-evaluated.", "SARC allocator decision superseded", MessageBoxButtons.OK, MessageBoxIcon.Information);
+									continue;
+								}
+							}
+							if (pendingMalformedChoice == DialogResult.None)
+							{
+								pendingMalformedLaunchSnapshot = malformedLaunchText;
+								pendingMalformedAppSnapshot = malformedAppText;
+								if (lockTaken)
+								{
+									allocatorLock.ReleaseMutex();
+									lockTaken = false;
+								}
+								pendingMalformedChoice = MessageBox.Show("The install-directory SARC allocator is malformed:" + Environment.NewLine + Environment.NewLine + appSarc + Environment.NewLine + Environment.NewLine + (existingError ?? "The file failed validation.") + Environment.NewLine + Environment.NewLine + "Choose Yes to replace it with the validated launch-directory allocator while preserving the malformed install copy as a backup, or No to stop startup and inspect it manually.", "Malformed SARC allocator", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+								if (pendingMalformedChoice != DialogResult.Yes)
+									return false;
+								continue;
+							}
+							tempPath = Helper.GetSiblingTempPath(appSarc, ".tmp");
+							File.Copy(launchSarc, tempPath, false);
+							bool malformedTempReadFailed;
+							string malformedTempError;
+							if (!IsValidSarcFile(tempPath, out malformedTempReadFailed, out malformedTempError))
+								throw new IOException((malformedTempReadFailed ? "Could not read the copied SARC file: " : "The copied SARC file is incomplete: ") + malformedTempError);
+							string malformedBackupPath = Helper.GetSiblingTempPath(appSarc, ".bak");
+							try
+							{
+								File.Replace(tempPath, appSarc, malformedBackupPath);
+								tempPath = null;
+							}
+							catch (Exception replaceError)
+							{
+								if (!File.Exists(appSarc) && File.Exists(malformedBackupPath))
+								{
+									try { File.Move(malformedBackupPath, appSarc); }
+									catch (Exception restoreError)
+									{
+										throw new IOException("The malformed SARC allocator replacement failed and the preserved install copy at '" + malformedBackupPath + "' could not be restored to '" + appSarc + "'; startup will not create a default allocator. Replacement error: " + replaceError.Message + " Restore error: " + restoreError.Message, replaceError);
+									}
+								}
+								throw new IOException("The malformed SARC allocator could not be replaced; the install copy remains recoverable. " + replaceError.Message, replaceError);
+							}
+							pendingMalformedChoice = DialogResult.None;
+							pendingMalformedLaunchSnapshot = null;
+							pendingMalformedAppSnapshot = null;
+							Helper.SarcAllocatorPath = SarcAllocator.SelectAuthoritativePath(appSarc, launchSarc, true);
+							if (lockTaken)
+							{
+								allocatorLock.ReleaseMutex();
+								lockTaken = false;
+							}
+							MessageBox.Show("The malformed install-directory SARC allocator was replaced and preserved at:" + Environment.NewLine + Environment.NewLine + malformedBackupPath, "Malformed SARC allocator preserved", MessageBoxButtons.OK, MessageBoxIcon.Information);
+							return true;
+						}
 						tempPath = Helper.GetSiblingTempPath(appSarc, ".tmp");
 						File.Copy(launchSarc, tempPath, false);
 						bool tempReadFailed;
 						if (!IsValidSarcFile(tempPath, out tempReadFailed, out validationError))
 							throw new IOException((tempReadFailed ? "Could not read the copied SARC file: " : "The copied SARC file is incomplete: ") + validationError);
-						if (appExists)
-							File.Replace(tempPath, appSarc, null);
-						else
-							File.Move(tempPath, appSarc);
+						File.Move(tempPath, appSarc);
+						tempPath = null;
 						Helper.SarcAllocatorPath = SarcAllocator.SelectAuthoritativePath(appSarc, launchSarc, true);
 						return true;
 					}
@@ -25958,7 +26040,7 @@ namespace ToEE_World_Builder
 						deferredWp.PublicBarrierHeld = false;
 						SyncPendingBridgeRestoreState();
 					}
-					if (!vWayX.Enabled || !string.Equals(GetWaypointBridgeObjectKey(), deferredWp.ObjectKey, StringComparison.Ordinal))
+					if (!vWayX.Enabled || !BridgeRestoreBinding.IsDeferredWaypointObjectCompatible(wbl_data_arr[0], deferredWp.ObjectKey, GetWaypointBridgeObjectKey()))
 					{
 						PreserveInvalidBridgeClaim(claimPath, "The active object or waypoint editor state changed before the deferred command could be applied.");
 						return;

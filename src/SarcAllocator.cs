@@ -14,6 +14,20 @@ namespace ToEE_World_Builder
         public const uint WrapValue = 0x1661;
         public const string MutexName = "ToEE World Builder SARC Allocator";
 
+        public static string FormatConflictAcknowledgment(string installDirectory, string launchText, string installText)
+        {
+            return (installDirectory ?? "") + "\n" + (launchText ?? "") + "\n" + (installText ?? "");
+        }
+
+        public static bool IsConflictAcknowledged(string acknowledgmentText, string installDirectory, string launchText, string installText)
+        {
+            if (string.IsNullOrEmpty(acknowledgmentText))
+                return false;
+            return string.Equals(acknowledgmentText,
+                FormatConflictAcknowledgment(installDirectory, launchText, installText),
+                StringComparison.Ordinal);
+        }
+
         public static string SelectAuthoritativePath(string installPath, string launchPath, bool installValid)
         {
             // The install copy is the single authoritative allocator for head,

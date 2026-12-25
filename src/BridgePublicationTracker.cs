@@ -176,6 +176,13 @@ namespace ToEE_World_Builder
             return string.Equals(restoreObjectKey, currentObjectKey, StringComparison.Ordinal);
         }
 
+        public static bool IsDeferredWaypointObjectCompatible(string command, string deferredObjectKey, string currentObjectKey)
+        {
+            if (command != "WAYLOC" && command != "WAYLOCR")
+                return true;
+            return string.Equals(deferredObjectKey, currentObjectKey, StringComparison.Ordinal);
+        }
+
         public static bool ShouldAcknowledgeMainClaim(bool awaitingConsumption, string awaitingPublicationKey, string claimedPublicationKey)
         {
             return awaitingConsumption
