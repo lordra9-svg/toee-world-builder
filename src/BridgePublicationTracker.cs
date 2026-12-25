@@ -125,6 +125,16 @@ namespace ToEE_World_Builder
             awaitingRecipient = null;
         }
 
+        public bool TryAcknowledgePresentedConsumption(string publicationKey)
+        {
+            if (!awaitingConsumption || string.IsNullOrEmpty(awaitingPublicationKey)
+                || string.IsNullOrEmpty(publicationKey)
+                || !string.Equals(awaitingPublicationKey, publicationKey, StringComparison.Ordinal))
+                return false;
+            AcknowledgeConsumption();
+            return true;
+        }
+
         public bool CanSecondaryEditorPoll(string currentPublicationKey)
         {
             if (awaitingConsumption && awaitingPublicationKey != null)
@@ -136,6 +146,13 @@ namespace ToEE_World_Builder
         }
     }
 
+    public enum BridgeReclaimOwnership
+    {
+        NoMatch,
+        Exact,
+        IdentityUnavailable
+    }
+
     // Carries claim-time waypoint bindings through Main's presented-restore
     // lifecycle, including the hard-link fallback path.
     public static class BridgeRestoreBinding
@@ -145,6 +162,11 @@ namespace ToEE_World_Builder
             return pendingObjectKey;
         }
 
+        public static string ResolveDeferredObjectKey(string restoreObjectKey, string currentObjectKey)
+        {
+            return string.IsNullOrEmpty(restoreObjectKey) ? currentObjectKey : restoreObjectKey;
+        }
+
         public static bool IsRestoredWaypointCompatible(string command, string restoreObjectKey, string currentObjectKey)
         {
             if (command != "WAYLOC" && command != "WAYLOCR")
@@ -152,6 +174,23 @@ namespace ToEE_World_Builder
             if (string.IsNullOrEmpty(restoreObjectKey))
                 return true;
             return string.Equals(restoreObjectKey, currentObjectKey, StringComparison.Ordinal);
+        }
+
+        public static bool ShouldAcknowledgeMainClaim(bool awaitingConsumption, string awaitingPublicationKey, string claimedPublicationKey)
+        {
+            return awaitingConsumption
+                && !string.IsNullOrEmpty(awaitingPublicationKey)
+                && !string.IsNullOrEmpty(claimedPublicationKey)
+                && string.Equals(awaitingPublicationKey, claimedPublicationKey, StringComparison.Ordinal);
+        }
+
+        public static BridgeReclaimOwnership ClassifyPresentedReclaim(string presentedBackupKey, string reclaimedKey)
+        {
+            if (string.IsNullOrEmpty(presentedBackupKey) || string.IsNullOrEmpty(reclaimedKey))
+                return BridgeReclaimOwnership.IdentityUnavailable;
+            return string.Equals(presentedBackupKey, reclaimedKey, StringComparison.Ordinal)
+                ? BridgeReclaimOwnership.Exact
+                : BridgeReclaimOwnership.NoMatch;
         }
     }
 

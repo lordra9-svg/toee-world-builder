@@ -1,14 +1,18 @@
 using System;
 using System.IO;
+using System.Threading;
 
 namespace ToEE_World_Builder
 {
     public delegate void SarcAllocatorReplaceOperation(string sourceFileName, string destinationFileName, string destinationBackupFileName);
 
+    public delegate bool SarcAllocatorFileValidator(string path, out string validationError);
+
     public static class SarcAllocator
     {
         public const uint WrapThreshold = 0x1BFF;
         public const uint WrapValue = 0x1661;
+        public const string MutexName = "ToEE World Builder SARC Allocator";
 
         public static string SelectAuthoritativePath(string installPath, string launchPath, bool installValid)
         {
@@ -26,9 +30,7 @@ namespace ToEE_World_Builder
             return next;
         }
 
-        // Fixed sibling backup name so startup can recover a failed replacement
-        // without guessing which temporary file belongs to the allocator.
-        public static string GetBackupPath(string allocatorPath)
+        private static string GetFixedSiblingPath(string allocatorPath, string preferredName, string fallbackName, string description)
         {
             string directory = Path.GetDirectoryName(allocatorPath);
             if (string.IsNullOrEmpty(directory))
@@ -44,13 +46,83 @@ namespace ToEE_World_Builder
             int separatorLength = fullDirectory.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal) ? 0 : 1;
             int availableForName = 259 - (fullDirectory.Length + separatorLength);
             if (availableForName < 1)
-                throw new IOException("Could not allocate a backup sibling path for '" + allocatorPath + "'.");
-            string backupName = ".toee-wb-sar.bak";
-            if (backupName.Length > availableForName)
-                backupName = ".bak";
-            if (backupName.Length > availableForName)
-                throw new IOException("Could not allocate a backup sibling path for '" + allocatorPath + "'.");
-            return Path.Combine(fullDirectory, backupName);
+                throw new IOException("Could not allocate a " + description + " sibling path for '" + allocatorPath + "'.");
+            string name = preferredName;
+            if (name.Length > availableForName)
+                name = fallbackName;
+            if (name.Length > availableForName)
+                throw new IOException("Could not allocate a " + description + " sibling path for '" + allocatorPath + "'.");
+            return Path.Combine(fullDirectory, name);
+        }
+
+        // Fixed sibling backup name so startup can recover a failed replacement
+        // without guessing which temporary file belongs to the allocator.
+        public static string GetBackupPath(string allocatorPath)
+        {
+            return GetFixedSiblingPath(allocatorPath, ".toee-wb-sar.bak", ".bak", "backup");
+        }
+
+        private static string GetDefaultTempPath(string allocatorPath)
+        {
+            return GetFixedSiblingPath(allocatorPath, ".toee-wb-sar.tmp", ".tmp", "temporary");
+        }
+
+        // Recheck target and backup under the shared allocator mutex before
+        // creating a default allocator, so a concurrent replacement failure
+        // cannot cause SARC=5729 to overwrite or bury the previous allocator.
+        public static void EnsureDefaultAllocator(string allocatorPath, string defaultContent, SarcAllocatorFileValidator validator)
+        {
+            if (string.IsNullOrEmpty(allocatorPath))
+                throw new IOException("The SARC allocator path is empty.");
+            using (Mutex allocatorLock = new Mutex(false, MutexName))
+            {
+                bool lockTaken = false;
+                try
+                {
+                    try { lockTaken = allocatorLock.WaitOne(); }
+                    catch (AbandonedMutexException) { lockTaken = true; }
+                    if (File.Exists(allocatorPath))
+                        return;
+                    string backupPath = GetBackupPath(allocatorPath);
+                    if (File.Exists(backupPath))
+                    {
+                        string validationError = null;
+                        if (validator != null && !validator(backupPath, out validationError))
+                            throw new IOException("The previous SARC allocator backup at '" + backupPath + "' is invalid; startup will not create a default allocator. " + (validationError ?? ""));
+                        try
+                        {
+                            File.Move(backupPath, allocatorPath);
+                        }
+                        catch (Exception ex)
+                        {
+                            throw new IOException("The previous SARC allocator backup at '" + backupPath + "' could not be restored to '" + allocatorPath + "'; startup will not create a default allocator. " + ex.Message, ex);
+                        }
+                        return;
+                    }
+                    string tempPath = GetDefaultTempPath(allocatorPath);
+                    try
+                    {
+                        File.WriteAllText(tempPath, defaultContent);
+                        if (File.Exists(allocatorPath))
+                            return;
+                        File.Move(tempPath, allocatorPath);
+                        tempPath = null;
+                    }
+                    finally
+                    {
+                        if (tempPath != null)
+                        {
+                            try { File.Delete(tempPath); }
+                            catch (Exception) { }
+                        }
+                    }
+                }
+                finally
+                {
+                    if (lockTaken)
+                        allocatorLock.ReleaseMutex();
+                }
+            }
         }
 
         public static void WriteAllocatorFile(string allocatorPath, string content, string tempPath, string backupPath, SarcAllocatorReplaceOperation replace)

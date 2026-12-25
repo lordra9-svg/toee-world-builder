@@ -117,6 +117,11 @@ namespace ToEE_World_Builder
             BridgeMailbox.AcknowledgeConsumption();
         }
 
+        public static bool RecordPresentedInteropConsumption(string publicationKey)
+        {
+            return BridgeMailbox.TryAcknowledgePresentedConsumption(publicationKey);
+        }
+
         [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
         private struct BridgeFileTime
         {
@@ -357,6 +362,18 @@ namespace ToEE_World_Builder
             ArrayList result = ReclaimedBridgeClaims;
             ReclaimedBridgeClaims = new ArrayList();
             return result;
+        }
+
+        public static void RequeueReclaimedBridgeClaims(ArrayList claims)
+        {
+            if (claims == null || claims.Count == 0)
+                return;
+            ArrayList merged = new ArrayList();
+            foreach (object claim in claims)
+                merged.Add(claim);
+            foreach (object existing in ReclaimedBridgeClaims)
+                merged.Add(existing);
+            ReclaimedBridgeClaims = merged;
         }
 
         public static ArrayList TakeReplacementBridgeClaims()

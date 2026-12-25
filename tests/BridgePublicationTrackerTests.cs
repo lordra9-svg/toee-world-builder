@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Threading;
 using ToEE_World_Builder;
 
 public static class BridgePublicationTrackerTests
@@ -269,6 +270,112 @@ public static class BridgePublicationTrackerTests
         }
     }
 
+    private static void TestUnreadDeferralRetainsRestoreObjectKey()
+    {
+        string currentKey = "npc-B|GUID-2|route-2";
+        Assert(BridgeRestoreBinding.ResolveDeferredObjectKey(null, currentKey) == currentKey,
+            "fresh unread waypoint command should bind to the current object");
+        string restoredKey = "npc-A|GUID-1|route-1";
+        string deferredKey = BridgeRestoreBinding.ResolveDeferredObjectKey(restoredKey, currentKey);
+        Assert(deferredKey == restoredKey,
+            "restored unread waypoint command must retain its claim-time object key after an NPC switch");
+        Assert(!BridgeRestoreBinding.IsRestoredWaypointCompatible("WAYLOC", deferredKey, currentKey),
+            "deferred restored WAYLOC must still be rejected for the new NPC");
+    }
+
+    private static void TestMainClaimAcknowledgesPresentedConsumption()
+    {
+        BridgeMailboxCoordinator mailbox = new BridgeMailboxCoordinator();
+        mailbox.BeginRestorePresentation("pub-A");
+        long before = mailbox.ConsumedVersion;
+        Assert(BridgeRestoreBinding.ShouldAcknowledgeMainClaim(mailbox.AwaitingConsumption, mailbox.AwaitingPublicationKey, "pub-A"),
+            "exact presented publication claimed by Main should be acknowledged");
+        Assert(!BridgeRestoreBinding.ShouldAcknowledgeMainClaim(mailbox.AwaitingConsumption, mailbox.AwaitingPublicationKey, "pub-B"),
+            "replacement publication must not acknowledge the presented consumption");
+        Assert(mailbox.TryAcknowledgePresentedConsumption("pub-B") == false,
+            "mismatched claim must not advance consumption version");
+        Assert(mailbox.ConsumedVersion == before, "mismatch must keep consumed version unchanged");
+        Assert(mailbox.TryAcknowledgePresentedConsumption("pub-A"),
+            "exact presented claim by Main should complete presentation consumption");
+        Assert(mailbox.ConsumedVersion == before + 1, "Main completion must advance consumed version");
+        Assert(!mailbox.AwaitingConsumption, "Main completion must clear awaiting-consumption state");
+    }
+
+    private static void TestPresentedReclaimIdentityFailureStaysPending()
+    {
+        Assert(BridgeRestoreBinding.ClassifyPresentedReclaim("backup-key", null) == BridgeReclaimOwnership.IdentityUnavailable,
+            "reclaimed identity read failure must keep ownership comparison pending");
+        Assert(BridgeRestoreBinding.ClassifyPresentedReclaim(null, "reclaim-key") == BridgeReclaimOwnership.IdentityUnavailable,
+            "presented backup identity read failure must keep ownership comparison pending");
+        Assert(BridgeRestoreBinding.ClassifyPresentedReclaim("backup-key", "backup-key") == BridgeReclaimOwnership.Exact,
+            "matching identities should transfer presented ownership");
+        Assert(BridgeRestoreBinding.ClassifyPresentedReclaim("backup-key", "other-key") == BridgeReclaimOwnership.NoMatch,
+            "different identities should not transfer presented ownership");
+    }
+
+    private static void TestDefaultAllocatorCreationWaitsForMutexAndRecoversBackup()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "wb-allocator-overlap-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string allocatorPath = Path.Combine(dir, "ToEE World Builder.sar");
+            string backupPath = SarcAllocator.GetBackupPath(allocatorPath);
+            string defaultContent = "SARC=5729" + Environment.NewLine + "[END INTERNAL PATCH]" + Environment.NewLine;
+            bool workerFinished = false;
+            Exception threadError = null;
+            using (Mutex held = new Mutex(false, SarcAllocator.MutexName))
+            {
+                bool lockTaken = false;
+                try
+                {
+                    try { lockTaken = held.WaitOne(); }
+                    catch (AbandonedMutexException) { lockTaken = true; }
+                    Thread worker = new Thread(delegate()
+                    {
+                        try
+                        {
+                            SarcAllocator.EnsureDefaultAllocator(allocatorPath, defaultContent, null);
+                            workerFinished = true;
+                        }
+                        catch (Exception ex)
+                        {
+                            threadError = ex;
+                        }
+                    });
+                    worker.Start();
+                    Thread.Sleep(200);
+                    Assert(!workerFinished && !File.Exists(allocatorPath),
+                        "startup default creation must wait for the allocator mutex");
+                    // Simulate a concurrent ReplaceFile error 1177 while the worker
+                    // is waiting: old allocator is at backup and target is missing.
+                    File.WriteAllText(backupPath, "SARC=5731" + Environment.NewLine + "[END INTERNAL PATCH]" + Environment.NewLine);
+                    if (lockTaken)
+                    {
+                        held.ReleaseMutex();
+                        lockTaken = false;
+                    }
+                    worker.Join(5000);
+                }
+                finally
+                {
+                    if (lockTaken)
+                        held.ReleaseMutex();
+                }
+            }
+            Assert(threadError == null, "default allocator worker failed: " + (threadError == null ? "" : threadError.Message));
+            Assert(workerFinished, "default allocator worker should finish after mutex release");
+            Assert(File.Exists(allocatorPath), "allocator should exist after startup initialization");
+            Assert(File.ReadAllText(allocatorPath).IndexOf("SARC=5731", StringComparison.Ordinal) >= 0,
+                "startup must restore the pending allocator backup instead of creating SARC=5729");
+            Assert(!File.Exists(backupPath), "restored backup should be consumed");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch (Exception) { }
+        }
+    }
+
     public static int Main()
     {
         TestAllocatorAuthoritativePathAndWrap();
@@ -279,7 +386,11 @@ public static class BridgePublicationTrackerTests
         TestPreservationPathAcknowledgesAndHoldsFreshCommand();
         TestIdentityFailureDoesNotBindOrProcess();
         TestWaypointRestoreKeepsClaimObjectKeyWithoutHardLink();
+        TestUnreadDeferralRetainsRestoreObjectKey();
+        TestMainClaimAcknowledgesPresentedConsumption();
+        TestPresentedReclaimIdentityFailureStaysPending();
         TestAllocatorBackupRestoredAfterReplaceFailure();
+        TestDefaultAllocatorCreationWaitsForMutexAndRecoversBackup();
         Console.WriteLine("BridgePublicationTracker tests passed");
         return 0;
     }

@@ -12756,7 +12756,7 @@ namespace ToEE_World_Builder
 			DialogResult pendingConflictChoice = DialogResult.None;
 			string pendingLaunchSnapshot = null;
 			string pendingAppSnapshot = null;
-			using (Mutex allocatorLock = new Mutex(false, "ToEE World Builder SARC Allocator"))
+			using (Mutex allocatorLock = new Mutex(false, SarcAllocator.MutexName))
 			{
 				while (true)
 				{
@@ -12997,16 +12997,28 @@ namespace ToEE_World_Builder
 
 		private void Worlded_Load(object sender, System.EventArgs e)
 		{
-			// If there's no SARC file, recreate it
-			if (!File.Exists("ToEE World Builder.sar"))
+			// Recheck for the allocator and a pending recovery backup under the
+			// shared allocator mutex before creating a default file.
+			string allocatorPath = string.IsNullOrEmpty(Helper.SarcAllocatorPath) ? "ToEE World Builder.sar" : Helper.SarcAllocatorPath;
+			try
 			{
-				StreamWriter sw = new StreamWriter("ToEE World Builder.sar");
-				sw.WriteLine("// FOR THE SAKE OF YOUR OWN SANITY, DO **NOT** MODIFY THIS FILE!!!");
-				sw.WriteLine("// MODIFYING THIS FILE CAN CAUSE FATAL ERRORS WHILE SAVING BACK MOBILE OBJECTS !");
-				sw.WriteLine("");
-				sw.WriteLine("SARC=5729");
-				sw.WriteLine("[END INTERNAL PATCH]");
-				sw.Close();
+				string defaultAllocator = "// FOR THE SAKE OF YOUR OWN SANITY, DO **NOT** MODIFY THIS FILE!!!" + Environment.NewLine
+					+ "// MODIFYING THIS FILE CAN CAUSE FATAL ERRORS WHILE SAVING BACK MOBILE OBJECTS !" + Environment.NewLine
+					+ Environment.NewLine
+					+ "SARC=5729" + Environment.NewLine
+					+ "[END INTERNAL PATCH]" + Environment.NewLine;
+				SarcAllocator.EnsureDefaultAllocator(allocatorPath, defaultAllocator,
+					delegate(string path, out string validationError)
+					{
+						bool readFailed;
+						return IsValidSarcFile(path, out readFailed, out validationError);
+					});
+			}
+			catch (Exception ex)
+			{
+				MessageBox.Show("The SARC allocator could not be initialized:\n\n" + allocatorPath + "\n\n" + ex.Message + "\n\nStartup was stopped to avoid creating a default SARC=5729 allocator over a pending backup.", "SARC allocator unavailable", MessageBoxButtons.OK, MessageBoxIcon.Error);
+				Application.Exit();
+				return;
 			}
 
 			// Load worldmap path editor opcode info
@@ -25195,18 +25207,48 @@ namespace ToEE_World_Builder
 						Helper.ReclassifyUnclassifiedBridgeClaims();
 						reclaimed = Helper.TakeReclaimedBridgeClaims();
 						string presentedBackupKey = Helper.GetInteropPublicationKey(PRESENTED_BRIDGE_CLAIM_PATH);
+						bool presentedBackupExists = false;
+						string presentedProbeError = null;
+						bool presentedProbeOk = Helper.TryProbeInteropFile(PRESENTED_BRIDGE_CLAIM_PATH, out presentedBackupExists, out presentedProbeError);
+						bool presentedBackupMissing = presentedBackupKey == null && presentedProbeOk && !presentedBackupExists;
+						bool ownershipUnresolved = presentedBackupKey == null && !presentedBackupMissing;
 						int exactReclaimedIndex = -1;
-						if (!string.IsNullOrEmpty(presentedBackupKey))
+						if (!ownershipUnresolved && !presentedBackupMissing)
 						{
 							for (int i = 0; i < reclaimed.Count; i++)
 							{
-								string reclaimedKey = Helper.GetInteropPublicationKey((string)reclaimed[i]);
-								if (string.Equals(reclaimedKey, presentedBackupKey, StringComparison.Ordinal))
+								string reclaimedPath = (string)reclaimed[i];
+								string reclaimedKey = Helper.GetInteropPublicationKey(reclaimedPath);
+								if (reclaimedKey == null)
+								{
+									bool reclaimedExists;
+									string reclaimedProbeError;
+									if (!Helper.TryProbeInteropFile(reclaimedPath, out reclaimedExists, out reclaimedProbeError) || reclaimedExists)
+									{
+										ownershipUnresolved = true;
+										break;
+									}
+									continue;
+								}
+								BridgeReclaimOwnership match = BridgeRestoreBinding.ClassifyPresentedReclaim(presentedBackupKey, reclaimedKey);
+								if (match == BridgeReclaimOwnership.IdentityUnavailable)
+								{
+									ownershipUnresolved = true;
+									break;
+								}
+								if (match == BridgeReclaimOwnership.Exact)
 								{
 									exactReclaimedIndex = i;
 									break;
 								}
 							}
+						}
+						if (ownershipUnresolved)
+						{
+							// Keep the ownership comparison and presented fields pending until
+							// publication identity can be read; do not enqueue a duplicate alias.
+							Helper.RequeueReclaimedBridgeClaims(reclaimed);
+							return;
 						}
 						if (exactReclaimedIndex >= 0)
 						{
@@ -25577,9 +25619,14 @@ namespace ToEE_World_Builder
 
 		private void DeferWaypointBridgeClaim(string claimPath, bool commandProvidesRotation, string notice, bool publicBarrierHeld)
 		{
+			DeferWaypointBridgeClaim(claimPath, commandProvidesRotation, notice, publicBarrierHeld, null);
+		}
+
+		private void DeferWaypointBridgeClaim(string claimPath, bool commandProvidesRotation, string notice, bool publicBarrierHeld, string restoreObjectKey)
+		{
 			DeferredWaypointClaim deferred = new DeferredWaypointClaim();
 			deferred.ClaimPath = claimPath;
-			deferred.ObjectKey = GetWaypointBridgeObjectKey();
+			deferred.ObjectKey = BridgeRestoreBinding.ResolveDeferredObjectKey(restoreObjectKey, GetWaypointBridgeObjectKey());
 			deferred.CommandProvidesRotation = commandProvidesRotation;
 			deferred.PublicBarrierHeld = publicBarrierHeld;
 			DEFERRED_WAYPOINT_CLAIMS.Add(deferred);
@@ -25796,6 +25843,8 @@ namespace ToEE_World_Builder
 				return;
 			}
 			string restoreObjectKey = PRESENTED_BRIDGE_OBJECT_KEY;
+			bool acknowledgePresentedClaim = false;
+			string acknowledgedPublicationKey = null;
 			if (PENDING_BRIDGE_RESTORE_PATHS.Count > 0 || HasPendingBridgeBarrierWork())
 			{
 				string claimedKey = Helper.GetInteropPublicationKey(claimPath);
@@ -25808,11 +25857,16 @@ namespace ToEE_World_Builder
 					ClearLastRestoredBridgeMessage();
 					return;
 				}
+				acknowledgePresentedClaim = BridgeRestoreBinding.ShouldAcknowledgeMainClaim(
+					Helper.BridgeMailbox.AwaitingConsumption, expectedKey, claimedKey);
+				acknowledgedPublicationKey = claimedKey;
 			}
 			// Main has taken the restored publication (if any) out of the mailbox;
 			// a later identical command is a new submission and must not be
 			// mistaken for the pending restored file.
 			PRESENTED_BRIDGE_OBJECT_KEY = null;
+			if (acknowledgePresentedClaim)
+				Helper.RecordPresentedInteropConsumption(acknowledgedPublicationKey);
 			ClearLastRestoredBridgeMessage();
 
 			ProcessClaimedBridgeMessage(claimPath, false, preview_arr[0], false, restoreObjectKey);
@@ -25841,12 +25895,12 @@ namespace ToEE_World_Builder
 				if (!fromDeferredWaypoint && !fromDeferredMain)
 				{
 					if (initialCommand == "WAYLOC" || initialCommand == "WAYLOCR")
-						DeferWaypointBridgeClaim(claimPath, true, "A ToEE-to-WB Bridge waypoint command could not be read immediately. The private claim is retained in submission order and will be retried after any earlier waypoint commands.", true);
+						DeferWaypointBridgeClaim(claimPath, true, "A ToEE-to-WB Bridge waypoint command could not be read immediately. The private claim is retained in submission order and will be retried after any earlier waypoint commands.", true, restoreObjectKey);
 					else if (!HasDeferredMainClaim(claimPath))
 					{
 						DeferredMainClaim deferredMain = new DeferredMainClaim();
 						deferredMain.ClaimPath = claimPath;
-						deferredMain.ObjectKey = GetWaypointBridgeObjectKey();
+						deferredMain.ObjectKey = BridgeRestoreBinding.ResolveDeferredObjectKey(restoreObjectKey, GetWaypointBridgeObjectKey());
 						DEFERRED_MAIN_CLAIMS.Add(deferredMain);
 						SyncPendingBridgeRestoreState();
 					}
