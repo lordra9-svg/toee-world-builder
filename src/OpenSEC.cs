@@ -36,6 +36,7 @@ namespace ToEE_World_Builder
 		/// Required designer variable.
 		/// </summary>
 		private System.ComponentModel.Container components = null;
+		private ArrayList SEC_STEMS = new ArrayList();
 
 		public string FileToOpen = "";
 
@@ -139,6 +140,7 @@ namespace ToEE_World_Builder
 
 			string[] secs = Directory.GetFiles(Path.GetDirectoryName(Application.ExecutablePath)+"\\Sectors","*.sec");
 
+			SEC_STEMS.Clear();
 			int X = -1;
 			int Y = -1;
 			int mX = -1;
@@ -148,10 +150,16 @@ namespace ToEE_World_Builder
 
 			foreach (string sec in secs)
 			{
-				Helper.SEC_GetXY(Path.GetFileNameWithoutExtension(sec), ref X, ref Y);
-				Helper.Sec_GetMinMax(Path.GetFileNameWithoutExtension(sec), ref mY, ref MY, ref mX, ref MX);
+				string sec_name = Path.GetFileNameWithoutExtension(sec);
+				uint sec_id;
+				if (!Helper.TryParseSectorId(sec_name, out sec_id))
+					continue;
 
-				SEC_LIST.Items.Add(Path.GetFileNameWithoutExtension(sec).PadRight(20,' ')+"\t"+"(SX = "+X+"; SY = "+Y+")"+"\t\t"+"Coordinates from ("+mX+"; "+mY+") to ("+MX+"; "+MY+")");
+				Helper.SEC_GetXY(sec_name, ref X, ref Y);
+				Helper.Sec_GetMinMax(sec_name, ref mY, ref MY, ref mX, ref MX);
+
+				SEC_STEMS.Add(sec_name);
+				SEC_LIST.Items.Add(sec_name.PadRight(20,' ')+"\t"+"(SX = "+X+"; SY = "+Y+")"+"\t\t"+"Coordinates from ("+mX+"; "+mY+") to ("+MX+"; "+MY+")");
 			}
 		}
 
@@ -165,7 +173,9 @@ namespace ToEE_World_Builder
 
 		private void btnOpen_Click(object sender, System.EventArgs e)
 		{
-			FileToOpen = SEC_LIST.Items[SEC_LIST.SelectedIndex].ToString().Split(' ')[0];
+			if (SEC_LIST.SelectedIndex < 0 || SEC_LIST.SelectedIndex >= SEC_STEMS.Count)
+				return;
+			FileToOpen = (string)SEC_STEMS[SEC_LIST.SelectedIndex];
 		}
 	}
 }

@@ -24,6 +24,7 @@ using System.Drawing;
 using System.Text;
 using System.Windows.Forms;
 using System.IO;
+using System.Threading;
 
 namespace ToEE_World_Builder
 {
@@ -34,6 +35,11 @@ namespace ToEE_World_Builder
         public bool int_state = false;             // interface state
         public Helper.LightEx light = new Helper.LightEx(); // a light to be edited
         public string cur_sector = "";             // current sector file to be edited
+        private string loadedSectorHash = null;    // SEC content hash when opened
+        private long lightDocumentGeneration = 0;
+        private ArrayList lightIdentities = new ArrayList();
+        private string pendingBridgePublicationKey = null;
+        private static BridgePublicationTracker bridgeCommandTracker = new BridgePublicationTracker();
 
         public LightEditorEx()
         {
@@ -352,6 +358,7 @@ namespace ToEE_World_Builder
         private void LoadSectorLightInfo(BinaryReader br)
         {
             lights.Clear();
+            lightIdentities.Clear();
             int NUM_LIGHTS = br.ReadInt32();
 
             if (NUM_LIGHTS == 0)
@@ -363,6 +370,7 @@ namespace ToEE_World_Builder
             for (int i = 0; i < NUM_LIGHTS; i++)
             {
                 lights.Add(LoadLightFromSEC(br));
+                lightIdentities.Add(Guid.NewGuid().ToString("N"));
             }
 
             LoadDataFromSEC(br);
@@ -394,17 +402,73 @@ namespace ToEE_World_Builder
             }
         }
 
+        private static string ComputeSectorFileHash(string path)
+        {
+            try
+            {
+                using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (System.Security.Cryptography.SHA256Managed sha = new System.Security.Cryptography.SHA256Managed())
+                {
+                    return BitConverter.ToString(sha.ComputeHash(fs));
+                }
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
         private void btnOpenSector_Click(object sender, EventArgs e)
         {
             OpenSEC oDlg = new OpenSEC();
             if (oDlg.ShowDialog() == DialogResult.OK)
             {
-                cur_sector = "Sectors\\" + oDlg.FileToOpen + ".sec";
-                CurSector.Text = oDlg.FileToOpen + ".sec";
+                string sectorPath = "Sectors\\" + oDlg.FileToOpen + ".sec";
+                Mutex loadLock = null;
+                try
+                {
+                    loadLock = Worlded.AcquireSectorFileLock(sectorPath);
+                }
+                catch (Exception lockEx)
+                {
+                    MessageBox.Show("Could not lock the sector file because another editor is using it or the lock failed.\n\n" + lockEx.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
 
-                BinaryReader r_sec = new BinaryReader(new FileStream(cur_sector, FileMode.Open));
-                LoadSectorLightInfo(r_sec);
-                r_sec.Close();
+                byte[] sectorBytes = null;
+                string sectorHash = null;
+                string readError = null;
+                try
+                {
+                    sectorBytes = File.ReadAllBytes(sectorPath);
+                    using (System.Security.Cryptography.SHA256Managed sha = new System.Security.Cryptography.SHA256Managed())
+                    {
+                        sectorHash = BitConverter.ToString(sha.ComputeHash(sectorBytes));
+                    }
+                }
+                catch (Exception ex)
+                {
+                    readError = ex.Message;
+                }
+                finally
+                {
+                    Worlded.ReleaseSectorFileLock(loadLock);
+                }
+                if (readError != null)
+                {
+                    MessageBox.Show("Could not read the sector file.\n\n" + readError, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
+
+                lightDocumentGeneration = Helper.NextBridgeDocumentGeneration();
+                cur_sector = sectorPath;
+                CurSector.Text = oDlg.FileToOpen + ".sec";
+                using (MemoryStream mem = new MemoryStream(sectorBytes))
+                using (BinaryReader r_sec = new BinaryReader(mem))
+                {
+                    LoadSectorLightInfo(r_sec);
+                }
+                loadedSectorHash = sectorHash;
 
                 SetLightEdInterfaceState(true);
 
@@ -422,7 +486,6 @@ namespace ToEE_World_Builder
                     CurLight.Maximum = lights.Count - 1;
                 else
                     CurLight.Maximum = 0;
-                r_sec.Close();
 
                 PriLightType.SelectedIndex = 1;
                 SecLightType.SelectedIndex = 1;
@@ -434,6 +497,7 @@ namespace ToEE_World_Builder
                     PriLightType.SelectedIndex = 0;
                     SecLightType.SelectedIndex = 0;
                 }
+                Helper.BridgeMailbox.SetRecipientActive("LIGHT", true);
             }
         }
 
@@ -446,6 +510,14 @@ namespace ToEE_World_Builder
         {
             if (MessageBox.Show("Are you sure you want to quit the Light Editor?", "Please confirm operation", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.No)
                 e.Cancel = true;
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            tmrLGT.Stop();
+            Helper.BridgeMailbox.SetRecipientActive("LIGHT", false);
+            Helper.ReclaimPresentedInteropPublication("LIGHT");
+            base.OnFormClosed(e);
         }
 
         private void SetLightEdInterfaceState(bool state)
@@ -579,11 +651,87 @@ namespace ToEE_World_Builder
             if (MessageBox.Show("Are you sure you want to save the sector file?", "Please confirm operation", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.No)
                 return;
 
-            BinaryWriter bw = new BinaryWriter(new FileStream(cur_sector, FileMode.Create));
-            SaveSectorLightInfo(bw);
-            bw.Close();
+            if (string.IsNullOrEmpty(cur_sector))
+            {
+                MessageBox.Show("No sector file is open.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
 
-            MessageBox.Show("Sector saved.", "Done", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            Mutex sectorLock = null;
+            try
+            {
+                sectorLock = Worlded.AcquireSectorFileLock(cur_sector);
+            }
+            catch (Exception lockEx)
+            {
+                MessageBox.Show("Could not lock the sector file because another editor is using it or the lock failed.\n\n" + lockEx.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+
+            string tempSector = null;
+            string resultTitle = null;
+            string resultMessage = null;
+            MessageBoxIcon resultIcon = MessageBoxIcon.Information;
+            try
+            {
+                if (!File.Exists(cur_sector))
+                {
+                    resultTitle = "Sector changed";
+                    resultMessage = "The sector file no longer exists on disk. Reopen it before saving.";
+                    resultIcon = MessageBoxIcon.Warning;
+                }
+                else
+                {
+                    string currentHash = ComputeSectorFileHash(cur_sector);
+                    if (string.IsNullOrEmpty(loadedSectorHash) || currentHash == null ||
+                        !string.Equals(currentHash, loadedSectorHash, StringComparison.OrdinalIgnoreCase))
+                    {
+                        resultTitle = "Sector changed";
+                        resultMessage = "The sector file changed on disk since it was loaded. Reopen the sector before saving so newer changes are not overwritten.";
+                        resultIcon = MessageBoxIcon.Warning;
+                    }
+                    else
+                    {
+                        tempSector = Helper.GetSiblingTempPath(cur_sector, ".tmp");
+                        using (FileStream fs = new FileStream(tempSector, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                        using (BinaryWriter bw = new BinaryWriter(fs))
+                        {
+                            SaveSectorLightInfo(bw);
+                            bw.Flush();
+                        }
+                        string tempHash = ComputeSectorFileHash(tempSector);
+                        if (string.IsNullOrEmpty(tempHash))
+                            throw new IOException("Could not verify the staged sector file before saving.");
+                        Worlded.ReplaceFileAtomically(tempSector, cur_sector);
+                        loadedSectorHash = tempHash;
+                        resultTitle = "Done";
+                        resultMessage = "Sector saved.";
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                resultTitle = "Save failed";
+                resultMessage = "Could not save the sector file.\n\n" + ex.Message;
+                resultIcon = MessageBoxIcon.Error;
+            }
+            finally
+            {
+                if (!string.IsNullOrEmpty(tempSector))
+                {
+                    try
+                    {
+                        if (File.Exists(tempSector))
+                            File.Delete(tempSector);
+                    }
+                    catch (Exception)
+                    {
+                    }
+                }
+                Worlded.ReleaseSectorFileLock(sectorLock);
+            }
+            if (resultMessage != null)
+                MessageBox.Show(resultMessage, resultTitle, MessageBoxButtons.OK, resultIcon);
         }
 
         private void btnAddLight_Click(object sender, EventArgs e)
@@ -597,6 +745,7 @@ namespace ToEE_World_Builder
                 // bank for lights on this map
                 SetLightEdButtonState(2);
                 lights.Add(SetupLightStruct());
+                lightIdentities.Add(Guid.NewGuid().ToString("N"));
                 CurLight.Minimum = 0;
                 CurLight.Value = 0;
                 CurLight.Maximum = 0;
@@ -606,6 +755,7 @@ namespace ToEE_World_Builder
             {
                 // just add a new light to this map, use the current light as a prototype
                 lights.Add(SetupLightStruct());
+                lightIdentities.Add(Guid.NewGuid().ToString("N"));
                 CurLight.Maximum++;
                 CurLight.Value = CurLight.Maximum; //auto pass parameters
             }
@@ -626,7 +776,10 @@ namespace ToEE_World_Builder
 
             if (CurLight.Value != 0)
             {
-                lights.RemoveAt((int)CurLight.Value);
+                int deleteIndex = (int)CurLight.Value;
+                lights.RemoveAt(deleteIndex);
+                if (deleteIndex < lightIdentities.Count)
+                    lightIdentities.RemoveAt(deleteIndex);
 
                 // Now, tricky stuff: we have to reload the lights and rearrange all
                 // the IDs
@@ -646,6 +799,8 @@ namespace ToEE_World_Builder
             {
                 // Light ID = #0
                 lights.RemoveAt((int)CurLight.Value);
+                if (lightIdentities.Count > 0)
+                    lightIdentities.RemoveAt(0);
 
                 // Now, tricky stuff: we have to reload the lights and rearrange all
                 // the IDs
@@ -664,6 +819,7 @@ namespace ToEE_World_Builder
                 else
                 {
                     lights.Clear();
+                    lightIdentities.Clear();
                     SetLightEdButtonState(1);
                 }
 
@@ -676,8 +832,8 @@ namespace ToEE_World_Builder
             if (colorDlg.ShowDialog() == DialogResult.OK)
             {
                 PriRed.Text = colorDlg.Color.R.ToString();
-                PriBlue.Text = colorDlg.Color.G.ToString();
-                PriGreen.Text = colorDlg.Color.B.ToString();
+                PriGreen.Text = colorDlg.Color.G.ToString();
+                PriBlue.Text = colorDlg.Color.B.ToString();
             }
         }
 
@@ -686,8 +842,8 @@ namespace ToEE_World_Builder
             if (colorDlg.ShowDialog() == DialogResult.OK)
             {
                 SecRed.Text = colorDlg.Color.R.ToString();
-                SecBlue.Text = colorDlg.Color.G.ToString();
-                SecGreen.Text = colorDlg.Color.B.ToString();
+                SecGreen.Text = colorDlg.Color.G.ToString();
+                SecBlue.Text = colorDlg.Color.B.ToString();
             }
         }
 
@@ -714,20 +870,72 @@ namespace ToEE_World_Builder
             }
         }
 
+        private string GetBridgeTargetKey()
+        {
+            int lightIndex = (int)CurLight.Value;
+            if (lightIndex >= 0 && lightIndex < lightIdentities.Count)
+                return lightDocumentGeneration.ToString() + "|light|" + (string)lightIdentities[lightIndex];
+            return lightDocumentGeneration.ToString() + "|nolight|" + lightIndex.ToString();
+        }
+
+        private bool TryBindBridgeCommand(string message, string publicationKey)
+        {
+            string targetKey = GetBridgeTargetKey();
+            string boundTarget;
+            pendingBridgePublicationKey = publicationKey;
+            if (bridgeCommandTracker.TryBind(publicationKey, targetKey, out boundTarget))
+                return true;
+
+            string preserveError;
+            bool mailboxChanged;
+            string preservedPath = Helper.PreserveInteropFile(message, publicationKey, out preserveError, out mailboxChanged);
+            if (preservedPath != null)
+                bridgeCommandTracker.Remove(publicationKey);
+            pendingBridgePublicationKey = null;
+            if (preservedPath != null)
+                MessageBox.Show("A pending ToEE-to-WB Bridge command was not applied because the active sector or light changed before the mailbox file could be cleared.\n\nThe command was preserved outside the polling mailbox at:\n\n" + preservedPath, "Bridge command preserved", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            else if (!mailboxChanged)
+            {
+                Helper.InteropPollingEnabled = false;
+                MessageBox.Show("A pending ToEE-to-WB Bridge command was not applied because the active sector or light changed before the mailbox file could be cleared.\n\nPreserving the mailbox file failed: " + (preserveError ?? "The mailbox path could not be updated.") + "\n\nBridge polling has been disabled; the pending message will not be applied to the new target.", "Bridge command not applied", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            return false;
+        }
+
+        private void ClearPendingBridgeCommand()
+        {
+            if (pendingBridgePublicationKey != null)
+                bridgeCommandTracker.Remove(pendingBridgePublicationKey);
+            pendingBridgePublicationKey = null;
+        }
+
+        private void ClearAllPendingBridgeCommands()
+        {
+            bridgeCommandTracker.Clear();
+            pendingBridgePublicationKey = null;
+        }
+
         private void tmrLGT_Tick(object sender, EventArgs e)
         {
             // v2.0.0: Interoperability with ToEE console support
-            if (File.Exists(Helper.InteropPath))
+            if (Helper.InteropPollingEnabled)
             {
-                string wbl_data = "";
+                bool interopExists;
+                string interopProbeError;
+                if (!Helper.TryProbeInteropFile(Helper.InteropPath, out interopExists, out interopProbeError))
+                    return;
+                if (!interopExists && Helper.BridgeMailbox.PendingRestoreCount == 0)
+                    ClearAllPendingBridgeCommands();
+            }
+            if (!Helper.InteropPollingEnabled)
+                return;
+            string bridgeMessage;
+            string bridgePublicationKey;
+            if (!Helper.TryReadAcceptedInteropPublication(out bridgeMessage, out bridgePublicationKey))
+                return;
+            {
+                string wbl_data = bridgeMessage;
                 bool DATA_PASS_ON = false;
-                try
-                {
-                    StreamReader sr = new StreamReader(Helper.InteropPath);
-                    wbl_data = sr.ReadLine();
-                    sr.Close();
-                }
-                catch (Exception) { }
                 if (wbl_data != "")
                 {
                     string[] wbl_data_arr = wbl_data.Split(' ');
@@ -735,16 +943,22 @@ namespace ToEE_World_Builder
                     switch (wbl_data_arr[0])
                     {
                         case "LGTLOC": // location -> light coords
+                            if (!TryBindBridgeCommand(bridgeMessage, bridgePublicationKey))
+                                return;
                             if (PriX.Enabled)
                             {
-                                File.Delete(Helper.InteropPath);
+                                if (!Helper.TryDeleteInteropPublication(bridgePublicationKey))
+                                    return;
+                                ClearPendingBridgeCommand();
                                 PriX.Text = wbl_data_arr[1];
                                 PriY.Text = wbl_data_arr[2];
                                 return;
                             }
                             else
                             {
-                                File.Delete(Helper.InteropPath);
+                                if (!Helper.TryDeleteInteropPublication(bridgePublicationKey))
+                                    return;
+                                ClearPendingBridgeCommand();
                                 MessageBox.Show("Please open a sector file in the light editor first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                                 return;
                             }
@@ -754,7 +968,7 @@ namespace ToEE_World_Builder
                     }
 
                     if (!DATA_PASS_ON)
-                        File.Delete(Helper.InteropPath);
+                        Helper.TryDeleteInteropPublication(bridgePublicationKey);
                 }
             }
         }
