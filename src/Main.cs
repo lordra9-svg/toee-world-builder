@@ -12750,6 +12750,11 @@ namespace ToEE_World_Builder
 			catch (Exception ex) { error = ex.Message; return false; }
 		}
 
+		private static void ShowMalformedInstallAllocatorError(string appSarc, string error)
+		{
+			MessageBox.Show("The install-directory SARC allocator is malformed:" + Environment.NewLine + Environment.NewLine + appSarc + Environment.NewLine + Environment.NewLine + (error ?? "The file failed validation.") + Environment.NewLine + Environment.NewLine + "Startup was stopped and the malformed file was left unmodified. The launch-directory allocator will not replace an existing install allocator; inspect or recover the install file manually.", "Malformed SARC allocator", MessageBoxButtons.OK, MessageBoxIcon.Error);
+		}
+
 		private static bool EnsureSarcAllocatorAdopted(string launchDir, string appDir)
 		{
 			string launchSarc = launchDir;
@@ -12787,8 +12792,27 @@ namespace ToEE_World_Builder
 								}
 							}
 						}
+						string appProbeError;
+						bool appExists = ProbeSarcFileExists(appSarc, out appProbeError);
+						if (appProbeError != null)
+							throw new IOException("Could not inspect the install-directory SARC file: " + appProbeError);
+						string existingError = null;
+						bool appReadFailed = false;
+						bool appValid = appExists && IsValidSarcFile(appSarc, out appReadFailed, out existingError);
+						if (appExists && appReadFailed)
+							throw new IOException("Could not read the install-directory SARC file: " + existingError);
 						if (string.Equals(launchFull, appFull, StringComparison.OrdinalIgnoreCase))
 						{
+							if (appExists && !appValid)
+							{
+								if (lockTaken)
+								{
+									allocatorLock.ReleaseMutex();
+									lockTaken = false;
+								}
+								ShowMalformedInstallAllocatorError(appSarc, existingError);
+								return false;
+							}
 							Helper.SarcAllocatorPath = appSarc;
 							return true;
 						}
@@ -12798,17 +12822,19 @@ namespace ToEE_World_Builder
 							throw new IOException("Could not inspect the launch-directory SARC file: " + probeError);
 						if (!launchExists)
 						{
+							if (appExists && !appValid)
+							{
+								if (lockTaken)
+								{
+									allocatorLock.ReleaseMutex();
+									lockTaken = false;
+								}
+								ShowMalformedInstallAllocatorError(appSarc, existingError);
+								return false;
+							}
 							Helper.SarcAllocatorPath = appSarc;
 							return true;
 						}
-						bool appExists = ProbeSarcFileExists(appSarc, out probeError);
-						if (probeError != null)
-							throw new IOException("Could not inspect the install-directory SARC file: " + probeError);
-						string existingError = null;
-						bool appReadFailed = false;
-						bool appValid = appExists && IsValidSarcFile(appSarc, out appReadFailed, out existingError);
-						if (appExists && appReadFailed)
-							throw new IOException("Could not read the install-directory SARC file: " + existingError);
 						string validationError;
 						bool launchReadFailed = false;
 						bool launchValid = IsValidSarcFile(launchSarc, out launchReadFailed, out validationError);
@@ -12887,7 +12913,7 @@ namespace ToEE_World_Builder
 								allocatorLock.ReleaseMutex();
 								lockTaken = false;
 							}
-							MessageBox.Show("The install-directory SARC allocator is malformed:" + Environment.NewLine + Environment.NewLine + appSarc + Environment.NewLine + Environment.NewLine + (existingError ?? "The file failed validation.") + Environment.NewLine + Environment.NewLine + "Startup was stopped and the malformed file was left unmodified. The launch-directory allocator will not replace an existing install allocator; inspect or recover the install file manually.", "Malformed SARC allocator", MessageBoxButtons.OK, MessageBoxIcon.Error);
+							ShowMalformedInstallAllocatorError(appSarc, existingError);
 							return false;
 						}
 						tempPath = Helper.GetSiblingTempPath(appSarc, ".tmp");
@@ -25047,7 +25073,7 @@ namespace ToEE_World_Builder
 			BLOCKED_BRIDGE_RESTORE_WARNED_PATH = null;
 		}
 
-		private enum BridgeClaimClassification { ReadFailed, Invalid, Main, Secondary }
+		private enum BridgeClaimClassification { ReadFailed, TerminallyRejected, Invalid, Main, Secondary }
 
 		private BridgeClaimClassification ClassifyBridgeCommandText(string line, out string recipient)
 		{
@@ -25079,15 +25105,11 @@ namespace ToEE_World_Builder
 		private BridgeClaimClassification ClassifyBridgeClaim(string claimPath, out string recipient)
 		{
 			recipient = null;
-			try
-			{
-				using (StreamReader sr = new StreamReader(claimPath))
-					return ClassifyBridgeCommandText(sr.ReadLine(), out recipient);
-			}
-			catch (Exception)
-			{
-				return BridgeClaimClassification.ReadFailed;
-			}
+			string message;
+			bool terminalRejected;
+			if (!Helper.TryReadInteropPublicationText(claimPath, out message, out terminalRejected))
+				return terminalRejected ? BridgeClaimClassification.TerminallyRejected : BridgeClaimClassification.ReadFailed;
+			return ClassifyBridgeCommandText(message, out recipient);
 		}
 
 		private void ClearLastRestoredBridgeMessage()
@@ -25370,7 +25392,7 @@ namespace ToEE_World_Builder
 				string chosenRecipient = null;
 				string firstRecipient;
 				BridgeClaimClassification firstKind = ClassifyBridgeClaim((string)PENDING_BRIDGE_RESTORE_PATHS[0], out firstRecipient);
-				if (firstKind == BridgeClaimClassification.ReadFailed || firstKind == BridgeClaimClassification.Invalid)
+				if (firstKind == BridgeClaimClassification.ReadFailed || firstKind == BridgeClaimClassification.Invalid || firstKind == BridgeClaimClassification.TerminallyRejected)
 				{
 					string probeError;
 					bool claimExists = ProbeBridgePath((string)PENDING_BRIDGE_RESTORE_PATHS[0], out probeError);
@@ -25385,9 +25407,20 @@ namespace ToEE_World_Builder
 					{
 						string invalidPath = (string)PENDING_BRIDGE_RESTORE_PATHS[0];
 						PENDING_BRIDGE_RESTORE_PATHS.RemoveAt(0);
+						RESTORE_CLAIM_OBJECT_KEYS.Remove(invalidPath);
 						SyncPendingBridgeRestoreState();
 						ResetBlockedBridgeRestore();
 						PreserveInvalidBridgeClaim(invalidPath, "The queued Bridge command is empty or not recognized.");
+						continue;
+					}
+					if (firstKind == BridgeClaimClassification.TerminallyRejected)
+					{
+						string rejectedPath = (string)PENDING_BRIDGE_RESTORE_PATHS[0];
+						PENDING_BRIDGE_RESTORE_PATHS.RemoveAt(0);
+						RESTORE_CLAIM_OBJECT_KEYS.Remove(rejectedPath);
+						SyncPendingBridgeRestoreState();
+						ResetBlockedBridgeRestore();
+						PreserveInvalidBridgeClaim(rejectedPath, "The queued Bridge command has an overlong or truncated command line.");
 						continue;
 					}
 					ReportBlockedBridgeRestore((string)PENDING_BRIDGE_RESTORE_PATHS[0], probeError ?? "Could not classify the pending claim's recipient.");

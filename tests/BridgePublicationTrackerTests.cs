@@ -407,6 +407,42 @@ public static class BridgePublicationTrackerTests
             "newline boundaries inside allocator texts must not let a different pair reuse the acknowledgment");
     }
 
+    private static void TestDefaultAllocatorValidationRejectsMalformedExistingTarget()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "toee-wb-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string allocatorPath = Path.Combine(dir, "ToEE World Builder.sar");
+            string malformed = "SARC=not-a-number" + Environment.NewLine;
+            File.WriteAllText(allocatorPath, malformed);
+            string defaultContent = "SARC=5729" + Environment.NewLine + "[END INTERNAL PATCH]" + Environment.NewLine;
+            bool threw = false;
+            try
+            {
+                SarcAllocator.EnsureDefaultAllocator(allocatorPath, defaultContent, delegate(string path, out string validationError)
+                {
+                    validationError = null;
+                    string text = File.ReadAllText(path);
+                    if (text.IndexOf("SARC=5729", StringComparison.Ordinal) >= 0 || text.IndexOf("SARC=5731", StringComparison.Ordinal) >= 0)
+                        return true;
+                    validationError = "malformed allocator";
+                    return false;
+                });
+            }
+            catch (IOException)
+            {
+                threw = true;
+            }
+            Assert(threw, "existing malformed allocator must stop default allocator initialization");
+            Assert(File.ReadAllText(allocatorPath) == malformed, "malformed existing allocator must be left unmodified");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch (Exception) { }
+        }
+    }
+
     public static int Main()
     {
         TestAllocatorAuthoritativePathAndWrap();
@@ -423,6 +459,7 @@ public static class BridgePublicationTrackerTests
         TestAllocatorBackupRestoredAfterReplaceFailure();
         TestDefaultAllocatorCreationWaitsForMutexAndRecoversBackup();
         TestConflictAcknowledgmentTracksInstallHistory();
+        TestDefaultAllocatorValidationRejectsMalformedExistingTarget();
         Console.WriteLine("BridgePublicationTracker tests passed");
         return 0;
     }

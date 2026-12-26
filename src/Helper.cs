@@ -229,6 +229,12 @@ namespace ToEE_World_Builder
             }
         }
 
+        public static bool TryReadInteropPublicationText(string path, out string message, out bool terminalRejected)
+        {
+            string publicationKey;
+            return TryReadInteropPublicationFromPath(path, out message, out publicationKey, out terminalRejected);
+        }
+
         public static bool TryReadInteropPublication(out string message, out string publicationKey)
         {
             return TryReadInteropPublicationFromPath(InteropPath, out message, out publicationKey);

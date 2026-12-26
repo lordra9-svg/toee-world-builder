@@ -147,7 +147,12 @@ namespace ToEE_World_Builder
                     try { lockTaken = allocatorLock.WaitOne(); }
                     catch (AbandonedMutexException) { lockTaken = true; }
                     if (File.Exists(allocatorPath))
+                    {
+                        string existingValidationError = null;
+                        if (validator != null && !validator(allocatorPath, out existingValidationError))
+                            throw new IOException("The existing SARC allocator at '" + allocatorPath + "' is invalid; startup will not replace it. " + (existingValidationError ?? ""));
                         return;
+                    }
                     string backupPath = GetBackupPath(allocatorPath);
                     if (File.Exists(backupPath))
                     {
