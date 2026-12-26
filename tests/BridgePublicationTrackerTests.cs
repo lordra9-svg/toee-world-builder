@@ -397,6 +397,14 @@ public static class BridgePublicationTrackerTests
         string legacyAck = "C:\\app" + "\n" + "SARC=5730";
         Assert(!SarcAllocator.IsConflictAcknowledged(legacyAck, "C:\\app", "SARC=5730", "SARC=5731"),
             "a legacy acknowledgment without install history must not suppress the comparison");
+        string newlineA = "SARC=5730\n[END INTERNAL PATCH]\n";
+        string newlineB = "SARC=5731\n";
+        string newlineC = "SARC=5732\n[END INTERNAL PATCH]\n";
+        string newlineAck = SarcAllocator.FormatConflictAcknowledgment("C:\\app", newlineA, newlineB + "\n" + newlineC);
+        Assert(SarcAllocator.IsConflictAcknowledged(newlineAck, "C:\\app", newlineA, newlineB + "\n" + newlineC),
+            "length-prefixed acknowledgment should match its exact allocator texts");
+        Assert(!SarcAllocator.IsConflictAcknowledged(newlineAck, "C:\\app", newlineA + "\n" + newlineB, newlineC),
+            "newline boundaries inside allocator texts must not let a different pair reuse the acknowledgment");
     }
 
     public static int Main()

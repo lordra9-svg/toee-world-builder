@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.IO;
 using System.Threading;
 
@@ -16,16 +17,66 @@ namespace ToEE_World_Builder
 
         public static string FormatConflictAcknowledgment(string installDirectory, string launchText, string installText)
         {
-            return (installDirectory ?? "") + "\n" + (launchText ?? "") + "\n" + (installText ?? "");
+            string directory = installDirectory ?? "";
+            string launch = launchText ?? "";
+            string install = installText ?? "";
+            return "v2\n"
+                + directory.Length.ToString(CultureInfo.InvariantCulture) + ":" + directory + "\n"
+                + launch.Length.ToString(CultureInfo.InvariantCulture) + ":" + launch + "\n"
+                + install.Length.ToString(CultureInfo.InvariantCulture) + ":" + install;
+        }
+
+        private static bool TryReadAcknowledgmentField(string text, ref int offset, out string value)
+        {
+            value = null;
+            int colon = text.IndexOf(':', offset);
+            if (colon <= offset)
+                return false;
+            int length;
+            if (!int.TryParse(text.Substring(offset, colon - offset), NumberStyles.None, CultureInfo.InvariantCulture, out length) || length < 0)
+                return false;
+            int start = colon + 1;
+            if (length > text.Length - start)
+                return false;
+            value = text.Substring(start, length);
+            offset = start + length;
+            return true;
+        }
+
+        private static bool TryParseConflictAcknowledgment(string acknowledgmentText, out string installDirectory, out string launchText, out string installText)
+        {
+            installDirectory = null;
+            launchText = null;
+            installText = null;
+            const string prefix = "v2\n";
+            if (string.IsNullOrEmpty(acknowledgmentText) || !acknowledgmentText.StartsWith(prefix, StringComparison.Ordinal))
+                return false;
+            int offset = prefix.Length;
+            if (!TryReadAcknowledgmentField(acknowledgmentText, ref offset, out installDirectory))
+                return false;
+            if (offset >= acknowledgmentText.Length || acknowledgmentText[offset] != '\n')
+                return false;
+            offset++;
+            if (!TryReadAcknowledgmentField(acknowledgmentText, ref offset, out launchText))
+                return false;
+            if (offset >= acknowledgmentText.Length || acknowledgmentText[offset] != '\n')
+                return false;
+            offset++;
+            if (!TryReadAcknowledgmentField(acknowledgmentText, ref offset, out installText))
+                return false;
+            return offset == acknowledgmentText.Length;
         }
 
         public static bool IsConflictAcknowledged(string acknowledgmentText, string installDirectory, string launchText, string installText)
         {
-            if (string.IsNullOrEmpty(acknowledgmentText))
+            string parsedDirectory;
+            string parsedLaunch;
+            string parsedInstall;
+            if (!TryParseConflictAcknowledgment(acknowledgmentText, out parsedDirectory, out parsedLaunch, out parsedInstall))
                 return false;
-            return string.Equals(acknowledgmentText,
-                FormatConflictAcknowledgment(installDirectory, launchText, installText),
-                StringComparison.Ordinal);
+            return string.Equals(parsedDirectory, installDirectory ?? "", StringComparison.Ordinal)
+                && string.Equals(parsedLaunch, launchText ?? "", StringComparison.Ordinal)
+                && string.Equals(parsedInstall, installText ?? "", StringComparison.Ordinal);
         }
 
         public static string SelectAuthoritativePath(string installPath, string launchPath, bool installValid)
