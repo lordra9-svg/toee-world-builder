@@ -12921,6 +12921,7 @@ namespace ToEE_World_Builder
 							return false;
 						}
 						ArrayList validMirrorPaths = new ArrayList();
+						ArrayList activeMirrorPaths = new ArrayList();
 						foreach (object candidateEntry in candidateMirrors)
 						{
 							string candidatePath = (string)candidateEntry;
@@ -12929,7 +12930,12 @@ namespace ToEE_World_Builder
 							if (candidateProbeError != null)
 								throw new IOException("Could not inspect the SARC allocator mirror at '" + candidatePath + "': " + candidateProbeError);
 							if (!candidateExists)
+							{
+								// Keep confirmed-absent registered/launch mirrors active so
+								// future allocations recreate and validate them.
+								activeMirrorPaths.Add(candidatePath);
 								continue;
+							}
 							bool candidateReadFailed = false;
 							string candidateValidationError;
 							bool candidateValid = IsValidSarcFile(candidatePath, out candidateReadFailed, out candidateValidationError);
@@ -12938,6 +12944,7 @@ namespace ToEE_World_Builder
 							if (!candidateValid)
 								continue;
 							validMirrorPaths.Add(candidatePath);
+							activeMirrorPaths.Add(candidatePath);
 						}
 						string appText = File.ReadAllText(appSarc);
 						string conflictMirrorPath = null;
@@ -13032,7 +13039,7 @@ namespace ToEE_World_Builder
 						pendingMirrorPath = null;
 						pendingMirrorSnapshot = null;
 						pendingAppSnapshot = null;
-						Helper.SetSarcMirrors(validMirrorPaths, SarcAllocator.ReadAllocatorValue(appSarc));
+						Helper.SetSarcMirrors(activeMirrorPaths, SarcAllocator.ReadAllocatorValue(appSarc));
 						Hashtable registrySeen = new Hashtable(StringComparer.OrdinalIgnoreCase);
 						registrySeen[appSarcFull] = true;
 						ArrayList registryEntries = new ArrayList();

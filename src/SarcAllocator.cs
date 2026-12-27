@@ -34,6 +34,61 @@ namespace ToEE_World_Builder
             return SarcMirrorSyncState.Divergent;
         }
 
+        // Classifies a mirror using its own last validated value, keyed by the
+        // normalized full mirror path. A mirror without a recorded value may
+        // only be accepted when it already matches the authoritative value.
+        public static SarcMirrorSyncState ClassifyMirrorState(Hashtable validatedValues, string mirrorPath, uint authoritativeValue, uint mirrorValue)
+        {
+            bool hasValidatedSnapshot = validatedValues != null && mirrorPath != null && validatedValues.ContainsKey(mirrorPath);
+            uint validatedMirrorValue = 0;
+            if (hasValidatedSnapshot)
+                validatedMirrorValue = Convert.ToUInt32(validatedValues[mirrorPath]);
+            return ClassifyMirrorValue(authoritativeValue, mirrorValue, hasValidatedSnapshot, validatedMirrorValue);
+        }
+
+        private static string NormalizeMirrorPath(string path)
+        {
+            if (string.IsNullOrEmpty(path))
+                return null;
+            string trimmed = path.Trim();
+            if (trimmed.Length == 0)
+                return null;
+            try { return Path.GetFullPath(trimmed); }
+            catch (Exception) { return trimmed; }
+        }
+
+        private static void AddMirrorPaths(ArrayList destination, Hashtable seen, ArrayList paths)
+        {
+            if (paths == null)
+                return;
+            foreach (object entry in paths)
+            {
+                string normalizedPath = NormalizeMirrorPath(entry as string);
+                if (normalizedPath == null)
+                    continue;
+                if (seen.ContainsKey(normalizedPath))
+                    continue;
+                seen[normalizedPath] = true;
+                destination.Add(normalizedPath);
+            }
+        }
+
+        // Merges the session's cached mirrors with the registered on-disk
+        // mirrors, normalizing full paths, excluding the authoritative
+        // allocator path and deduplicating case-insensitively in a
+        // deterministic order (cached entries first, then registered).
+        public static ArrayList MergeMirrorPaths(ArrayList cachedPaths, ArrayList registeredPaths, string allocatorPath)
+        {
+            ArrayList merged = new ArrayList();
+            Hashtable seen = new Hashtable(StringComparer.OrdinalIgnoreCase);
+            string allocatorFullPath = NormalizeMirrorPath(allocatorPath);
+            if (allocatorFullPath != null)
+                seen[allocatorFullPath] = true;
+            AddMirrorPaths(merged, seen, cachedPaths);
+            AddMirrorPaths(merged, seen, registeredPaths);
+            return merged;
+        }
+
         public static string SelectAuthoritativePath(string installPath, string launchPath, bool installValid)
         {
             // The install copy is the single authoritative allocator for head,

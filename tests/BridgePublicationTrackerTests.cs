@@ -413,6 +413,78 @@ public static class BridgePublicationTrackerTests
         }
     }
 
+    private static void TestMergeMirrorPaths()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "wb-mirror-merge-" + Guid.NewGuid().ToString("N"));
+        string allocatorPath = Path.Combine(dir, "ToEE World Builder.sar");
+        string mirrorA = Path.Combine(dir, "A.sar");
+        string mirrorB = Path.Combine(dir, "b.sar");
+        string mirrorC = Path.Combine(dir, "C.sar");
+        string expectedA = Path.GetFullPath(mirrorA);
+        string expectedB = Path.GetFullPath(mirrorB);
+        string expectedC = Path.GetFullPath(mirrorC);
+
+        ArrayList cached = new ArrayList();
+        cached.Add("  " + mirrorA + "  ");
+        cached.Add(allocatorPath);
+        cached.Add(mirrorB);
+        cached.Add(mirrorA.ToUpperInvariant());
+
+        ArrayList registered = new ArrayList();
+        registered.Add(mirrorB.ToUpperInvariant());
+        registered.Add(mirrorC);
+        registered.Add(allocatorPath);
+        registered.Add("");
+        registered.Add(null);
+
+        ArrayList merged = SarcAllocator.MergeMirrorPaths(cached, registered, allocatorPath);
+        Assert(merged.Count == 3, "merge should exclude allocator and duplicates");
+        Assert((string)merged[0] == expectedA, "merge should preserve cached order with normalized full paths");
+        Assert((string)merged[1] == expectedB, "merge should dedupe case-insensitively");
+        Assert((string)merged[2] == expectedC, "merge should append newly registered mirrors deterministically");
+        Assert(SarcAllocator.MergeMirrorPaths(null, null, allocatorPath).Count == 0,
+            "merging null lists should be empty");
+        Assert(SarcAllocator.MergeMirrorPaths(registered, cached, allocatorPath).Count == 3,
+            "merge should produce the same active set regardless of source order");
+    }
+
+    private static void TestPerMirrorPartialWriteRecoveryAndDivergence()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "wb-mirror-state-" + Guid.NewGuid().ToString("N"));
+        string mirror1 = Path.Combine(dir, "one.sar");
+        string mirror2 = Path.Combine(dir, "two.sar");
+        string mirror3 = Path.Combine(dir, "three.sar");
+        Hashtable validated = new Hashtable(StringComparer.OrdinalIgnoreCase);
+        validated[mirror1] = (uint)5730;
+        validated[mirror2] = (uint)5730;
+
+        // Authoritative advances from 5730 to 5731; both mirrors hold their
+        // validated stale value and may catch up.
+        Assert(SarcAllocator.ClassifyMirrorState(validated, mirror1, 5731, 5730) == SarcMirrorSyncState.StaleValidated,
+            "mirror 1 validated stale value should be catchable before the partial write");
+        Assert(SarcAllocator.ClassifyMirrorState(validated, mirror2, 5731, 5730) == SarcMirrorSyncState.StaleValidated,
+            "mirror 2 validated stale value should be catchable before the partial write");
+
+        // Authoritative is written to 5731, mirror 1 write succeeds and is
+        // recorded immediately, then mirror 2 write fails and stays at 5730.
+        validated[mirror1] = (uint)5731;
+        Assert(SarcAllocator.ClassifyMirrorState(validated, mirror1, 5732, 5731) == SarcMirrorSyncState.StaleValidated,
+            "mirror 1 updated before the partial failure should catch up on the next attempt");
+        Assert(SarcAllocator.ClassifyMirrorState(validated, mirror2, 5732, 5730) == SarcMirrorSyncState.StaleValidated,
+            "mirror 2 untouched by the partial failure should still catch up on the next attempt");
+        Assert(SarcAllocator.ClassifyMirrorState(validated, mirror2, 5732, 5735) == SarcMirrorSyncState.Divergent,
+            "independently changed mirror must still be rejected");
+
+        // A mirror with no recorded validated value may only match the
+        // authoritative value.
+        Assert(SarcAllocator.ClassifyMirrorState(validated, mirror3, 5732, 5732) == SarcMirrorSyncState.UpToDate,
+            "unrecorded mirror matching authoritative value should be accepted");
+        Assert(SarcAllocator.ClassifyMirrorState(validated, mirror3, 5732, 5733) == SarcMirrorSyncState.Divergent,
+            "unrecorded mirror not matching authoritative value must be rejected");
+        Assert(SarcAllocator.ClassifyMirrorState(validated, mirror1.ToUpperInvariant(), 5732, 5731) == SarcMirrorSyncState.StaleValidated,
+            "validated values should be looked up case-insensitively by normalized path");
+    }
+
     private static void TestClassifyMirrorValue()
     {
         Assert(SarcAllocator.ClassifyMirrorValue(5730, 5730, false, 0) == SarcMirrorSyncState.UpToDate,
@@ -770,6 +842,8 @@ public static class BridgePublicationTrackerTests
         TestUnverifiedDeliveryClaimCorrelatesWithBackup();
         TestAllocatorBackupRestoredAfterReplaceFailure();
         TestDefaultAllocatorCreationWaitsForMutexAndRecoversBackup();
+        TestMergeMirrorPaths();
+        TestPerMirrorPartialWriteRecoveryAndDivergence();
         TestClassifyMirrorValue();
         TestDefaultAllocatorValidationRejectsMalformedExistingTarget();
         Console.WriteLine("BridgePublicationTracker tests passed");
