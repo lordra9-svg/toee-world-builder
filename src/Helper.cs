@@ -95,6 +95,7 @@ namespace ToEE_World_Builder
         public static Hashtable InteropDeleteRetryAfterByPath = new Hashtable(StringComparer.OrdinalIgnoreCase);
         public static BridgeMailboxCoordinator BridgeMailbox = new BridgeMailboxCoordinator();
         public static string SarcAllocatorPath = "ToEE World Builder.sar";
+        public static string SarcMirrorPath = null;
         private static ArrayList ReclaimedBridgeClaims = new ArrayList();
         private static ArrayList ReplacementBridgeClaims = new ArrayList();
         private static ArrayList InvalidBridgeClaims = new ArrayList();
@@ -1018,34 +1019,23 @@ namespace ToEE_World_Builder
                         // path under the shared mutex so sessions cannot issue or
                         // roll back the same allocation history.
                         string allocatorPath = string.IsNullOrEmpty(SarcAllocatorPath) ? "ToEE World Builder.sar" : SarcAllocatorPath;
-                        UInt32 sa_mem_index = 0;
-                        bool foundSarcValue = false;
-                        bool foundEndMarker = false;
-                        using (StreamReader sr = new StreamReader(allocatorPath))
+                        UInt32 sa_mem_index = SarcAllocator.ReadAllocatorValue(allocatorPath);
+                        string mirrorPath = SarcMirrorPath;
+                        bool mirrorActive = !string.IsNullOrEmpty(mirrorPath)
+                            && !string.Equals(Path.GetFullPath(mirrorPath), Path.GetFullPath(allocatorPath), StringComparison.OrdinalIgnoreCase);
+                        if (mirrorActive)
                         {
-                            string line;
-                            while ((line = sr.ReadLine()) != null)
+                            string mirrorProbeError;
+                            bool mirrorExists = SarcAllocator.ProbeFileExists(mirrorPath, out mirrorProbeError);
+                            if (mirrorProbeError != null)
+                                throw new IOException("Could not inspect the SARC allocator mirror at '" + mirrorPath + "': " + mirrorProbeError);
+                            if (mirrorExists)
                             {
-                                if (line == "[END INTERNAL PATCH]")
-                                {
-                                    foundEndMarker = true;
-                                    break;
-                                }
-                                if (line.Trim() == "")
-                                    continue;
-                                if (line.Length >= 2 && line.Substring(0, 2) == "//")
-                                    continue;
-                                string[] parts = line.Split('=');
-                                if (parts.Length < 2 || !UInt32.TryParse(parts[1], out sa_mem_index))
-                                    throw new IOException("The SARC allocator file contains a malformed value.");
-                                if (parts[0] == "SARC")
-                                    foundSarcValue = true;
+                                UInt32 mirrorValue = SarcAllocator.ReadAllocatorValue(mirrorPath);
+                                if (mirrorValue != sa_mem_index)
+                                    throw new IOException("The SARC allocator mirror at '" + mirrorPath + "' has SARC=" + mirrorValue.ToString() + " but the active allocator at '" + allocatorPath + "' has SARC=" + sa_mem_index.ToString() + "; refusing to allocate from divergent allocation histories.");
                             }
                         }
-                        if (!foundEndMarker)
-                            throw new IOException("The SARC allocator file is missing its end marker.");
-                        if (!foundSarcValue)
-                            throw new IOException("The SARC allocator file has no SARC allocation entry.");
                         UInt32 sa_mem_indexA = SarcAllocator.NextIndex(sa_mem_index, NewRandom().Next(5, 8));
                         string sarcContent = "// FOR THE SAKE OF YOUR OWN SANITY, DO **NOT** MODIFY THIS FILE!!!" + Environment.NewLine +
                             "// MODIFYING THIS FILE CAN CAUSE FATAL ERRORS WHILE SAVING BACK MOBILE OBJECTS !" + Environment.NewLine +
@@ -1053,6 +1043,11 @@ namespace ToEE_World_Builder
                         string allocatorTemp = GetSiblingTempPath(allocatorPath, ".tmp");
                         string allocatorBackup = SarcAllocator.GetBackupPath(allocatorPath);
                         SarcAllocator.WriteAllocatorFile(allocatorPath, sarcContent, allocatorTemp, allocatorBackup, null);
+                        if (mirrorActive)
+                        {
+                            string mirrorTemp = GetSiblingTempPath(mirrorPath, ".tmp");
+                            SarcAllocator.WriteMirrorAllocatorFile(mirrorPath, sarcContent, mirrorTemp);
+                        }
                         return sa_mem_index;
                     }
                     finally

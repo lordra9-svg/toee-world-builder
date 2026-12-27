@@ -487,9 +487,144 @@ public static class BridgePublicationTrackerTests
         }
     }
 
+    private static void TestProbeFileExists()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "wb-allocator-probe-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string existing = Path.Combine(dir, "ToEE World Builder.sar");
+            File.WriteAllText(existing, "SARC=5729");
+            string error;
+            Assert(SarcAllocator.ProbeFileExists(existing, out error), "existing allocator file should be detected");
+            Assert(error == null, "existing file probe should not report an error");
+            string missing = Path.Combine(dir, "missing.sar");
+            Assert(!SarcAllocator.ProbeFileExists(missing, out error), "missing allocator file should not be detected");
+            Assert(error == null, "missing file probe should not report an error");
+            Assert(!SarcAllocator.ProbeFileExists(null, out error), "null path probe should not report existence");
+            Assert(error != null, "non-missing probe failure should report an error");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch (Exception) { }
+        }
+    }
+
+    private static void TestReadAllocatorValue()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "wb-allocator-read-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string path = Path.Combine(dir, "ToEE World Builder.sar");
+            File.WriteAllText(path,
+                "// comment" + Environment.NewLine +
+                Environment.NewLine +
+                "SARC=5730" + Environment.NewLine +
+                "[END INTERNAL PATCH]" + Environment.NewLine);
+            Assert(SarcAllocator.ReadAllocatorValue(path) == 5730, "reader should return the SARC value");
+
+            File.WriteAllText(path, "SARC=5730" + Environment.NewLine);
+            bool threw = false;
+            try { SarcAllocator.ReadAllocatorValue(path); }
+            catch (IOException) { threw = true; }
+            Assert(threw, "missing end marker must throw");
+
+            File.WriteAllText(path, "OTHER=1" + Environment.NewLine + "[END INTERNAL PATCH]" + Environment.NewLine);
+            threw = false;
+            try { SarcAllocator.ReadAllocatorValue(path); }
+            catch (IOException) { threw = true; }
+            Assert(threw, "missing SARC entry must throw");
+
+            File.WriteAllText(path, "SARC=not-a-number" + Environment.NewLine + "[END INTERNAL PATCH]" + Environment.NewLine);
+            threw = false;
+            try { SarcAllocator.ReadAllocatorValue(path); }
+            catch (IOException) { threw = true; }
+            Assert(threw, "malformed allocator value must throw");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch (Exception) { }
+        }
+    }
+
+    private static void TestWriteMirrorAllocatorFile()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "wb-allocator-mirror-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string mirror = Path.Combine(dir, "ToEE World Builder.sar");
+            string temp = Path.Combine(dir, "mirror.tmp");
+            string first = "SARC=5730" + Environment.NewLine + "[END INTERNAL PATCH]" + Environment.NewLine;
+            SarcAllocator.WriteMirrorAllocatorFile(mirror, first, temp);
+            Assert(File.Exists(mirror), "mirror should be created when missing");
+            Assert(File.ReadAllText(mirror) == first, "mirror should contain the first content");
+            Assert(!File.Exists(temp), "mirror temp should be consumed after create");
+
+            string second = "SARC=5731" + Environment.NewLine + "[END INTERNAL PATCH]" + Environment.NewLine;
+            SarcAllocator.WriteMirrorAllocatorFile(mirror, second, temp);
+            Assert(File.ReadAllText(mirror) == second, "mirror should be replaced when present");
+            Assert(!File.Exists(temp), "mirror temp should be consumed after replace");
+
+            string directoryTarget = Path.Combine(dir, "mirror-dir");
+            Directory.CreateDirectory(directoryTarget);
+            string failTemp = Path.Combine(dir, "mirror-fail.tmp");
+            bool threw = false;
+            try { SarcAllocator.WriteMirrorAllocatorFile(directoryTarget, first, failTemp); }
+            catch (IOException) { threw = true; }
+            Assert(threw, "mirror write failure should throw");
+            Assert(!File.Exists(failTemp), "failed mirror write should clean temp");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch (Exception) { }
+        }
+    }
+
+    private static void TestSynchronizeAllocatorMirror()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "wb-allocator-sync-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string mirror = Path.Combine(dir, "ToEE World Builder.sar");
+            string temp = Path.Combine(dir, "sync.tmp");
+            string expected = "SARC=5730" + Environment.NewLine + "[END INTERNAL PATCH]" + Environment.NewLine;
+            string replacement = "SARC=5731" + Environment.NewLine + "[END INTERNAL PATCH]" + Environment.NewLine;
+            File.WriteAllText(mirror, expected);
+            SarcAllocator.SynchronizeAllocatorMirror(mirror, expected, replacement, temp);
+            Assert(File.ReadAllText(mirror) == replacement, "matching snapshot should update mirror");
+            Assert(!File.Exists(temp), "sync temp should be consumed");
+
+            string staleExpected = "SARC=5729" + Environment.NewLine + "[END INTERNAL PATCH]" + Environment.NewLine;
+            bool threw = false;
+            try { SarcAllocator.SynchronizeAllocatorMirror(mirror, staleExpected, expected, temp); }
+            catch (IOException) { threw = true; }
+            Assert(threw, "changed mirror snapshot should throw");
+            Assert(File.ReadAllText(mirror) == replacement, "changed mirror must be left unchanged");
+            Assert(!File.Exists(temp), "failed sync should not leave temp");
+
+            string missing = Path.Combine(dir, "missing.sar");
+            threw = false;
+            try { SarcAllocator.SynchronizeAllocatorMirror(missing, expected, replacement, temp); }
+            catch (IOException) { threw = true; }
+            Assert(threw, "missing mirror snapshot should throw");
+            Assert(!File.Exists(missing), "missing mirror must not be created on snapshot mismatch");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch (Exception) { }
+        }
+    }
+
     public static int Main()
     {
         TestAllocatorAuthoritativePathAndWrap();
+        TestProbeFileExists();
+        TestReadAllocatorValue();
+        TestWriteMirrorAllocatorFile();
+        TestSynchronizeAllocatorMirror();
         TestPreservationRejectsSameTextReplacement();
         TestIdenticalQueuedPublicationsKeepSeparateBindings();
         TestPreservedRestoredCommandHoldsFreshCommandBehindQueue();

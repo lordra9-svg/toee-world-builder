@@ -12758,6 +12758,7 @@ namespace ToEE_World_Builder
 		private static bool EnsureSarcAllocatorAdopted(string launchDir, string appDir)
 		{
 			string launchSarc = launchDir;
+			Helper.SarcMirrorPath = null;
 			DialogResult pendingConflictChoice = DialogResult.None;
 			string pendingLaunchSnapshot = null;
 			string pendingAppSnapshot = null;
@@ -12776,10 +12777,18 @@ namespace ToEE_World_Builder
 						string appFull = Path.GetFullPath(appDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 						launchSarc = Path.Combine(launchDir, "ToEE World Builder.sar");
 						string appSarc = Path.Combine(appDir, "ToEE World Builder.sar");
-						if (!File.Exists(appSarc))
+						string appSarcProbeError;
+						bool appSarcPresent = ProbeSarcFileExists(appSarc, out appSarcProbeError);
+						if (appSarcProbeError != null)
+							throw new IOException("Could not inspect the install-directory SARC file: " + appSarcProbeError);
+						if (!appSarcPresent)
 						{
 							string allocatorBackupPath = SarcAllocator.GetBackupPath(appSarc);
-							if (File.Exists(allocatorBackupPath))
+							string backupProbeError;
+							bool backupExists = ProbeSarcFileExists(allocatorBackupPath, out backupProbeError);
+							if (backupProbeError != null)
+								throw new IOException("Could not inspect the previous SARC allocator backup at '" + allocatorBackupPath + "': " + backupProbeError);
+							if (backupExists)
 							{
 								bool backupReadFailed;
 								string backupValidationError;
@@ -12868,6 +12877,9 @@ namespace ToEE_World_Builder
 							}
 							if (allocatorConflict && pendingConflictChoice != DialogResult.None)
 							{
+								string mirrorTemp = Helper.GetSiblingTempPath(launchSarc, ".tmp");
+								SarcAllocator.SynchronizeAllocatorMirror(launchSarc, launchText, appText, mirrorTemp);
+								Helper.SarcMirrorPath = launchSarc;
 								string ackPath = launchSarc + ".ack";
 								string ackValue = SarcAllocator.FormatConflictAcknowledgment(appFull, launchText, appText);
 								try { File.WriteAllText(ackPath, ackValue); }
@@ -12886,6 +12898,9 @@ namespace ToEE_World_Builder
 								catch (Exception) { }
 								if (SarcAllocator.IsConflictAcknowledged(ackText, appFull, launchText, appText))
 								{
+									string mirrorTemp = Helper.GetSiblingTempPath(launchSarc, ".tmp");
+									SarcAllocator.SynchronizeAllocatorMirror(launchSarc, launchText, appText, mirrorTemp);
+									Helper.SarcMirrorPath = launchSarc;
 									Helper.SarcAllocatorPath = SarcAllocator.SelectAuthoritativePath(appSarc, launchSarc, true);
 									return true;
 								}
@@ -12893,7 +12908,7 @@ namespace ToEE_World_Builder
 								pendingAppSnapshot = appText;
 								allocatorLock.ReleaseMutex();
 								lockTaken = false;
-								pendingConflictChoice = MessageBox.Show("Two different SARC allocators were found:" + Environment.NewLine + Environment.NewLine + launchSarc + Environment.NewLine + appSarc + Environment.NewLine + Environment.NewLine + "The install-directory allocator is authoritative and will be used; the launch-directory copy will not replace it. Choose OK to continue with the install-directory allocator, or Cancel to stop startup and resolve the files manually.", "SARC allocator conflict", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning);
+								pendingConflictChoice = MessageBox.Show("Two different SARC allocators were found:" + Environment.NewLine + Environment.NewLine + launchSarc + Environment.NewLine + appSarc + Environment.NewLine + Environment.NewLine + "The install-directory allocator is authoritative and will be used; the launch-directory copy will be updated to match the active allocator. Choose OK to continue with the install-directory allocator, or Cancel to stop startup and resolve the files manually.", "SARC allocator conflict", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning);
 								if (pendingConflictChoice != DialogResult.OK)
 									return false;
 								continue;
@@ -12901,6 +12916,8 @@ namespace ToEE_World_Builder
 							pendingConflictChoice = DialogResult.None;
 							pendingLaunchSnapshot = null;
 							pendingAppSnapshot = null;
+							if (launchValid)
+								Helper.SarcMirrorPath = launchSarc;
 							Helper.SarcAllocatorPath = SarcAllocator.SelectAuthoritativePath(appSarc, launchSarc, true);
 							return true;
 						}
@@ -12923,6 +12940,7 @@ namespace ToEE_World_Builder
 							throw new IOException((tempReadFailed ? "Could not read the copied SARC file: " : "The copied SARC file is incomplete: ") + validationError);
 						File.Move(tempPath, appSarc);
 						tempPath = null;
+						Helper.SarcMirrorPath = launchSarc;
 						Helper.SarcAllocatorPath = SarcAllocator.SelectAuthoritativePath(appSarc, launchSarc, true);
 						return true;
 					}
@@ -18534,7 +18552,45 @@ namespace ToEE_World_Builder
 				data[offset + 6] == 0xAA && data[offset + 7] == 0x00;
 		}
 
+		private sealed class SectorObjectSectionCache
+		{
+			public Hashtable RemainingCounts = new Hashtable();
+		}
+
+		private static bool TryGetSectorRemainingCount(SectorObjectSectionCache cache, long position, out int remaining)
+		{
+			remaining = -1;
+			if (cache == null)
+				return false;
+			object value = cache.RemainingCounts[(long)position];
+			if (value == null)
+				return false;
+			remaining = (int)value;
+			return true;
+		}
+
+		private static void StoreSectorRemainingCounts(SectorObjectSectionCache cache, ArrayList visited, int suffixAfterVisited)
+		{
+			if (cache == null || visited == null)
+				return;
+			for (int i = visited.Count - 1; i >= 0; i--)
+				cache.RemainingCounts[visited[i]] = suffixAfterVisited + (visited.Count - i);
+		}
+
+		private static void MarkSectorRemainingInvalid(SectorObjectSectionCache cache, ArrayList visited)
+		{
+			if (cache == null || visited == null)
+				return;
+			for (int i = 0; i < visited.Count; i++)
+				cache.RemainingCounts[visited[i]] = -1;
+		}
+
 		private bool HasValidSectorObjectSection(byte[] data, int objectStart, int len)
+		{
+			return HasValidSectorObjectSection(data, objectStart, len, null);
+		}
+
+		private bool HasValidSectorObjectSection(byte[] data, int objectStart, int len, SectorObjectSectionCache cache)
 		{
 			if (data == null || len != data.Length || len < 4)
 				return false;
@@ -18548,12 +18604,24 @@ namespace ToEE_World_Builder
 			if (declaredCount == 0)
 				return false;
 			uint parsedCount = 0;
+			ArrayList visited = cache != null ? new ArrayList() : null;
 			try
 			{
 				while (pos < payloadEnd)
 				{
-					if (parsedCount >= declaredCount)
-						return false;
+					int cachedRemaining;
+					if (TryGetSectorRemainingCount(cache, (long)pos, out cachedRemaining))
+					{
+						if (cachedRemaining < 0)
+						{
+							MarkSectorRemainingInvalid(cache, visited);
+							return false;
+						}
+						StoreSectorRemainingCounts(cache, visited, cachedRemaining);
+						return (long)parsedCount + (long)cachedRemaining == (long)declaredCount;
+					}
+					if (cache != null)
+						visited.Add((long)pos);
 					short protoId;
 					uint xCoord;
 					uint yCoord;
@@ -18564,8 +18632,10 @@ namespace ToEE_World_Builder
 			}
 			catch (Exception)
 			{
+				MarkSectorRemainingInvalid(cache, visited);
 				return false;
 			}
+			StoreSectorRemainingCounts(cache, visited, 0);
 			return pos == payloadEnd && parsedCount == declaredCount;
 		}
 
@@ -18926,6 +18996,11 @@ namespace ToEE_World_Builder
 
 		private static bool HasValidSectorObjectSection(FileStream stream, long objectStart, long fileLength)
 		{
+			return HasValidSectorObjectSection(stream, objectStart, fileLength, null);
+		}
+
+		private static bool HasValidSectorObjectSection(FileStream stream, long objectStart, long fileLength, SectorObjectSectionCache cache)
+		{
 			if (stream == null || fileLength < 4)
 				return false;
 			long payloadEnd = fileLength - 4;
@@ -18946,12 +19021,24 @@ namespace ToEE_World_Builder
 			if (declaredCount == 0)
 				return false;
 			uint parsedCount = 0;
+			ArrayList visited = cache != null ? new ArrayList() : null;
 			try
 			{
 				while (pos < payloadEnd)
 				{
-					if (parsedCount >= declaredCount)
-						return false;
+					int cachedRemaining;
+					if (TryGetSectorRemainingCount(cache, pos, out cachedRemaining))
+					{
+						if (cachedRemaining < 0)
+						{
+							MarkSectorRemainingInvalid(cache, visited);
+							return false;
+						}
+						StoreSectorRemainingCounts(cache, visited, cachedRemaining);
+						return (long)parsedCount + (long)cachedRemaining == (long)declaredCount;
+					}
+					if (cache != null)
+						visited.Add(pos);
 					short protoId;
 					uint xCoord;
 					uint yCoord;
@@ -18962,8 +19049,10 @@ namespace ToEE_World_Builder
 			}
 			catch (Exception)
 			{
+				MarkSectorRemainingInvalid(cache, visited);
 				return false;
 			}
+			StoreSectorRemainingCounts(cache, visited, 0);
 			return pos == payloadEnd && parsedCount == declaredCount;
 		}
 
@@ -18973,6 +19062,7 @@ namespace ToEE_World_Builder
 			int len = data.Length;
 			if (len < 4 + 4096 * 16 + 48 + 4)
 				throw new Exception("The sector file is too short for the fixed sector layout.");
+			SectorObjectSectionCache objectSectionCache = new SectorObjectSectionCache();
 
 			uint lightCount = ReadUInt32LE(data, 0);
 			long approxPos = (long)lightCount * 108L;
@@ -18995,7 +19085,7 @@ namespace ToEE_World_Builder
 					byte[] standardArea = new byte[48];
 					Array.Copy(data, (int)standardMarker, standardArea, 0, 48);
 					if (IsSectorUnknownArea(standardArea)
-						&& HasValidSectorObjectSection(data, (int)standardMarker + 48, len))
+						&& HasValidSectorObjectSection(data, (int)standardMarker + 48, len, objectSectionCache))
 						standardAccepted = true;
 				}
 				if (standardAccepted)
@@ -19017,7 +19107,7 @@ namespace ToEE_World_Builder
 						long chunkLength = candidate - (4096L * 16L);
 						if (chunkLength < 4)
 							continue;
-						if (!HasValidSectorObjectSection(data, (int)candidate + 48, len))
+						if (!HasValidSectorObjectSection(data, (int)candidate + 48, len, objectSectionCache))
 							continue;
 						markerOffset = (int)candidate;
 						tileStart = (int)chunkLength;
@@ -22617,6 +22707,7 @@ namespace ToEE_World_Builder
 							long fileLength = r_sec.BaseStream.Length;
 							if (fileLength < 4)
 								throw new Exception("The sector file is too short to be valid.");
+							SectorObjectSectionCache objectSectionCache = new SectorObjectSectionCache();
 
 							// Load lights
 							uint LightCount = r_sec.ReadUInt32(); // the # of lights
@@ -22644,7 +22735,7 @@ namespace ToEE_World_Builder
 										r_sec.BaseStream.Seek(standardMarkerOffset, SeekOrigin.Begin);
 										byte[] standardArea = r_sec.ReadBytes(48);
 										if (IsSectorUnknownArea(standardArea)
-											&& HasValidSectorObjectSection(sectorStream, standardMarkerOffset + 48, fileLength))
+											&& HasValidSectorObjectSection(sectorStream, standardMarkerOffset + 48, fileLength, objectSectionCache))
 										{
 											marker_found = true;
 											real_pos = approx_pos;
@@ -22670,7 +22761,7 @@ namespace ToEE_World_Builder
 										long chunkLength = candidate - (4096L * 16);
 										if (chunkLength < 4)
 											continue;
-										if (!HasValidSectorObjectSection(sectorStream, candidate + 48, fileLength))
+										if (!HasValidSectorObjectSection(sectorStream, candidate + 48, fileLength, objectSectionCache))
 											continue;
 										real_pos = chunkLength - 4;
 										marker_found = true;
@@ -26017,31 +26108,39 @@ namespace ToEE_World_Builder
 				BridgeDeliveryClaim deliveryClaim = BridgeRestoreBinding.ClassifyDeliveryClaim(expectedKey, claimedKey, claimedIdentityTerminal);
 				if (deliveryClaim == BridgeDeliveryClaim.IdentityUnavailable)
 				{
-					// Unavailable identity is not proof of a replacement; return the claim to
-					// the mailbox so the presentation and waypoint binding stay intact for retry.
-					string restoredPath = TryRestoreClaimedBridgeFile(claimPath);
-					if (restoredPath == null)
-					{
-						ReportBlockedBridgeRestore(PRESENTED_BRIDGE_CLAIM_PATH ?? claimPath, "Could not verify the claimed Bridge publication identity.");
-						return;
-					}
-					// A newer submission refilled the mailbox; preserve it and put the
-					// unverified claim back without clearing the presentation or its binding.
-					string newerSubmissionClaim = GetSiblingTempPath(Helper.InteropPath, ".claim");
-					try
-					{
-						File.Move(Helper.InteropPath, newerSubmissionClaim);
-					}
-					catch (Exception ex)
+					// Unavailable identity is not proof of a replacement; keep the
+					// claim private so ResolveUnverifiedDeliveryClaims retries it with
+					// the claim-time waypoint binding instead of returning it to the
+					// mailbox and losing that binding.
+					string mailboxProbeError;
+					bool mailboxExists = ProbeBridgePath(Helper.InteropPath, out mailboxProbeError);
+					if (!mailboxExists && mailboxProbeError != null)
 					{
 						TrackUnverifiedDeliveryClaim(claimPath, expectedKey, restoreObjectKey, claimedWaypointObjectKey, PRESENTED_BRIDGE_CLAIM_PATH, null);
-						ReportBlockedBridgeRestore(PRESENTED_BRIDGE_CLAIM_PATH ?? claimPath, "Could not preserve the newer mailbox submission: " + ex.Message);
+						ReportBlockedBridgeRestore(PRESENTED_BRIDGE_CLAIM_PATH ?? claimPath, "Could not inspect the mailbox before preserving the unverified Bridge claim: " + mailboxProbeError);
 						return;
 					}
-					AddPendingRestoreClaim(newerSubmissionClaim, false, GetWaypointBridgeObjectKey());
-					SyncPendingBridgeRestoreState();
-					if (TryRestoreClaimedBridgeFile(claimPath) != null)
+					if (mailboxExists)
+					{
+						string newerSubmissionClaim = GetSiblingTempPath(Helper.InteropPath, ".claim");
+						try
+						{
+							File.Move(Helper.InteropPath, newerSubmissionClaim);
+						}
+						catch (Exception ex)
+						{
+							TrackUnverifiedDeliveryClaim(claimPath, expectedKey, restoreObjectKey, claimedWaypointObjectKey, PRESENTED_BRIDGE_CLAIM_PATH, null);
+							ReportBlockedBridgeRestore(PRESENTED_BRIDGE_CLAIM_PATH ?? claimPath, "Could not preserve the newer mailbox submission: " + ex.Message);
+							return;
+						}
+						AddPendingRestoreClaim(newerSubmissionClaim, false, GetWaypointBridgeObjectKey());
+						SyncPendingBridgeRestoreState();
 						TrackUnverifiedDeliveryClaim(claimPath, expectedKey, restoreObjectKey, claimedWaypointObjectKey, PRESENTED_BRIDGE_CLAIM_PATH, newerSubmissionClaim);
+					}
+					else
+					{
+						TrackUnverifiedDeliveryClaim(claimPath, expectedKey, restoreObjectKey, claimedWaypointObjectKey, PRESENTED_BRIDGE_CLAIM_PATH, null);
+					}
 					ReportBlockedBridgeRestore(PRESENTED_BRIDGE_CLAIM_PATH ?? claimPath, "Could not verify the claimed Bridge publication identity.");
 					return;
 				}
