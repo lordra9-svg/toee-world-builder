@@ -407,6 +407,20 @@ public static class BridgePublicationTrackerTests
             "newline boundaries inside allocator texts must not let a different pair reuse the acknowledgment");
     }
 
+    private static void TestPresentedOccupantIdentityFailureStaysPresented()
+    {
+        Assert(BridgeRestoreBinding.ClassifyPresentedOccupant(true, null, false, "pub-A") == BridgePresentedOccupant.IdentityUnavailable,
+            "unavailable presented identity must stay pending rather than look like a replacement");
+        Assert(BridgeRestoreBinding.ClassifyPresentedOccupant(true, null, true, "pub-A") == BridgePresentedOccupant.Different,
+            "terminally rejected presented occupant must be treated as a replaceable submission");
+        Assert(BridgeRestoreBinding.ClassifyPresentedOccupant(true, "pub-A", false, "pub-A") == BridgePresentedOccupant.Matching,
+            "matching presented identity should keep the presentation active");
+        Assert(BridgeRestoreBinding.ClassifyPresentedOccupant(true, "pub-B", false, "pub-A") == BridgePresentedOccupant.Different,
+            "a different publication identity is a replacement");
+        Assert(BridgeRestoreBinding.ClassifyPresentedOccupant(false, null, false, "pub-A") == BridgePresentedOccupant.Absent,
+            "a missing mailbox occupant is not a replacement");
+    }
+
     private static void TestDefaultAllocatorValidationRejectsMalformedExistingTarget()
     {
         string dir = Path.Combine(Path.GetTempPath(), "toee-wb-test-" + Guid.NewGuid().ToString("N"));
@@ -456,6 +470,7 @@ public static class BridgePublicationTrackerTests
         TestUnreadDeferralRetainsRestoreObjectKey();
         TestMainClaimAcknowledgesPresentedConsumption();
         TestPresentedReclaimIdentityFailureStaysPending();
+        TestPresentedOccupantIdentityFailureStaysPresented();
         TestAllocatorBackupRestoredAfterReplaceFailure();
         TestDefaultAllocatorCreationWaitsForMutexAndRecoversBackup();
         TestConflictAcknowledgmentTracksInstallHistory();

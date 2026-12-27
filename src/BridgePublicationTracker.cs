@@ -153,10 +153,29 @@ namespace ToEE_World_Builder
         IdentityUnavailable
     }
 
+    public enum BridgePresentedOccupant
+    {
+        Absent,
+        Matching,
+        IdentityUnavailable,
+        Different
+    }
+
     // Carries claim-time waypoint bindings through Main's presented-restore
     // lifecycle, including the hard-link fallback path.
     public static class BridgeRestoreBinding
     {
+        public static BridgePresentedOccupant ClassifyPresentedOccupant(bool mailboxExists, string currentKey, bool terminalRejected, string expectedKey)
+        {
+            if (!mailboxExists)
+                return BridgePresentedOccupant.Absent;
+            if (currentKey == null)
+                return terminalRejected ? BridgePresentedOccupant.Different : BridgePresentedOccupant.IdentityUnavailable;
+            if (!string.IsNullOrEmpty(expectedKey) && string.Equals(currentKey, expectedKey, StringComparison.Ordinal))
+                return BridgePresentedOccupant.Matching;
+            return BridgePresentedOccupant.Different;
+        }
+
         public static string ResolvePresentationObjectKey(string pendingObjectKey, bool keptPrivateClaim)
         {
             return pendingObjectKey;

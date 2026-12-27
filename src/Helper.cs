@@ -258,9 +258,16 @@ namespace ToEE_World_Builder
 
         public static string GetInteropPublicationKey(string path)
         {
+            bool terminalRejected;
+            return GetInteropPublicationKey(path, out terminalRejected);
+        }
+
+        public static string GetInteropPublicationKey(string path, out bool terminalRejected)
+        {
             string message;
             string key;
-            if (!TryReadInteropPublicationFromPath(path, out message, out key))
+            terminalRejected = false;
+            if (!TryReadInteropPublicationFromPath(path, out message, out key, out terminalRejected))
                 return null;
             return key;
         }

@@ -25284,10 +25284,23 @@ namespace ToEE_World_Builder
 				else
 				{
 					string expectedPresentedKey = Helper.BridgeMailbox.AwaitingPublicationKey;
-					string currentPresentedKey = File.Exists(Helper.InteropPath) ? Helper.GetInteropPublicationKey(Helper.InteropPath) : null;
-					if (currentPresentedKey == null || !string.Equals(currentPresentedKey, expectedPresentedKey, StringComparison.Ordinal))
+					bool presentedMailboxExists = File.Exists(Helper.InteropPath);
+					bool presentedIdentityTerminal = false;
+					string currentPresentedKey = presentedMailboxExists
+						? Helper.GetInteropPublicationKey(Helper.InteropPath, out presentedIdentityTerminal)
+						: null;
+					BridgePresentedOccupant presentedOccupant = BridgeRestoreBinding.ClassifyPresentedOccupant(
+						presentedMailboxExists, currentPresentedKey, presentedIdentityTerminal, expectedPresentedKey);
+					if (presentedOccupant == BridgePresentedOccupant.IdentityUnavailable)
 					{
-						if (File.Exists(Helper.InteropPath))
+						// Unavailable identity is not proof of a new submission; keep the
+						// presentation (and its waypoint binding) pending until it can be read.
+						ReportBlockedBridgeRestore(PRESENTED_BRIDGE_CLAIM_PATH ?? Helper.InteropPath, "Could not verify the presented Bridge publication identity.");
+						return;
+					}
+					if (presentedOccupant != BridgePresentedOccupant.Matching)
+					{
+						if (presentedMailboxExists)
 						{
 							string newerPresentedClaim = GetSiblingTempPath(Helper.InteropPath, ".claim");
 							try
