@@ -435,6 +435,22 @@ public static class BridgePublicationTrackerTests
             "without an awaiting presentation key there is nothing to retry as presented");
     }
 
+    private static void TestUnverifiedDeliveryClaimCorrelatesWithBackup()
+    {
+        Assert(BridgeRestoreBinding.ClassifyUnverifiedDeliveryClaim("pub-A", true, true, "pub-A", false) == BridgeUnverifiedClaimResolution.DuplicateOfBackup,
+            "a readable alias of the retained backup must not be queued twice");
+        Assert(BridgeRestoreBinding.ClassifyUnverifiedDeliveryClaim("pub-A", false, true, "pub-A", false) == BridgeUnverifiedClaimResolution.PresentedOriginal,
+            "without a backup the readable presented publication should be restored");
+        Assert(BridgeRestoreBinding.ClassifyUnverifiedDeliveryClaim("pub-A", true, true, "pub-B", false) == BridgeUnverifiedClaimResolution.Replacement,
+            "a distinct replacement must be preserved separately from the retained backup");
+        Assert(BridgeRestoreBinding.ClassifyUnverifiedDeliveryClaim("pub-A", true, true, null, false) == BridgeUnverifiedClaimResolution.Unavailable,
+            "unreadable identity must stay tracked for retry");
+        Assert(BridgeRestoreBinding.ClassifyUnverifiedDeliveryClaim("pub-A", true, true, null, true) == BridgeUnverifiedClaimResolution.TerminalRejected,
+            "terminally rejected identity should flow to normal invalid-claim handling");
+        Assert(BridgeRestoreBinding.ClassifyUnverifiedDeliveryClaim("pub-A", true, false, null, false) == BridgeUnverifiedClaimResolution.Missing,
+            "a disappeared claim is resolved as missing");
+    }
+
     private static void TestDefaultAllocatorValidationRejectsMalformedExistingTarget()
     {
         string dir = Path.Combine(Path.GetTempPath(), "toee-wb-test-" + Guid.NewGuid().ToString("N"));
@@ -486,6 +502,7 @@ public static class BridgePublicationTrackerTests
         TestPresentedReclaimIdentityFailureStaysPending();
         TestPresentedOccupantIdentityFailureStaysPresented();
         TestDeliveryClaimIdentityFailureIsRetryable();
+        TestUnverifiedDeliveryClaimCorrelatesWithBackup();
         TestAllocatorBackupRestoredAfterReplaceFailure();
         TestDefaultAllocatorCreationWaitsForMutexAndRecoversBackup();
         TestConflictAcknowledgmentTracksInstallHistory();

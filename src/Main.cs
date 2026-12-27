@@ -25136,12 +25136,12 @@ namespace ToEE_World_Builder
 
 		private bool HasPendingBridgeBarrierWork()
 		{
-			return PENDING_BRIDGE_RESTORE_PATHS.Count > 0 || DEFERRED_MAIN_CLAIMS.Count > 0 || CountBarrierDeferredWaypointClaims() > 0 || Helper.PendingReclaimedClaimCount() > 0 || Helper.BridgeMailbox.AwaitingConsumption;
+			return PENDING_BRIDGE_RESTORE_PATHS.Count > 0 || UNVERIFIED_DELIVERY_CLAIMS.Count > 0 || DEFERRED_MAIN_CLAIMS.Count > 0 || CountBarrierDeferredWaypointClaims() > 0 || Helper.PendingReclaimedClaimCount() > 0 || Helper.BridgeMailbox.AwaitingConsumption;
 		}
 
 		private void SyncPendingBridgeRestoreState()
 		{
-			Helper.BridgeMailbox.PendingRestoreCount = PENDING_BRIDGE_RESTORE_PATHS.Count + DEFERRED_MAIN_CLAIMS.Count + CountBarrierDeferredWaypointClaims() + Helper.PendingReclaimedClaimCount();
+			Helper.BridgeMailbox.PendingRestoreCount = PENDING_BRIDGE_RESTORE_PATHS.Count + UNVERIFIED_DELIVERY_CLAIMS.Count + DEFERRED_MAIN_CLAIMS.Count + CountBarrierDeferredWaypointClaims() + Helper.PendingReclaimedClaimCount();
 		}
 
 		private bool IsMainBridgeCommand(string command)
@@ -25169,6 +25169,20 @@ namespace ToEE_World_Builder
 			{
 				if (front)
 					PENDING_BRIDGE_RESTORE_PATHS.Insert(0, claimPath);
+				else
+					PENDING_BRIDGE_RESTORE_PATHS.Add(claimPath);
+			}
+			if (!string.IsNullOrEmpty(objectKey))
+				RESTORE_CLAIM_OBJECT_KEYS[claimPath] = objectKey;
+		}
+
+		private void AddPendingRestoreClaimBefore(string claimPath, string beforePath, string objectKey)
+		{
+			if (!PENDING_BRIDGE_RESTORE_PATHS.Contains(claimPath))
+			{
+				int beforeIndex = PENDING_BRIDGE_RESTORE_PATHS.IndexOf(beforePath);
+				if (beforeIndex >= 0)
+					PENDING_BRIDGE_RESTORE_PATHS.Insert(beforeIndex, claimPath);
 				else
 					PENDING_BRIDGE_RESTORE_PATHS.Add(claimPath);
 			}
@@ -25636,8 +25650,18 @@ namespace ToEE_World_Builder
 			public string ObjectKey;
 		}
 
+		private sealed class UnverifiedDeliveryClaim
+		{
+			public string ClaimPath;
+			public string ExpectedKey;
+			public string RestoreObjectKey;
+			public string BackupPath;
+			public string BeforePath;
+		}
+
 		private ArrayList DEFERRED_WAYPOINT_CLAIMS = new ArrayList();
 		private ArrayList DEFERRED_MAIN_CLAIMS = new ArrayList();
+		private ArrayList UNVERIFIED_DELIVERY_CLAIMS = new ArrayList();
 		private bool BRIDGE_DISPATCH_SUSPENDED = false;
 		private int WAYPOINT_ROUTE_VERSION = 0;
 
@@ -25807,6 +25831,93 @@ namespace ToEE_World_Builder
 			MessageBox.Show("Pending ToEE-to-WB Bridge waypoint commands could not be applied because " + reason + "\n\nThe rejected message(s) were preserved outside the polling mailbox at:\n\n" + preserved + "\nRemove or correct those files manually if needed.", "Bridge command rejected", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 		}
 
+		private void TrackUnverifiedDeliveryClaim(string claimPath, string expectedKey, string restoreObjectKey, string backupPath, string beforePath)
+		{
+			for (int i = 0; i < UNVERIFIED_DELIVERY_CLAIMS.Count; i++)
+			{
+				UnverifiedDeliveryClaim existing = (UnverifiedDeliveryClaim)UNVERIFIED_DELIVERY_CLAIMS[i];
+				if (string.Equals(existing.ClaimPath, claimPath, StringComparison.Ordinal))
+					return;
+			}
+			UnverifiedDeliveryClaim unverified = new UnverifiedDeliveryClaim();
+			unverified.ClaimPath = claimPath;
+			unverified.ExpectedKey = expectedKey;
+			unverified.RestoreObjectKey = restoreObjectKey;
+			unverified.BackupPath = backupPath;
+			unverified.BeforePath = beforePath;
+			UNVERIFIED_DELIVERY_CLAIMS.Add(unverified);
+			SyncPendingBridgeRestoreState();
+		}
+
+		private void ResolveUnverifiedDeliveryClaims()
+		{
+			while (UNVERIFIED_DELIVERY_CLAIMS.Count > 0)
+			{
+				UnverifiedDeliveryClaim unverified = (UnverifiedDeliveryClaim)UNVERIFIED_DELIVERY_CLAIMS[0];
+				string claimProbeError;
+				bool claimExists = ProbeBridgePath(unverified.ClaimPath, out claimProbeError);
+				if (!claimExists && claimProbeError != null)
+				{
+					ReportBlockedBridgeRestore(unverified.BackupPath ?? unverified.ClaimPath, "Could not inspect the unverified Bridge claim: " + claimProbeError);
+					return;
+				}
+				bool backupExists = false;
+				if (!string.IsNullOrEmpty(unverified.BackupPath))
+				{
+					string backupProbeError;
+					backupExists = ProbeBridgePath(unverified.BackupPath, out backupProbeError);
+					if (!backupExists && backupProbeError != null)
+					{
+						ReportBlockedBridgeRestore(unverified.BackupPath, "Could not inspect the retained Bridge backup: " + backupProbeError);
+						return;
+					}
+				}
+				string claimKey = null;
+				bool terminalRejected = false;
+				if (claimExists)
+					claimKey = Helper.GetInteropPublicationKey(unverified.ClaimPath, out terminalRejected);
+				BridgeUnverifiedClaimResolution resolution = BridgeRestoreBinding.ClassifyUnverifiedDeliveryClaim(
+					unverified.ExpectedKey, backupExists, claimExists, claimKey, terminalRejected);
+				if (resolution == BridgeUnverifiedClaimResolution.Unavailable)
+				{
+					ReportBlockedBridgeRestore(unverified.BackupPath ?? unverified.ClaimPath, "Could not verify the claimed Bridge publication identity.");
+					return;
+				}
+				UNVERIFIED_DELIVERY_CLAIMS.RemoveAt(0);
+				switch (resolution)
+				{
+					case BridgeUnverifiedClaimResolution.DuplicateOfBackup:
+						if (!string.IsNullOrEmpty(unverified.BackupPath) && PENDING_BRIDGE_RESTORE_PATHS.Contains(unverified.BackupPath))
+						{
+							if (!string.Equals(unverified.ClaimPath, unverified.BackupPath, StringComparison.Ordinal))
+								TryDeleteFileQuietly(unverified.ClaimPath);
+						}
+						else if (!string.IsNullOrEmpty(unverified.BeforePath))
+							AddPendingRestoreClaimBefore(unverified.ClaimPath, unverified.BeforePath, unverified.RestoreObjectKey);
+						else
+							AddPendingRestoreClaim(unverified.ClaimPath, true, unverified.RestoreObjectKey);
+						break;
+					case BridgeUnverifiedClaimResolution.PresentedOriginal:
+						if (TryRestoreClaimedBridgeFile(unverified.ClaimPath) != null)
+						{
+							if (!string.IsNullOrEmpty(unverified.BeforePath))
+								AddPendingRestoreClaimBefore(unverified.ClaimPath, unverified.BeforePath, unverified.RestoreObjectKey);
+							else
+								AddPendingRestoreClaim(unverified.ClaimPath, true, unverified.RestoreObjectKey);
+						}
+						break;
+					case BridgeUnverifiedClaimResolution.Replacement:
+					case BridgeUnverifiedClaimResolution.TerminalRejected:
+						if (!string.IsNullOrEmpty(unverified.BeforePath))
+							AddPendingRestoreClaimBefore(unverified.ClaimPath, unverified.BeforePath, GetWaypointBridgeObjectKey());
+						else
+							AddPendingRestoreClaim(unverified.ClaimPath, false, GetWaypointBridgeObjectKey());
+						break;
+				}
+				SyncPendingBridgeRestoreState();
+			}
+		}
+
 		private void ProcessBridgeMessage()
 		{
 			if (BRIDGE_DISPATCH_SUSPENDED)
@@ -25815,6 +25926,9 @@ namespace ToEE_World_Builder
 			// Retry cleanup of previously handled claims without blocking the
 			// current mailbox contents.
 			RetryPendingBridgeClaimCleanup();
+			ResolveUnverifiedDeliveryClaims();
+			if (UNVERIFIED_DELIVERY_CLAIMS.Count > 0)
+				return;
 			ServicePendingBridgeRestores();
 
 			if (!INTEROP_POLLING_ENABLED)
@@ -25917,21 +26031,14 @@ namespace ToEE_World_Builder
 					}
 					catch (Exception ex)
 					{
-						AddPendingRestoreClaim(claimPath, true, restoreObjectKey);
-						SyncPendingBridgeRestoreState();
+						TrackUnverifiedDeliveryClaim(claimPath, expectedKey, restoreObjectKey, PRESENTED_BRIDGE_CLAIM_PATH, null);
 						ReportBlockedBridgeRestore(PRESENTED_BRIDGE_CLAIM_PATH ?? claimPath, "Could not preserve the newer mailbox submission: " + ex.Message);
 						return;
 					}
 					AddPendingRestoreClaim(newerSubmissionClaim, false, GetWaypointBridgeObjectKey());
 					SyncPendingBridgeRestoreState();
 					if (TryRestoreClaimedBridgeFile(claimPath) != null)
-					{
-						if (PRESENTED_BRIDGE_CLAIM_PATH == null)
-						{
-							AddPendingRestoreClaim(claimPath, true, restoreObjectKey);
-							SyncPendingBridgeRestoreState();
-						}
-					}
+						TrackUnverifiedDeliveryClaim(claimPath, expectedKey, restoreObjectKey, PRESENTED_BRIDGE_CLAIM_PATH, newerSubmissionClaim);
 					ReportBlockedBridgeRestore(PRESENTED_BRIDGE_CLAIM_PATH ?? claimPath, "Could not verify the claimed Bridge publication identity.");
 					return;
 				}
