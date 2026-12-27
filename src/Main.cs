@@ -25655,6 +25655,7 @@ namespace ToEE_World_Builder
 			public string ClaimPath;
 			public string ExpectedKey;
 			public string RestoreObjectKey;
+			public string ReplacementObjectKey;
 			public string BackupPath;
 			public string BeforePath;
 		}
@@ -25831,7 +25832,7 @@ namespace ToEE_World_Builder
 			MessageBox.Show("Pending ToEE-to-WB Bridge waypoint commands could not be applied because " + reason + "\n\nThe rejected message(s) were preserved outside the polling mailbox at:\n\n" + preserved + "\nRemove or correct those files manually if needed.", "Bridge command rejected", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 		}
 
-		private void TrackUnverifiedDeliveryClaim(string claimPath, string expectedKey, string restoreObjectKey, string backupPath, string beforePath)
+		private void TrackUnverifiedDeliveryClaim(string claimPath, string expectedKey, string restoreObjectKey, string replacementObjectKey, string backupPath, string beforePath)
 		{
 			for (int i = 0; i < UNVERIFIED_DELIVERY_CLAIMS.Count; i++)
 			{
@@ -25843,6 +25844,7 @@ namespace ToEE_World_Builder
 			unverified.ClaimPath = claimPath;
 			unverified.ExpectedKey = expectedKey;
 			unverified.RestoreObjectKey = restoreObjectKey;
+			unverified.ReplacementObjectKey = replacementObjectKey;
 			unverified.BackupPath = backupPath;
 			unverified.BeforePath = beforePath;
 			UNVERIFIED_DELIVERY_CLAIMS.Add(unverified);
@@ -25909,9 +25911,9 @@ namespace ToEE_World_Builder
 					case BridgeUnverifiedClaimResolution.Replacement:
 					case BridgeUnverifiedClaimResolution.TerminalRejected:
 						if (!string.IsNullOrEmpty(unverified.BeforePath))
-							AddPendingRestoreClaimBefore(unverified.ClaimPath, unverified.BeforePath, GetWaypointBridgeObjectKey());
+							AddPendingRestoreClaimBefore(unverified.ClaimPath, unverified.BeforePath, unverified.ReplacementObjectKey);
 						else
-							AddPendingRestoreClaim(unverified.ClaimPath, false, GetWaypointBridgeObjectKey());
+							AddPendingRestoreClaim(unverified.ClaimPath, false, unverified.ReplacementObjectKey);
 						break;
 				}
 				SyncPendingBridgeRestoreState();
@@ -26003,6 +26005,7 @@ namespace ToEE_World_Builder
 			{
 				return;
 			}
+			string claimedWaypointObjectKey = GetWaypointBridgeObjectKey();
 			string restoreObjectKey = PRESENTED_BRIDGE_OBJECT_KEY;
 			bool acknowledgePresentedClaim = false;
 			string acknowledgedPublicationKey = null;
@@ -26031,14 +26034,14 @@ namespace ToEE_World_Builder
 					}
 					catch (Exception ex)
 					{
-						TrackUnverifiedDeliveryClaim(claimPath, expectedKey, restoreObjectKey, PRESENTED_BRIDGE_CLAIM_PATH, null);
+						TrackUnverifiedDeliveryClaim(claimPath, expectedKey, restoreObjectKey, claimedWaypointObjectKey, PRESENTED_BRIDGE_CLAIM_PATH, null);
 						ReportBlockedBridgeRestore(PRESENTED_BRIDGE_CLAIM_PATH ?? claimPath, "Could not preserve the newer mailbox submission: " + ex.Message);
 						return;
 					}
 					AddPendingRestoreClaim(newerSubmissionClaim, false, GetWaypointBridgeObjectKey());
 					SyncPendingBridgeRestoreState();
 					if (TryRestoreClaimedBridgeFile(claimPath) != null)
-						TrackUnverifiedDeliveryClaim(claimPath, expectedKey, restoreObjectKey, PRESENTED_BRIDGE_CLAIM_PATH, newerSubmissionClaim);
+						TrackUnverifiedDeliveryClaim(claimPath, expectedKey, restoreObjectKey, claimedWaypointObjectKey, PRESENTED_BRIDGE_CLAIM_PATH, newerSubmissionClaim);
 					ReportBlockedBridgeRestore(PRESENTED_BRIDGE_CLAIM_PATH ?? claimPath, "Could not verify the claimed Bridge publication identity.");
 					return;
 				}
