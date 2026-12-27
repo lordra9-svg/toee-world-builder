@@ -421,6 +421,20 @@ public static class BridgePublicationTrackerTests
             "a missing mailbox occupant is not a replacement");
     }
 
+    private static void TestDeliveryClaimIdentityFailureIsRetryable()
+    {
+        Assert(BridgeRestoreBinding.ClassifyDeliveryClaim("pub-A", null, false) == BridgeDeliveryClaim.IdentityUnavailable,
+            "unavailable post-move identity must not be treated as a replacement");
+        Assert(BridgeRestoreBinding.ClassifyDeliveryClaim("pub-A", null, true) == BridgeDeliveryClaim.Replacement,
+            "terminally rejected post-move identity must not be retried as a presentation match");
+        Assert(BridgeRestoreBinding.ClassifyDeliveryClaim("pub-A", "pub-A", false) == BridgeDeliveryClaim.PresentedMatch,
+            "matching post-move identity must acknowledge the presented claim");
+        Assert(BridgeRestoreBinding.ClassifyDeliveryClaim("pub-A", "pub-B", false) == BridgeDeliveryClaim.Replacement,
+            "a different post-move identity is a replacement");
+        Assert(BridgeRestoreBinding.ClassifyDeliveryClaim(null, null, false) == BridgeDeliveryClaim.Replacement,
+            "without an awaiting presentation key there is nothing to retry as presented");
+    }
+
     private static void TestDefaultAllocatorValidationRejectsMalformedExistingTarget()
     {
         string dir = Path.Combine(Path.GetTempPath(), "toee-wb-test-" + Guid.NewGuid().ToString("N"));
@@ -471,6 +485,7 @@ public static class BridgePublicationTrackerTests
         TestMainClaimAcknowledgesPresentedConsumption();
         TestPresentedReclaimIdentityFailureStaysPending();
         TestPresentedOccupantIdentityFailureStaysPresented();
+        TestDeliveryClaimIdentityFailureIsRetryable();
         TestAllocatorBackupRestoredAfterReplaceFailure();
         TestDefaultAllocatorCreationWaitsForMutexAndRecoversBackup();
         TestConflictAcknowledgmentTracksInstallHistory();

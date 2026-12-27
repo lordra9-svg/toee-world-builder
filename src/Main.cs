@@ -25284,7 +25284,13 @@ namespace ToEE_World_Builder
 				else
 				{
 					string expectedPresentedKey = Helper.BridgeMailbox.AwaitingPublicationKey;
-					bool presentedMailboxExists = File.Exists(Helper.InteropPath);
+					bool presentedMailboxExists;
+					string presentedMailboxProbeError;
+					if (!Helper.TryProbeInteropFile(Helper.InteropPath, out presentedMailboxExists, out presentedMailboxProbeError))
+					{
+						ReportBlockedBridgeRestore(PRESENTED_BRIDGE_CLAIM_PATH ?? Helper.InteropPath, "Could not inspect the presented Bridge publication: " + presentedMailboxProbeError);
+						return;
+					}
 					bool presentedIdentityTerminal = false;
 					string currentPresentedKey = presentedMailboxExists
 						? Helper.GetInteropPublicationKey(Helper.InteropPath, out presentedIdentityTerminal)
@@ -25888,9 +25894,48 @@ namespace ToEE_World_Builder
 			string acknowledgedPublicationKey = null;
 			if (PENDING_BRIDGE_RESTORE_PATHS.Count > 0 || HasPendingBridgeBarrierWork())
 			{
-				string claimedKey = Helper.GetInteropPublicationKey(claimPath);
+				bool claimedIdentityTerminal = false;
+				string claimedKey = Helper.GetInteropPublicationKey(claimPath, out claimedIdentityTerminal);
 				string expectedKey = Helper.BridgeMailbox.AwaitingPublicationKey;
-				if (string.IsNullOrEmpty(expectedKey) || !string.Equals(claimedKey, expectedKey, StringComparison.Ordinal))
+				BridgeDeliveryClaim deliveryClaim = BridgeRestoreBinding.ClassifyDeliveryClaim(expectedKey, claimedKey, claimedIdentityTerminal);
+				if (deliveryClaim == BridgeDeliveryClaim.IdentityUnavailable)
+				{
+					// Unavailable identity is not proof of a replacement; return the claim to
+					// the mailbox so the presentation and waypoint binding stay intact for retry.
+					string restoredPath = TryRestoreClaimedBridgeFile(claimPath);
+					if (restoredPath == null)
+					{
+						ReportBlockedBridgeRestore(PRESENTED_BRIDGE_CLAIM_PATH ?? claimPath, "Could not verify the claimed Bridge publication identity.");
+						return;
+					}
+					// A newer submission refilled the mailbox; preserve it and put the
+					// unverified claim back without clearing the presentation or its binding.
+					string newerSubmissionClaim = GetSiblingTempPath(Helper.InteropPath, ".claim");
+					try
+					{
+						File.Move(Helper.InteropPath, newerSubmissionClaim);
+					}
+					catch (Exception ex)
+					{
+						AddPendingRestoreClaim(claimPath, true, restoreObjectKey);
+						SyncPendingBridgeRestoreState();
+						ReportBlockedBridgeRestore(PRESENTED_BRIDGE_CLAIM_PATH ?? claimPath, "Could not preserve the newer mailbox submission: " + ex.Message);
+						return;
+					}
+					AddPendingRestoreClaim(newerSubmissionClaim, false, GetWaypointBridgeObjectKey());
+					SyncPendingBridgeRestoreState();
+					if (TryRestoreClaimedBridgeFile(claimPath) != null)
+					{
+						if (PRESENTED_BRIDGE_CLAIM_PATH == null)
+						{
+							AddPendingRestoreClaim(claimPath, true, restoreObjectKey);
+							SyncPendingBridgeRestoreState();
+						}
+					}
+					ReportBlockedBridgeRestore(PRESENTED_BRIDGE_CLAIM_PATH ?? claimPath, "Could not verify the claimed Bridge publication identity.");
+					return;
+				}
+				if (deliveryClaim != BridgeDeliveryClaim.PresentedMatch)
 				{
 					PRESENTED_BRIDGE_KEEP_CLAIM = PRESENTED_BRIDGE_CLAIM_PATH != null;
 					AddPendingRestoreClaim(claimPath, false, GetWaypointBridgeObjectKey());

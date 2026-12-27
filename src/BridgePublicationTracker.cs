@@ -161,10 +161,28 @@ namespace ToEE_World_Builder
         Different
     }
 
+    public enum BridgeDeliveryClaim
+    {
+        PresentedMatch,
+        Replacement,
+        IdentityUnavailable
+    }
+
     // Carries claim-time waypoint bindings through Main's presented-restore
     // lifecycle, including the hard-link fallback path.
     public static class BridgeRestoreBinding
     {
+        public static BridgeDeliveryClaim ClassifyDeliveryClaim(string expectedKey, string claimedKey, bool terminalRejected)
+        {
+            if (string.IsNullOrEmpty(expectedKey))
+                return BridgeDeliveryClaim.Replacement;
+            if (claimedKey == null)
+                return terminalRejected ? BridgeDeliveryClaim.Replacement : BridgeDeliveryClaim.IdentityUnavailable;
+            if (string.Equals(claimedKey, expectedKey, StringComparison.Ordinal))
+                return BridgeDeliveryClaim.PresentedMatch;
+            return BridgeDeliveryClaim.Replacement;
+        }
+
         public static BridgePresentedOccupant ClassifyPresentedOccupant(bool mailboxExists, string currentKey, bool terminalRejected, string expectedKey)
         {
             if (!mailboxExists)
