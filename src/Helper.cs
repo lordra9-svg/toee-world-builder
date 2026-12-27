@@ -1116,6 +1116,7 @@ namespace ToEE_World_Builder
                 using (System.Threading.Mutex allocatorLock = new System.Threading.Mutex(false, "ToEE World Builder SARC Allocator"))
                 {
                     bool lockTaken = false;
+                    ArrayList mirrorGuards = new ArrayList();
                     try
                     {
                         try { lockTaken = allocatorLock.WaitOne(10000, false); }
@@ -1127,9 +1128,13 @@ namespace ToEE_World_Builder
                         // roll back the same allocation history.
                         string allocatorPath = string.IsNullOrEmpty(SarcAllocatorPath) ? "ToEE World Builder.sar" : SarcAllocatorPath;
                         UInt32 sa_mem_index = SarcAllocator.ReadAllocatorValue(allocatorPath);
-                        ArrayList registeredMirrors = SarcAllocator.ReadMirrorRegistry(SarcAllocator.GetMirrorRegistryPath(allocatorPath));
+                        ArrayList registeredMirrors = SarcAllocator.FilterRegistryMirrorPaths(SarcAllocator.ReadMirrorRegistry(SarcAllocator.GetMirrorRegistryPath(allocatorPath)), allocatorPath);
                         ArrayList activeMirrors = SarcAllocator.MergeMirrorPaths(SarcMirrorPaths, registeredMirrors, allocatorPath);
                         SarcMirrorPaths = activeMirrors;
+                        // Open share-deny-write guards for every existing mirror
+                        // before validation and hold them through replacement so an
+                        // older editor cannot advance a mirror in between.
+                        Hashtable guardedMirrors = new Hashtable(StringComparer.OrdinalIgnoreCase);
                         foreach (object entry in activeMirrors)
                         {
                             string mirrorPath = (string)entry;
@@ -1137,13 +1142,25 @@ namespace ToEE_World_Builder
                             bool mirrorExists = SarcAllocator.ProbeFileExists(mirrorPath, out mirrorProbeError);
                             if (mirrorProbeError != null)
                                 throw new IOException("Could not inspect the SARC allocator mirror at '" + mirrorPath + "': " + mirrorProbeError);
-                            if (mirrorExists)
-                            {
-                                UInt32 mirrorValue = SarcAllocator.ReadAllocatorValue(mirrorPath);
-                                SarcMirrorSyncState mirrorState = SarcAllocator.ClassifyMirrorState(SarcMirrorValidatedValues, mirrorPath, sa_mem_index, mirrorValue);
-                                if (mirrorState == SarcMirrorSyncState.Divergent)
-                                    throw new IOException("The SARC allocator mirror at '" + mirrorPath + "' has SARC=" + mirrorValue.ToString() + " but the active allocator at '" + allocatorPath + "' has SARC=" + sa_mem_index.ToString() + "; the mirror changed independently of the active allocation history, refusing to allocate.");
-                            }
+                            if (!mirrorExists)
+                                continue;
+                            FileStream mirrorGuard = SarcAllocator.OpenMirrorReadGuard(mirrorPath);
+                            mirrorGuards.Add(mirrorGuard);
+                            guardedMirrors[mirrorPath] = mirrorGuard;
+                        }
+                        foreach (object entry in activeMirrors)
+                        {
+                            string mirrorPath = (string)entry;
+                            if (!guardedMirrors.ContainsKey(mirrorPath))
+                                continue;
+                            UInt32 mirrorValue = SarcAllocator.ReadAllocatorValue(mirrorPath);
+                            SarcMirrorSyncState mirrorState = SarcAllocator.ClassifyMirrorState(SarcMirrorValidatedValues, mirrorPath, sa_mem_index, mirrorValue);
+                            if (mirrorState == SarcMirrorSyncState.Divergent)
+                                throw new IOException("The SARC allocator mirror at '" + mirrorPath + "' has SARC=" + mirrorValue.ToString() + " but the active allocator at '" + allocatorPath + "' has SARC=" + sa_mem_index.ToString() + "; the mirror changed independently of the active allocation history, refusing to allocate.");
+                            // Record the accepted value before the allocator advances so a
+                            // failed mirror write can be recovered as a validated stale
+                            // snapshot on the next allocation instead of looking divergent.
+                            SarcAllocator.RecordValidatedMirrorValue(SarcMirrorValidatedValues, mirrorPath, mirrorValue);
                         }
                         UInt32 sa_mem_indexA = SarcAllocator.NextIndex(sa_mem_index, NewRandom().Next(5, 8));
                         string sarcContent = "// FOR THE SAKE OF YOUR OWN SANITY, DO **NOT** MODIFY THIS FILE!!!" + Environment.NewLine +
@@ -1157,12 +1174,17 @@ namespace ToEE_World_Builder
                             string mirrorPath = (string)entry;
                             string mirrorTemp = GetSiblingTempPath(mirrorPath, ".tmp");
                             SarcAllocator.WriteMirrorAllocatorFile(mirrorPath, sarcContent, mirrorTemp);
-                            SarcMirrorValidatedValues[mirrorPath] = sa_mem_indexA;
+                            SarcAllocator.RecordValidatedMirrorValue(SarcMirrorValidatedValues, mirrorPath, sa_mem_indexA);
                         }
                         return sa_mem_index;
                     }
                     finally
                     {
+                        foreach (object guardEntry in mirrorGuards)
+                        {
+                            try { ((FileStream)guardEntry).Close(); }
+                            catch (Exception) { }
+                        }
                         if (lockTaken)
                             allocatorLock.ReleaseMutex();
                     }

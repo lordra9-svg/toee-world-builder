@@ -12798,7 +12798,7 @@ namespace ToEE_World_Builder
 						bool launchDiffers = !string.Equals(launchFull, appFull, StringComparison.OrdinalIgnoreCase);
 						string appSarcFull = Path.GetFullPath(appSarc);
 						string registryPath = SarcAllocator.GetMirrorRegistryPath(appSarc);
-						ArrayList registryMirrors = SarcAllocator.ReadMirrorRegistry(registryPath);
+						ArrayList registryMirrors = SarcAllocator.FilterRegistryMirrorPaths(SarcAllocator.ReadMirrorRegistry(registryPath), appSarc);
 						Hashtable candidateSeen = new Hashtable(StringComparer.OrdinalIgnoreCase);
 						candidateSeen[appSarcFull] = true;
 						ArrayList candidateMirrors = new ArrayList();
@@ -12988,15 +12988,25 @@ namespace ToEE_World_Builder
 						}
 						if (allocatorConflict && pendingConflictChoice != DialogResult.None)
 						{
-							if (pendingConflictChoice == DialogResult.Yes)
+							// Keep the differing mirror from advancing between snapshot
+							// validation and the adopt/synchronize write so an older editor
+							// that ignores the allocator mutex cannot mix history.
+							using (FileStream conflictMirrorGuard = SarcAllocator.OpenMirrorReadGuard(conflictMirrorPath))
 							{
-								string appTemp = Helper.GetSiblingTempPath(appSarc, ".tmp");
-								SarcAllocator.WriteAllocatorFile(appSarc, conflictMirrorText, appTemp, SarcAllocator.GetBackupPath(appSarc), null);
-							}
-							else
-							{
-								string mirrorTemp = Helper.GetSiblingTempPath(conflictMirrorPath, ".tmp");
-								SarcAllocator.SynchronizeAllocatorMirror(conflictMirrorPath, conflictMirrorText, appText, mirrorTemp);
+								string guardedMirrorText = File.ReadAllText(conflictMirrorPath);
+								if (!string.Equals(guardedMirrorText, conflictMirrorText, StringComparison.Ordinal)
+									|| !string.Equals(guardedMirrorText, pendingMirrorSnapshot, StringComparison.Ordinal))
+									throw new IOException("The SARC allocator mirror at '" + conflictMirrorPath + "' changed while the conflict decision was pending; startup will stop to avoid mixing allocation histories.");
+								if (pendingConflictChoice == DialogResult.Yes)
+								{
+									string appTemp = Helper.GetSiblingTempPath(appSarc, ".tmp");
+									SarcAllocator.WriteAllocatorFile(appSarc, guardedMirrorText, appTemp, SarcAllocator.GetBackupPath(appSarc), null);
+								}
+								else
+								{
+									string mirrorTemp = Helper.GetSiblingTempPath(conflictMirrorPath, ".tmp");
+									SarcAllocator.SynchronizeAllocatorMirror(conflictMirrorPath, guardedMirrorText, appText, mirrorTemp);
+								}
 							}
 							pendingConflictChoice = DialogResult.None;
 							pendingMirrorPath = null;

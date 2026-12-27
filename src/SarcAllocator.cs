@@ -46,6 +46,19 @@ namespace ToEE_World_Builder
             return ClassifyMirrorValue(authoritativeValue, mirrorValue, hasValidatedSnapshot, validatedMirrorValue);
         }
 
+        // Records an accepted mirror value under its normalized full path so a
+        // later partial mirror write can be recognized as a validated stale
+        // snapshot instead of an independent divergence.
+        public static void RecordValidatedMirrorValue(Hashtable validatedValues, string mirrorPath, uint value)
+        {
+            if (validatedValues == null)
+                return;
+            string normalizedPath = NormalizeMirrorPath(mirrorPath);
+            if (normalizedPath == null)
+                return;
+            validatedValues[normalizedPath] = value;
+        }
+
         private static string NormalizeMirrorPath(string path)
         {
             if (string.IsNullOrEmpty(path))
@@ -57,7 +70,84 @@ namespace ToEE_World_Builder
             catch (Exception) { return trimmed; }
         }
 
-        private static void AddMirrorPaths(ArrayList destination, Hashtable seen, ArrayList paths)
+        private static bool HasAllocatorMirrorFileName(string normalizedPath, string normalizedAllocatorPath)
+        {
+            if (normalizedPath == null || normalizedAllocatorPath == null)
+                return false;
+            string mirrorName = Path.GetFileName(normalizedPath);
+            string allocatorName = Path.GetFileName(normalizedAllocatorPath);
+            if (mirrorName.Length == 0 || allocatorName.Length == 0)
+                return false;
+            return string.Equals(mirrorName, allocatorName, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // Restricts registry-sourced mirrors to the allocator filename inside
+        // a World Builder install/launch directory (identified by its
+        // executable). Existing targets must also parse as a valid allocator
+        // file. This keeps a tampered registry from selecting arbitrary
+        // filesystem locations or creating arbitrary absent destinations.
+        public static bool IsApprovedRegistryMirrorPath(string mirrorPath, string allocatorPath)
+        {
+            string mirrorFullPath = NormalizeMirrorPath(mirrorPath);
+            string allocatorFullPath = NormalizeMirrorPath(allocatorPath);
+            if (mirrorFullPath == null || allocatorFullPath == null)
+                return false;
+            if (string.Equals(mirrorFullPath, allocatorFullPath, StringComparison.OrdinalIgnoreCase))
+                return false;
+            if (!HasAllocatorMirrorFileName(mirrorFullPath, allocatorFullPath))
+                return false;
+            string directory = Path.GetDirectoryName(mirrorFullPath);
+            if (string.IsNullOrEmpty(directory))
+                return false;
+            string executableName = Path.GetFileNameWithoutExtension(Path.GetFileName(allocatorFullPath)) + ".exe";
+            if (executableName.Length <= 4)
+                return false;
+            try
+            {
+                if (!File.Exists(Path.Combine(directory, executableName)))
+                    return false;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+            string mirrorProbeError;
+            bool mirrorExists = ProbeFileExists(mirrorFullPath, out mirrorProbeError);
+            if (mirrorProbeError != null)
+                return false;
+            if (!mirrorExists)
+                return true;
+            try
+            {
+                ReadAllocatorValue(mirrorFullPath);
+                return true;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        public static ArrayList FilterRegistryMirrorPaths(ArrayList registeredPaths, string allocatorPath)
+        {
+            ArrayList approved = new ArrayList();
+            Hashtable seen = new Hashtable(StringComparer.OrdinalIgnoreCase);
+            if (registeredPaths == null)
+                return approved;
+            foreach (object entry in registeredPaths)
+            {
+                string normalizedPath = NormalizeMirrorPath(entry as string);
+                if (normalizedPath == null || seen.ContainsKey(normalizedPath))
+                    continue;
+                if (!IsApprovedRegistryMirrorPath(normalizedPath, allocatorPath))
+                    continue;
+                seen[normalizedPath] = true;
+                approved.Add(normalizedPath);
+            }
+            return approved;
+        }
+
+        private static void AddMirrorPaths(ArrayList destination, Hashtable seen, ArrayList paths, string allocatorFullPath, bool restrictToApprovedRegistry)
         {
             if (paths == null)
                 return;
@@ -66,7 +156,11 @@ namespace ToEE_World_Builder
                 string normalizedPath = NormalizeMirrorPath(entry as string);
                 if (normalizedPath == null)
                     continue;
+                if (!HasAllocatorMirrorFileName(normalizedPath, allocatorFullPath))
+                    continue;
                 if (seen.ContainsKey(normalizedPath))
+                    continue;
+                if (restrictToApprovedRegistry && !IsApprovedRegistryMirrorPath(normalizedPath, allocatorFullPath))
                     continue;
                 seen[normalizedPath] = true;
                 destination.Add(normalizedPath);
@@ -77,6 +171,7 @@ namespace ToEE_World_Builder
         // mirrors, normalizing full paths, excluding the authoritative
         // allocator path and deduplicating case-insensitively in a
         // deterministic order (cached entries first, then registered).
+        // Registered entries must also pass the registry destination check.
         public static ArrayList MergeMirrorPaths(ArrayList cachedPaths, ArrayList registeredPaths, string allocatorPath)
         {
             ArrayList merged = new ArrayList();
@@ -84,8 +179,8 @@ namespace ToEE_World_Builder
             string allocatorFullPath = NormalizeMirrorPath(allocatorPath);
             if (allocatorFullPath != null)
                 seen[allocatorFullPath] = true;
-            AddMirrorPaths(merged, seen, cachedPaths);
-            AddMirrorPaths(merged, seen, registeredPaths);
+            AddMirrorPaths(merged, seen, cachedPaths, allocatorFullPath, false);
+            AddMirrorPaths(merged, seen, registeredPaths, allocatorFullPath, true);
             return merged;
         }
 
@@ -474,24 +569,51 @@ namespace ToEE_World_Builder
             }
         }
 
+        // Opens a share-deny-write read handle on an existing mirror. Holding
+        // it from validation through atomic replacement blocks an older editor
+        // that does not use the allocator mutex from advancing the mirror after
+        // validation. FileShare.Read | Delete blocks write opens while still
+        // allowing our own File.Replace.
+        public static FileStream OpenMirrorReadGuard(string mirrorPath)
+        {
+            if (string.IsNullOrEmpty(mirrorPath))
+                throw new IOException("The SARC allocator mirror path is empty.");
+            try
+            {
+                return new FileStream(mirrorPath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            }
+            catch (Exception ex)
+            {
+                throw new IOException("Could not inspect the SARC allocator mirror at '" + mirrorPath + "': " + ex.Message, ex);
+            }
+        }
+
         // Updates the launch-directory mirror only when it still holds the
         // expected snapshot, so a concurrent change cannot be overwritten.
         public static void SynchronizeAllocatorMirror(string mirrorPath, string expectedContent, string content, string tempPath)
         {
             if (string.IsNullOrEmpty(mirrorPath))
                 throw new IOException("The SARC allocator mirror path is empty.");
-            string current;
+            FileStream mirrorLock = OpenMirrorReadGuard(mirrorPath);
             try
             {
-                current = File.ReadAllText(mirrorPath);
+                string current;
+                try
+                {
+                    current = File.ReadAllText(mirrorPath);
+                }
+                catch (Exception ex)
+                {
+                    throw new IOException("Could not inspect the SARC allocator mirror at '" + mirrorPath + "': " + ex.Message, ex);
+                }
+                if (!string.Equals(current, expectedContent, StringComparison.Ordinal))
+                    throw new IOException("The SARC allocator mirror at '" + mirrorPath + "' changed while the conflict decision was pending; startup will stop to avoid mixing allocation histories.");
+                WriteMirrorAllocatorFile(mirrorPath, content, tempPath);
             }
-            catch (Exception ex)
+            finally
             {
-                throw new IOException("Could not inspect the SARC allocator mirror at '" + mirrorPath + "': " + ex.Message, ex);
+                mirrorLock.Close();
             }
-            if (!string.Equals(current, expectedContent, StringComparison.Ordinal))
-                throw new IOException("The SARC allocator mirror at '" + mirrorPath + "' changed while the conflict decision was pending; startup will stop to avoid mixing allocation histories.");
-            WriteMirrorAllocatorFile(mirrorPath, content, tempPath);
         }
     }
 }

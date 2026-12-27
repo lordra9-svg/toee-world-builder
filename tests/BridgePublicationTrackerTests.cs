@@ -416,36 +416,197 @@ public static class BridgePublicationTrackerTests
     private static void TestMergeMirrorPaths()
     {
         string dir = Path.Combine(Path.GetTempPath(), "wb-mirror-merge-" + Guid.NewGuid().ToString("N"));
-        string allocatorPath = Path.Combine(dir, "ToEE World Builder.sar");
-        string mirrorA = Path.Combine(dir, "A.sar");
-        string mirrorB = Path.Combine(dir, "b.sar");
-        string mirrorC = Path.Combine(dir, "C.sar");
-        string expectedA = Path.GetFullPath(mirrorA);
-        string expectedB = Path.GetFullPath(mirrorB);
-        string expectedC = Path.GetFullPath(mirrorC);
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string installDir = Path.Combine(dir, "install");
+            string dirA = Path.Combine(dir, "a");
+            string dirB = Path.Combine(dir, "b");
+            string dirC = Path.Combine(dir, "c");
+            string dirEvil = Path.Combine(dir, "evil");
+            Directory.CreateDirectory(installDir);
+            Directory.CreateDirectory(dirA);
+            Directory.CreateDirectory(dirB);
+            Directory.CreateDirectory(dirC);
+            Directory.CreateDirectory(dirEvil);
+            File.WriteAllText(Path.Combine(dirB, "ToEE World Builder.exe"), "");
+            File.WriteAllText(Path.Combine(dirC, "ToEE World Builder.exe"), "");
+            string allocatorPath = Path.Combine(installDir, "ToEE World Builder.sar");
+            string mirrorA = Path.Combine(dirA, "ToEE World Builder.sar");
+            string mirrorB = Path.Combine(dirB, "ToEE World Builder.sar");
+            string mirrorC = Path.Combine(dirC, "ToEE World Builder.sar");
+            string evilMirror = Path.Combine(dirEvil, "ToEE World Builder.sar");
+            string wrongNamedMirror = Path.Combine(dirC, "other.sar");
+            string expectedA = Path.GetFullPath(mirrorA);
+            string expectedB = Path.GetFullPath(mirrorB);
+            string expectedC = Path.GetFullPath(mirrorC);
 
-        ArrayList cached = new ArrayList();
-        cached.Add("  " + mirrorA + "  ");
-        cached.Add(allocatorPath);
-        cached.Add(mirrorB);
-        cached.Add(mirrorA.ToUpperInvariant());
+            ArrayList cached = new ArrayList();
+            cached.Add("  " + mirrorA + "  ");
+            cached.Add(allocatorPath);
+            cached.Add(mirrorB);
+            cached.Add(mirrorA.ToUpperInvariant());
 
-        ArrayList registered = new ArrayList();
-        registered.Add(mirrorB.ToUpperInvariant());
-        registered.Add(mirrorC);
-        registered.Add(allocatorPath);
-        registered.Add("");
-        registered.Add(null);
+            ArrayList registered = new ArrayList();
+            registered.Add(Path.Combine(dirB, "TOEE WORLD BUILDER.SAR"));
+            registered.Add(mirrorC);
+            registered.Add(allocatorPath);
+            registered.Add(evilMirror);
+            registered.Add(wrongNamedMirror);
+            registered.Add("");
+            registered.Add(null);
 
-        ArrayList merged = SarcAllocator.MergeMirrorPaths(cached, registered, allocatorPath);
-        Assert(merged.Count == 3, "merge should exclude allocator and duplicates");
-        Assert((string)merged[0] == expectedA, "merge should preserve cached order with normalized full paths");
-        Assert((string)merged[1] == expectedB, "merge should dedupe case-insensitively");
-        Assert((string)merged[2] == expectedC, "merge should append newly registered mirrors deterministically");
-        Assert(SarcAllocator.MergeMirrorPaths(null, null, allocatorPath).Count == 0,
-            "merging null lists should be empty");
-        Assert(SarcAllocator.MergeMirrorPaths(registered, cached, allocatorPath).Count == 3,
-            "merge should produce the same active set regardless of source order");
+            ArrayList merged = SarcAllocator.MergeMirrorPaths(cached, registered, allocatorPath);
+            Assert(merged.Count == 3, "merge should exclude allocator, duplicates and unapproved registered mirrors, got " + merged.Count);
+            Assert((string)merged[0] == expectedA, "merge should preserve cached order with normalized full paths");
+            Assert((string)merged[1] == expectedB, "merge should dedupe case-insensitively");
+            Assert((string)merged[2] == expectedC, "merge should append newly registered mirrors deterministically");
+            Assert(SarcAllocator.MergeMirrorPaths(null, null, allocatorPath).Count == 0,
+                "merging null lists should be empty");
+            Assert(SarcAllocator.MergeMirrorPaths(registered, cached, allocatorPath).Count == 3,
+                "merge should produce the same active set regardless of source order");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch (Exception) { }
+        }
+    }
+
+    private static void TestRegistryMirrorPathApproval()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "wb-mirror-approval-" + Guid.NewGuid().ToString("N"));
+        string installDir = Path.Combine(dir, "install");
+        string launchDir = Path.Combine(dir, "launch");
+        string copyDir = Path.Combine(dir, "copy");
+        string invalidDir = Path.Combine(dir, "invalid");
+        string evilDir = Path.Combine(dir, "evil");
+        string existingNoExeDir = Path.Combine(dir, "existing-no-exe");
+        Directory.CreateDirectory(installDir);
+        Directory.CreateDirectory(launchDir);
+        Directory.CreateDirectory(copyDir);
+        Directory.CreateDirectory(invalidDir);
+        Directory.CreateDirectory(evilDir);
+        Directory.CreateDirectory(existingNoExeDir);
+        try
+        {
+            string allocatorPath = Path.Combine(installDir, "ToEE World Builder.sar");
+            File.WriteAllText(allocatorPath, "SARC=6000" + Environment.NewLine + "[END INTERNAL PATCH]" + Environment.NewLine);
+            File.WriteAllText(Path.Combine(launchDir, "ToEE World Builder.exe"), "");
+            File.WriteAllText(Path.Combine(copyDir, "ToEE World Builder.exe"), "");
+            File.WriteAllText(Path.Combine(invalidDir, "ToEE World Builder.exe"), "");
+            string launchMirror = Path.Combine(launchDir, "ToEE World Builder.sar");
+            string copyMirror = Path.Combine(copyDir, "ToEE World Builder.sar");
+            File.WriteAllText(copyMirror, "SARC=6000" + Environment.NewLine + "[END INTERNAL PATCH]" + Environment.NewLine);
+            string existingNoExeMirror = Path.Combine(existingNoExeDir, "ToEE World Builder.sar");
+            File.WriteAllText(existingNoExeMirror, "SARC=6000" + Environment.NewLine + "[END INTERNAL PATCH]" + Environment.NewLine);
+            string invalidMirror = Path.Combine(invalidDir, "ToEE World Builder.sar");
+            File.WriteAllText(invalidMirror, "not a valid allocator");
+            string wrongName = Path.Combine(launchDir, "other.sar");
+            string evilMirror = Path.Combine(evilDir, "ToEE World Builder.sar");
+
+            Assert(SarcAllocator.IsApprovedRegistryMirrorPath(launchMirror, allocatorPath),
+                "absent mirror in a World Builder launch directory should be approved for recreation");
+            Assert(SarcAllocator.IsApprovedRegistryMirrorPath(copyMirror, allocatorPath),
+                "existing valid mirror copy in a World Builder directory should remain approved");
+            Assert(!SarcAllocator.IsApprovedRegistryMirrorPath(evilMirror, allocatorPath),
+                "absent mirror in an arbitrary directory must not be approved");
+            Assert(!SarcAllocator.IsApprovedRegistryMirrorPath(existingNoExeMirror, allocatorPath),
+                "existing valid allocator file outside a World Builder directory must be rejected");
+            Assert(!SarcAllocator.IsApprovedRegistryMirrorPath(wrongName, allocatorPath),
+                "registry mirror with a different filename must be rejected");
+            Assert(!SarcAllocator.IsApprovedRegistryMirrorPath(invalidMirror, allocatorPath),
+                "existing invalid registry target must be rejected even in an approved directory");
+            Assert(!SarcAllocator.IsApprovedRegistryMirrorPath(allocatorPath, allocatorPath),
+                "authoritative allocator path must not be a registry mirror");
+
+            ArrayList registry = new ArrayList();
+            registry.Add(evilMirror);
+            registry.Add(launchMirror);
+            registry.Add(copyMirror);
+            registry.Add(existingNoExeMirror);
+            registry.Add(wrongName);
+            registry.Add(invalidMirror);
+            registry.Add(allocatorPath);
+            registry.Add(launchMirror.ToUpperInvariant());
+            registry.Add("");
+            registry.Add(null);
+            ArrayList approved = SarcAllocator.FilterRegistryMirrorPaths(registry, allocatorPath);
+            Assert(approved.Count == 2, "registry filter should retain only approved destinations, got " + approved.Count);
+            Assert((string)approved[0] == Path.GetFullPath(launchMirror),
+                "filter should accept the approved launch-directory mirror first");
+            Assert((string)approved[1] == Path.GetFullPath(copyMirror),
+                "filter should accept the existing mirror copy in a World Builder directory");
+            Assert(SarcAllocator.FilterRegistryMirrorPaths(null, allocatorPath).Count == 0,
+                "null registry should filter to an empty list");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch (Exception) { }
+        }
+    }
+
+    private static void TestNewlyRegisteredMirrorSnapshotSurvivesWriteFailure()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "wb-mirror-snapshot-" + Guid.NewGuid().ToString("N"));
+        string installDir = Path.Combine(dir, "install");
+        string launchDir = Path.Combine(dir, "launch");
+        Directory.CreateDirectory(installDir);
+        Directory.CreateDirectory(launchDir);
+        try
+        {
+            string content6000 = "SARC=6000" + Environment.NewLine + "[END INTERNAL PATCH]" + Environment.NewLine;
+            string content6005 = "SARC=6005" + Environment.NewLine + "[END INTERNAL PATCH]" + Environment.NewLine;
+            string content6010 = "SARC=6010" + Environment.NewLine + "[END INTERNAL PATCH]" + Environment.NewLine;
+            string allocatorPath = Path.Combine(installDir, "ToEE World Builder.sar");
+            string newlyRegisteredMirror = Path.Combine(launchDir, "ToEE World Builder.sar");
+            File.WriteAllText(allocatorPath, content6000);
+            File.WriteAllText(newlyRegisteredMirror, content6000);
+            Hashtable validated = new Hashtable(StringComparer.OrdinalIgnoreCase);
+
+            // Both the authoritative allocator and the newly registered mirror
+            // hold 6000 with no prior snapshot: the mirror is accepted.
+            Assert(SarcAllocator.ClassifyMirrorState(validated, newlyRegisteredMirror, SarcAllocator.ReadAllocatorValue(allocatorPath), SarcAllocator.ReadAllocatorValue(newlyRegisteredMirror)) == SarcMirrorSyncState.UpToDate,
+                "newly registered mirror matching authoritative value should be accepted");
+            SarcAllocator.RecordValidatedMirrorValue(validated, newlyRegisteredMirror, 6000);
+
+            // The allocator advances to 6005, then the mirror write fails before
+            // replacement and the mirror still holds 6000.
+            File.WriteAllText(allocatorPath, content6005);
+            bool writeFailed = false;
+            try
+            {
+                SarcAllocator.WriteMirrorAllocatorFile(newlyRegisteredMirror, content6005, Path.Combine(dir, "missing-temp-dir", "mirror.tmp"));
+            }
+            catch (IOException)
+            {
+                writeFailed = true;
+            }
+            Assert(writeFailed, "simulated missing temp directory should fail the mirror write");
+            Assert(File.ReadAllText(newlyRegisteredMirror) == content6000,
+                "failed mirror write must leave the mirror unchanged");
+            Assert(SarcAllocator.ClassifyMirrorState(validated, newlyRegisteredMirror, SarcAllocator.ReadAllocatorValue(allocatorPath), SarcAllocator.ReadAllocatorValue(newlyRegisteredMirror)) == SarcMirrorSyncState.StaleValidated,
+                "unchanged mirror after a failed write should be accepted as validated stale catch-up");
+            Assert(SarcAllocator.ClassifyMirrorState(validated, newlyRegisteredMirror.ToUpperInvariant(), 6005, 6000) == SarcMirrorSyncState.StaleValidated,
+                "recorded snapshot should be keyed by normalized path and looked up case-insensitively");
+
+            // An independently changed mirror is still rejected.
+            File.WriteAllText(newlyRegisteredMirror, content6010);
+            Assert(SarcAllocator.ClassifyMirrorState(validated, newlyRegisteredMirror, 6005, SarcAllocator.ReadAllocatorValue(newlyRegisteredMirror)) == SarcMirrorSyncState.Divergent,
+                "independently changed mirror must still be rejected as divergent");
+
+            // After the next allocation catches up the mirror, the new value is
+            // recorded and a later partial failure recovers the same way.
+            File.WriteAllText(newlyRegisteredMirror, content6005);
+            SarcAllocator.RecordValidatedMirrorValue(validated, newlyRegisteredMirror, 6005);
+            Assert(SarcAllocator.ClassifyMirrorState(validated, newlyRegisteredMirror, SarcAllocator.ReadAllocatorValue(allocatorPath), SarcAllocator.ReadAllocatorValue(newlyRegisteredMirror)) == SarcMirrorSyncState.UpToDate,
+                "caught-up mirror should match the authoritative allocator again");
+            Assert(SarcAllocator.ClassifyMirrorState(validated, newlyRegisteredMirror, 6010, 6005) == SarcMirrorSyncState.StaleValidated,
+                "catch-up write value should become the next stale snapshot");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch (Exception) { }
+        }
     }
 
     private static void TestPerMirrorPartialWriteRecoveryAndDivergence()
@@ -685,6 +846,15 @@ public static class BridgePublicationTrackerTests
             string expected = "SARC=5730" + Environment.NewLine + "[END INTERNAL PATCH]" + Environment.NewLine;
             string replacement = "SARC=5731" + Environment.NewLine + "[END INTERNAL PATCH]" + Environment.NewLine;
             File.WriteAllText(mirror, expected);
+            using (FileStream guard = SarcAllocator.OpenMirrorReadGuard(mirror))
+            {
+                Assert(guard != null, "mirror guard helper should open an existing mirror");
+                Assert(File.ReadAllText(mirror) == expected, "guarded mirror should remain readable");
+            }
+            bool guardThrew = false;
+            try { SarcAllocator.OpenMirrorReadGuard(Path.Combine(dir, "missing-guard.sar")); }
+            catch (IOException) { guardThrew = true; }
+            Assert(guardThrew, "mirror guard helper should fail closed when the mirror is missing");
             SarcAllocator.SynchronizeAllocatorMirror(mirror, expected, replacement, temp);
             Assert(File.ReadAllText(mirror) == replacement, "matching snapshot should update mirror");
             Assert(!File.Exists(temp), "sync temp should be consumed");
@@ -888,7 +1058,9 @@ public static class BridgePublicationTrackerTests
         TestAllocatorBackupRestoredAfterReplaceFailure();
         TestDefaultAllocatorCreationWaitsForMutexAndRecoversBackup();
         TestMergeMirrorPaths();
+        TestRegistryMirrorPathApproval();
         TestPerMirrorPartialWriteRecoveryAndDivergence();
+        TestNewlyRegisteredMirrorSnapshotSurvivesWriteFailure();
         TestClassifyMirrorValue();
         TestDefaultAllocatorValidationRejectsMalformedExistingTarget();
         Console.WriteLine("BridgePublicationTracker tests passed");
