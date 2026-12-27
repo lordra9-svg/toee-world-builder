@@ -1,5 +1,4 @@
 using System;
-using System.Globalization;
 using System.IO;
 using System.Threading;
 
@@ -9,74 +8,29 @@ namespace ToEE_World_Builder
 
     public delegate bool SarcAllocatorFileValidator(string path, out string validationError);
 
+    public enum SarcMirrorSyncState
+    {
+        UpToDate,
+        StaleValidated,
+        Divergent
+    }
+
     public static class SarcAllocator
     {
         public const uint WrapThreshold = 0x1BFF;
         public const uint WrapValue = 0x1661;
         public const string MutexName = "ToEE World Builder SARC Allocator";
 
-        public static string FormatConflictAcknowledgment(string installDirectory, string launchText, string installText)
+        // Classifies the mirror against the authoritative allocator. A mirror
+        // holding the last validated value is stale rather than divergent and
+        // may be caught up by the next allocator write.
+        public static SarcMirrorSyncState ClassifyMirrorValue(uint authoritativeValue, uint mirrorValue, bool hasValidatedSnapshot, uint validatedMirrorValue)
         {
-            string directory = installDirectory ?? "";
-            string launch = launchText ?? "";
-            string install = installText ?? "";
-            return "v2\n"
-                + directory.Length.ToString(CultureInfo.InvariantCulture) + ":" + directory + "\n"
-                + launch.Length.ToString(CultureInfo.InvariantCulture) + ":" + launch + "\n"
-                + install.Length.ToString(CultureInfo.InvariantCulture) + ":" + install;
-        }
-
-        private static bool TryReadAcknowledgmentField(string text, ref int offset, out string value)
-        {
-            value = null;
-            int colon = text.IndexOf(':', offset);
-            if (colon <= offset)
-                return false;
-            int length;
-            if (!int.TryParse(text.Substring(offset, colon - offset), NumberStyles.None, CultureInfo.InvariantCulture, out length) || length < 0)
-                return false;
-            int start = colon + 1;
-            if (length > text.Length - start)
-                return false;
-            value = text.Substring(start, length);
-            offset = start + length;
-            return true;
-        }
-
-        private static bool TryParseConflictAcknowledgment(string acknowledgmentText, out string installDirectory, out string launchText, out string installText)
-        {
-            installDirectory = null;
-            launchText = null;
-            installText = null;
-            const string prefix = "v2\n";
-            if (string.IsNullOrEmpty(acknowledgmentText) || !acknowledgmentText.StartsWith(prefix, StringComparison.Ordinal))
-                return false;
-            int offset = prefix.Length;
-            if (!TryReadAcknowledgmentField(acknowledgmentText, ref offset, out installDirectory))
-                return false;
-            if (offset >= acknowledgmentText.Length || acknowledgmentText[offset] != '\n')
-                return false;
-            offset++;
-            if (!TryReadAcknowledgmentField(acknowledgmentText, ref offset, out launchText))
-                return false;
-            if (offset >= acknowledgmentText.Length || acknowledgmentText[offset] != '\n')
-                return false;
-            offset++;
-            if (!TryReadAcknowledgmentField(acknowledgmentText, ref offset, out installText))
-                return false;
-            return offset == acknowledgmentText.Length;
-        }
-
-        public static bool IsConflictAcknowledged(string acknowledgmentText, string installDirectory, string launchText, string installText)
-        {
-            string parsedDirectory;
-            string parsedLaunch;
-            string parsedInstall;
-            if (!TryParseConflictAcknowledgment(acknowledgmentText, out parsedDirectory, out parsedLaunch, out parsedInstall))
-                return false;
-            return string.Equals(parsedDirectory, installDirectory ?? "", StringComparison.Ordinal)
-                && string.Equals(parsedLaunch, launchText ?? "", StringComparison.Ordinal)
-                && string.Equals(parsedInstall, installText ?? "", StringComparison.Ordinal);
+            if (mirrorValue == authoritativeValue)
+                return SarcMirrorSyncState.UpToDate;
+            if (hasValidatedSnapshot && mirrorValue == validatedMirrorValue)
+                return SarcMirrorSyncState.StaleValidated;
+            return SarcMirrorSyncState.Divergent;
         }
 
         public static string SelectAuthoritativePath(string installPath, string launchPath, bool installValid)

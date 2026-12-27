@@ -385,26 +385,18 @@ public static class BridgePublicationTrackerTests
         }
     }
 
-    private static void TestConflictAcknowledgmentTracksInstallHistory()
+    private static void TestClassifyMirrorValue()
     {
-        string ack = SarcAllocator.FormatConflictAcknowledgment("C:\\app", "SARC=5730", "SARC=5731");
-        Assert(SarcAllocator.IsConflictAcknowledged(ack, "C:\\app", "SARC=5730", "SARC=5731"),
-            "acknowledgment should match the exact approved install history");
-        Assert(!SarcAllocator.IsConflictAcknowledged(ack, "C:\\app", "SARC=5730", "SARC=5732"),
-            "a new valid install allocator must prompt again even when launch text is unchanged");
-        Assert(!SarcAllocator.IsConflictAcknowledged(ack, "C:\\other", "SARC=5730", "SARC=5731"),
-            "a different install directory must not reuse the acknowledgment");
-        string legacyAck = "C:\\app" + "\n" + "SARC=5730";
-        Assert(!SarcAllocator.IsConflictAcknowledged(legacyAck, "C:\\app", "SARC=5730", "SARC=5731"),
-            "a legacy acknowledgment without install history must not suppress the comparison");
-        string newlineA = "SARC=5730\n[END INTERNAL PATCH]\n";
-        string newlineB = "SARC=5731\n";
-        string newlineC = "SARC=5732\n[END INTERNAL PATCH]\n";
-        string newlineAck = SarcAllocator.FormatConflictAcknowledgment("C:\\app", newlineA, newlineB + "\n" + newlineC);
-        Assert(SarcAllocator.IsConflictAcknowledged(newlineAck, "C:\\app", newlineA, newlineB + "\n" + newlineC),
-            "length-prefixed acknowledgment should match its exact allocator texts");
-        Assert(!SarcAllocator.IsConflictAcknowledged(newlineAck, "C:\\app", newlineA + "\n" + newlineB, newlineC),
-            "newline boundaries inside allocator texts must not let a different pair reuse the acknowledgment");
+        Assert(SarcAllocator.ClassifyMirrorValue(5730, 5730, false, 0) == SarcMirrorSyncState.UpToDate,
+            "matching mirror value should be up to date");
+        Assert(SarcAllocator.ClassifyMirrorValue(5730, 5730, true, 5731) == SarcMirrorSyncState.UpToDate,
+            "matching mirror value should be up to date regardless of snapshot");
+        Assert(SarcAllocator.ClassifyMirrorValue(5731, 5730, true, 5730) == SarcMirrorSyncState.StaleValidated,
+            "validated stale mirror should allow catch-up after the authoritative allocator advanced");
+        Assert(SarcAllocator.ClassifyMirrorValue(5731, 5732, true, 5730) == SarcMirrorSyncState.Divergent,
+            "mirror value differing from authoritative and snapshot must be divergent");
+        Assert(SarcAllocator.ClassifyMirrorValue(5731, 5730, false, 5730) == SarcMirrorSyncState.Divergent,
+            "mirror value without validated snapshot must be divergent");
     }
 
     private static void TestPresentedOccupantIdentityFailureStaysPresented()
@@ -640,7 +632,7 @@ public static class BridgePublicationTrackerTests
         TestUnverifiedDeliveryClaimCorrelatesWithBackup();
         TestAllocatorBackupRestoredAfterReplaceFailure();
         TestDefaultAllocatorCreationWaitsForMutexAndRecoversBackup();
-        TestConflictAcknowledgmentTracksInstallHistory();
+        TestClassifyMirrorValue();
         TestDefaultAllocatorValidationRejectsMalformedExistingTarget();
         Console.WriteLine("BridgePublicationTracker tests passed");
         return 0;

@@ -96,11 +96,20 @@ namespace ToEE_World_Builder
         public static BridgeMailboxCoordinator BridgeMailbox = new BridgeMailboxCoordinator();
         public static string SarcAllocatorPath = "ToEE World Builder.sar";
         public static string SarcMirrorPath = null;
+        private static bool SarcMirrorValidated = false;
+        private static uint SarcMirrorValidatedValue = 0;
         private static ArrayList ReclaimedBridgeClaims = new ArrayList();
         private static ArrayList ReplacementBridgeClaims = new ArrayList();
         private static ArrayList InvalidBridgeClaims = new ArrayList();
         private static Hashtable UnclassifiedBridgeClaims = new Hashtable(StringComparer.Ordinal);
         private static long BridgeDocumentGenerationCounter = 0;
+
+        public static void SetSarcMirror(string mirrorPath, uint validatedValue)
+        {
+            SarcMirrorPath = mirrorPath;
+            SarcMirrorValidatedValue = validatedValue;
+            SarcMirrorValidated = !string.IsNullOrEmpty(mirrorPath);
+        }
 
         public static long NextBridgeDocumentGeneration()
         {
@@ -1032,8 +1041,9 @@ namespace ToEE_World_Builder
                             if (mirrorExists)
                             {
                                 UInt32 mirrorValue = SarcAllocator.ReadAllocatorValue(mirrorPath);
-                                if (mirrorValue != sa_mem_index)
-                                    throw new IOException("The SARC allocator mirror at '" + mirrorPath + "' has SARC=" + mirrorValue.ToString() + " but the active allocator at '" + allocatorPath + "' has SARC=" + sa_mem_index.ToString() + "; refusing to allocate from divergent allocation histories.");
+                                SarcMirrorSyncState mirrorState = SarcAllocator.ClassifyMirrorValue(sa_mem_index, mirrorValue, SarcMirrorValidated, SarcMirrorValidatedValue);
+                                if (mirrorState == SarcMirrorSyncState.Divergent)
+                                    throw new IOException("The SARC allocator mirror at '" + mirrorPath + "' has SARC=" + mirrorValue.ToString() + " but the active allocator at '" + allocatorPath + "' has SARC=" + sa_mem_index.ToString() + "; the mirror changed independently of the active allocation history, refusing to allocate.");
                             }
                         }
                         UInt32 sa_mem_indexA = SarcAllocator.NextIndex(sa_mem_index, NewRandom().Next(5, 8));
@@ -1047,6 +1057,8 @@ namespace ToEE_World_Builder
                         {
                             string mirrorTemp = GetSiblingTempPath(mirrorPath, ".tmp");
                             SarcAllocator.WriteMirrorAllocatorFile(mirrorPath, sarcContent, mirrorTemp);
+                            SarcMirrorValidatedValue = sa_mem_indexA;
+                            SarcMirrorValidated = true;
                         }
                         return sa_mem_index;
                     }

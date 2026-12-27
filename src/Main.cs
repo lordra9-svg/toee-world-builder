@@ -12758,7 +12758,7 @@ namespace ToEE_World_Builder
 		private static bool EnsureSarcAllocatorAdopted(string launchDir, string appDir)
 		{
 			string launchSarc = launchDir;
-			Helper.SarcMirrorPath = null;
+			Helper.SetSarcMirror(null, 0);
 			DialogResult pendingConflictChoice = DialogResult.None;
 			string pendingLaunchSnapshot = null;
 			string pendingAppSnapshot = null;
@@ -12877,13 +12877,17 @@ namespace ToEE_World_Builder
 							}
 							if (allocatorConflict && pendingConflictChoice != DialogResult.None)
 							{
-								string mirrorTemp = Helper.GetSiblingTempPath(launchSarc, ".tmp");
-								SarcAllocator.SynchronizeAllocatorMirror(launchSarc, launchText, appText, mirrorTemp);
-								Helper.SarcMirrorPath = launchSarc;
-								string ackPath = launchSarc + ".ack";
-								string ackValue = SarcAllocator.FormatConflictAcknowledgment(appFull, launchText, appText);
-								try { File.WriteAllText(ackPath, ackValue); }
-								catch (Exception) { }
+								if (pendingConflictChoice == DialogResult.Yes)
+								{
+									string appTemp = Helper.GetSiblingTempPath(appSarc, ".tmp");
+									SarcAllocator.WriteAllocatorFile(appSarc, launchText, appTemp, SarcAllocator.GetBackupPath(appSarc), null);
+								}
+								else
+								{
+									string mirrorTemp = Helper.GetSiblingTempPath(launchSarc, ".tmp");
+									SarcAllocator.SynchronizeAllocatorMirror(launchSarc, launchText, appText, mirrorTemp);
+								}
+								Helper.SetSarcMirror(launchSarc, SarcAllocator.ReadAllocatorValue(appSarc));
 								pendingConflictChoice = DialogResult.None;
 								pendingLaunchSnapshot = null;
 								pendingAppSnapshot = null;
@@ -12892,32 +12896,35 @@ namespace ToEE_World_Builder
 							}
 							if (allocatorConflict)
 							{
-								string ackPath = launchSarc + ".ack";
-								string ackText = null;
-								try { if (File.Exists(ackPath)) ackText = File.ReadAllText(ackPath); }
-								catch (Exception) { }
-								if (SarcAllocator.IsConflictAcknowledged(ackText, appFull, launchText, appText))
-								{
-									string mirrorTemp = Helper.GetSiblingTempPath(launchSarc, ".tmp");
-									SarcAllocator.SynchronizeAllocatorMirror(launchSarc, launchText, appText, mirrorTemp);
-									Helper.SarcMirrorPath = launchSarc;
-									Helper.SarcAllocatorPath = SarcAllocator.SelectAuthoritativePath(appSarc, launchSarc, true);
-									return true;
-								}
 								pendingLaunchSnapshot = launchText;
 								pendingAppSnapshot = appText;
 								allocatorLock.ReleaseMutex();
 								lockTaken = false;
-								pendingConflictChoice = MessageBox.Show("Two different SARC allocators were found:" + Environment.NewLine + Environment.NewLine + launchSarc + Environment.NewLine + appSarc + Environment.NewLine + Environment.NewLine + "The install-directory allocator is authoritative and will be used; the launch-directory copy will be updated to match the active allocator. Choose OK to continue with the install-directory allocator, or Cancel to stop startup and resolve the files manually.", "SARC allocator conflict", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning);
-								if (pendingConflictChoice != DialogResult.OK)
+								pendingConflictChoice = MessageBox.Show(
+									"Two different SARC allocators were found:" + Environment.NewLine + Environment.NewLine +
+									launchSarc + Environment.NewLine + appSarc + Environment.NewLine + Environment.NewLine +
+									"The files differ and startup must choose which allocation history to keep." + Environment.NewLine + Environment.NewLine +
+									"Yes: adopt the launch-directory allocator and copy it over the install-directory allocator. Choose this when an older rolled-back editor advanced the launch-directory copy that belongs with the saved MOBs." + Environment.NewLine + Environment.NewLine +
+									"No: keep the install-directory allocator and copy it over the launch-directory allocator." + Environment.NewLine + Environment.NewLine +
+									"Cancel: stop startup and leave both allocators unchanged.",
+									"SARC allocator conflict",
+									MessageBoxButtons.YesNoCancel,
+									MessageBoxIcon.Warning,
+									MessageBoxDefaultButton.Button3);
+								if (pendingConflictChoice != DialogResult.Yes && pendingConflictChoice != DialogResult.No)
+								{
+									pendingConflictChoice = DialogResult.None;
+									pendingLaunchSnapshot = null;
+									pendingAppSnapshot = null;
 									return false;
+								}
 								continue;
 							}
 							pendingConflictChoice = DialogResult.None;
 							pendingLaunchSnapshot = null;
 							pendingAppSnapshot = null;
 							if (launchValid)
-								Helper.SarcMirrorPath = launchSarc;
+								Helper.SetSarcMirror(launchSarc, SarcAllocator.ReadAllocatorValue(appSarc));
 							Helper.SarcAllocatorPath = SarcAllocator.SelectAuthoritativePath(appSarc, launchSarc, true);
 							return true;
 						}
@@ -12940,7 +12947,7 @@ namespace ToEE_World_Builder
 							throw new IOException((tempReadFailed ? "Could not read the copied SARC file: " : "The copied SARC file is incomplete: ") + validationError);
 						File.Move(tempPath, appSarc);
 						tempPath = null;
-						Helper.SarcMirrorPath = launchSarc;
+						Helper.SetSarcMirror(launchSarc, SarcAllocator.ReadAllocatorValue(appSarc));
 						Helper.SarcAllocatorPath = SarcAllocator.SelectAuthoritativePath(appSarc, launchSarc, true);
 						return true;
 					}
