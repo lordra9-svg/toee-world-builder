@@ -13405,8 +13405,9 @@ namespace ToEE_World_Builder
 				}
 
 				cfg.Close();
-				CheckOrphanedBridgeClaimsAtStartup();
 			}
+
+			CheckOrphanedBridgeClaimsAtStartup();
 
 			// Memory setup: initialize runtime-critical arrays
 			Helper.HSD_Tiles = Helper.HSD_NewArray();
