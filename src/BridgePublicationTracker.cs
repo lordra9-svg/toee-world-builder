@@ -424,4 +424,52 @@ namespace ToEE_World_Builder
         }
     }
 
+    // Finds pre-existing private Bridge claim files in the mailbox directory.
+    // Returns full paths in deterministic sorted order. A missing directory is
+    // treated as having no claims; inspection errors are reported via error.
+    public static class BridgeClaimRecovery
+    {
+        public static ArrayList FindOrphanedClaimFiles(string mailboxPath, out string error)
+        {
+            ArrayList results = new ArrayList();
+            error = null;
+            if (string.IsNullOrEmpty(mailboxPath))
+            {
+                error = "The Bridge mailbox path is not configured.";
+                return results;
+            }
+            try
+            {
+                string directory = Path.GetDirectoryName(mailboxPath);
+                if (string.IsNullOrEmpty(directory))
+                    directory = ".";
+                string[] files;
+                try
+                {
+                    files = Directory.GetFiles(directory);
+                }
+                catch (DirectoryNotFoundException)
+                {
+                    return results;
+                }
+                for (int i = 0; i < files.Length; i++)
+                {
+                    string path = files[i];
+                    if (string.IsNullOrEmpty(path))
+                        continue;
+                    if (!string.Equals(Path.GetExtension(path), ".claim", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    results.Add(path);
+                }
+                results.Sort(StringComparer.OrdinalIgnoreCase);
+            }
+            catch (Exception ex)
+            {
+                results.Clear();
+                error = ex.Message;
+            }
+            return results;
+        }
+    }
+
 }

@@ -13405,6 +13405,7 @@ namespace ToEE_World_Builder
 				}
 
 				cfg.Close();
+				CheckOrphanedBridgeClaimsAtStartup();
 			}
 
 			// Memory setup: initialize runtime-critical arrays
@@ -25175,6 +25176,47 @@ namespace ToEE_World_Builder
 		#endregion
 
 		#region System Message Queue Processor
+
+		// After current-session Bridge startup cleanup, refuse to silently resume
+		// polling when private claim files from a previous session remain. Those
+		// commands lost their claim-time target binding and queue order on restart.
+		private void CheckOrphanedBridgeClaimsAtStartup()
+		{
+			bool preCheckPolling = INTEROP_POLLING_ENABLED;
+			INTEROP_POLLING_ENABLED = false;
+			while (true)
+			{
+				string scanError;
+				ArrayList orphanedClaims = BridgeClaimRecovery.FindOrphanedClaimFiles(Helper.InteropPath, out scanError);
+				if (scanError != null)
+				{
+					INTEROP_POLLING_ENABLED = false;
+					DialogResult errorChoice = MessageBox.Show("The ToEE-to-WB Bridge directory could not be checked for orphaned private claim files:\n\n" + Helper.InteropPath + "\n\n" + scanError + "\n\nBridge message polling is disabled. Choose Retry to check again. Choose Cancel to continue startup with polling disabled.", "Bridge claim check failed", MessageBoxButtons.RetryCancel, MessageBoxIcon.Warning);
+					if (errorChoice == DialogResult.Retry)
+						continue;
+					INTEROP_POLLING_ENABLED = false;
+					return;
+				}
+				if (orphanedClaims.Count > 0)
+				{
+					INTEROP_POLLING_ENABLED = false;
+					string claimList = "";
+					for (int i = 0; i < orphanedClaims.Count; i++)
+					{
+						if (i > 0)
+							claimList += Environment.NewLine;
+						claimList += (string)orphanedClaims[i];
+					}
+					DialogResult claimChoice = MessageBox.Show("Orphaned private Bridge command claim files were found from a previous session:\n\n" + claimList + "\n\nThese are privately claimed, deferred, or preserved ToEE-to-WB Bridge commands. Their claim-time target binding and queue order did not survive the restart, so they were not applied automatically and must not be returned to the mailbox without verifying their target.\n\nInspect or remove these files manually.\n\nBridge message polling is disabled. Choose Retry to rescan, or Cancel to continue startup with polling disabled.", "Orphaned Bridge commands", MessageBoxButtons.RetryCancel, MessageBoxIcon.Warning);
+					if (claimChoice == DialogResult.Retry)
+						continue;
+					INTEROP_POLLING_ENABLED = false;
+					return;
+				}
+				INTEROP_POLLING_ENABLED = preCheckPolling;
+				return;
+			}
+		}
 
 		private bool INTEROP_POLLING_ENABLED
 		{

@@ -817,8 +817,53 @@ public static class BridgePublicationTrackerTests
         }
     }
 
+
+    private static void TestFindOrphanedClaimFiles()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "wb-claim-scan-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string claimLower = Path.Combine(dir, "a.claim");
+            string claimUpper = Path.Combine(dir, "B.CLAIM");
+            File.WriteAllText(claimLower, "DAYLOC 1 2 3");
+            File.WriteAllText(claimUpper, "PNDLOC 4 5");
+            File.WriteAllText(Path.Combine(dir, "mailbox.lri"), "DAYLOC 9 9 9");
+            File.WriteAllText(Path.Combine(dir, "other.claim.tmp"), "ignore");
+            string subDir = Path.Combine(dir, "sub");
+            Directory.CreateDirectory(subDir);
+            File.WriteAllText(Path.Combine(subDir, "nested.claim"), "ignore");
+            Directory.CreateDirectory(Path.Combine(dir, "dir.claim"));
+
+            string error;
+            ArrayList claims = BridgeClaimRecovery.FindOrphanedClaimFiles(Path.Combine(dir, "mailbox.lri"), out error);
+            Assert(error == null, "valid directory scan should not report an error:" + error);
+            Assert(claims.Count == 2, "scan should find only top-level .claim files, got " + claims.Count);
+            Assert((string)claims[0] == claimLower, "claim files should be sorted deterministically with a.claim first");
+            Assert((string)claims[1] == claimUpper, "claim files should match uppercase .CLAIM extension");
+
+            ArrayList again = BridgeClaimRecovery.FindOrphanedClaimFiles(Path.Combine(dir, "mailbox.lri"), out error);
+            Assert(again.Count == claims.Count && (string)again[0] == (string)claims[0] && (string)again[1] == (string)claims[1],
+                "repeated scans should return the same deterministic order");
+
+            string missingDir = Path.Combine(dir, "missing");
+            ArrayList missing = BridgeClaimRecovery.FindOrphanedClaimFiles(Path.Combine(missingDir, "mailbox.lri"), out error);
+            Assert(error == null, "missing mailbox directory should not report an error");
+            Assert(missing.Count == 0, "missing mailbox directory should have no orphaned claims");
+
+            ArrayList invalid = BridgeClaimRecovery.FindOrphanedClaimFiles(null, out error);
+            Assert(error != null, "missing mailbox path should report an inspection error");
+            Assert(invalid.Count == 0, "failed scan should return an empty list");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch (Exception) { }
+        }
+    }
+
     public static int Main()
     {
+        TestFindOrphanedClaimFiles();
         TestFileIdentityHelper();
         TestMirrorRegistry();
         TestAllocatorAuthoritativePathAndWrap();
