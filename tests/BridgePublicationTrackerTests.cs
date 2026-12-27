@@ -710,8 +710,44 @@ public static class BridgePublicationTrackerTests
         }
     }
 
+    private static void TestFileIdentityHelper()
+    {
+        Assert(Helper.TryReadFileIdentityKey(null) == null, "null path should have no identity");
+        Assert(Helper.TryReadFileIdentityKey("") == null, "empty path should have no identity");
+
+        string dir = Path.Combine(Path.GetTempPath(), "toee-identity-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string missingPath = Path.Combine(dir, "missing.sec");
+            Assert(Helper.TryReadFileIdentityKey(missingPath) == null, "missing file should have no identity");
+
+            string firstPath = Path.Combine(dir, "first.sec");
+            string secondPath = Path.Combine(dir, "second.sec");
+            File.WriteAllText(firstPath, "alpha");
+            File.WriteAllText(secondPath, "beta");
+
+            string first = Helper.TryReadFileIdentityKey(firstPath);
+            if (first != null)
+            {
+                Assert(first.Length > 0, "identity should not be empty");
+                Assert(Helper.TryReadFileIdentityKey(firstPath) == first, "unchanged file should keep the same identity");
+                string second = Helper.TryReadFileIdentityKey(secondPath);
+                Assert(second != null && second != first, "different files should have different identities");
+                File.AppendAllText(firstPath, "more");
+                string changed = Helper.TryReadFileIdentityKey(firstPath);
+                Assert(changed != null && changed != first, "appending bytes should change the identity");
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch (Exception) { }
+        }
+    }
+
     public static int Main()
     {
+        TestFileIdentityHelper();
         TestMirrorRegistry();
         TestAllocatorAuthoritativePathAndWrap();
         TestProbeFileExists();

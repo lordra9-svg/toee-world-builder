@@ -23308,6 +23308,7 @@ namespace ToEE_World_Builder
 			public bool HadOriginal;
 			public bool Committed;
 			public string CommittedHash;
+			public string CommittedIdentity;
 			public string BackupPath;
 			public bool RolledBack;
 			public string RollbackError;
@@ -23329,12 +23330,12 @@ namespace ToEE_World_Builder
 			}
 		}
 
-		private static bool FileMatchesHash(string path, string expectedHash)
+		private static bool FileMatchesIdentity(string path, string expectedIdentity)
 		{
-			if (string.IsNullOrEmpty(expectedHash))
+			if (string.IsNullOrEmpty(expectedIdentity))
 				return false;
-			string actual = ComputeFileHash(path);
-			return actual != null && string.Equals(actual, expectedHash, StringComparison.OrdinalIgnoreCase);
+			string actual = Helper.TryReadFileIdentityKey(path);
+			return actual != null && string.Equals(actual, expectedIdentity, StringComparison.OrdinalIgnoreCase);
 		}
 
 		private static string GetNormalizedSectorPathKey(string targetPath)
@@ -23433,6 +23434,12 @@ namespace ToEE_World_Builder
 						failureReport = "Failure: could not read staged file '" + (op.TempPath ?? "(null)") + "' before saving.\nNo sector files were changed.\n";
 						return false;
 					}
+					op.CommittedIdentity = Helper.TryReadFileIdentityKey(op.TempPath);
+					if (string.IsNullOrEmpty(op.CommittedIdentity))
+					{
+						failureReport = "Failure: could not establish the identity of staged file '" + (op.TempPath ?? "(null)") + "' before saving.\nNo sector files were changed.\n";
+						return false;
+					}
 				}
 
 				for (int i = 0; i < ops.Count; i++)
@@ -23514,11 +23521,11 @@ namespace ToEE_World_Builder
 								// Verify before replacing so a concurrent writer's version is not
 								// swapped out under normal conditions; the post-replace check
 								// still closes the remaining check-to-replace window.
-								if (!FileMatchesHash(op.TargetPath, op.CommittedHash))
+								if (!FileMatchesIdentity(op.TargetPath, op.CommittedIdentity))
 									throw new IOException("Rollback conflict: the target file was changed by another editor and was left untouched; the original is preserved at " + op.BackupPath + ".");
 								string displacedPath = GetSiblingTempPath(op.TargetPath, ".rbk");
 								File.Replace(op.BackupPath, op.TargetPath, displacedPath);
-								if (!FileMatchesHash(displacedPath, op.CommittedHash))
+								if (!FileMatchesIdentity(displacedPath, op.CommittedIdentity))
 								{
 									string restoredBackupPath = GetSiblingTempPath(op.TargetPath, ".bak");
 									try
@@ -23551,9 +23558,11 @@ namespace ToEE_World_Builder
 							// when the moved file is still the exact file this save published.
 							if (File.Exists(op.TargetPath))
 							{
+								if (!FileMatchesIdentity(op.TargetPath, op.CommittedIdentity))
+									throw new IOException("Rollback conflict: a file published by another editor now exists at the target path and was left untouched.");
 								string displacedPath = GetSiblingTempPath(op.TargetPath, ".rbk");
 								File.Move(op.TargetPath, displacedPath);
-								if (!FileMatchesHash(displacedPath, op.CommittedHash))
+								if (!FileMatchesIdentity(displacedPath, op.CommittedIdentity))
 								{
 									try
 									{

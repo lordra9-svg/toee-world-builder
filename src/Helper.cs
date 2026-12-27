@@ -223,6 +223,37 @@ namespace ToEE_World_Builder
             return "fh:" + info.VolumeSerialNumber.ToString("X8") + ":" + info.FileIndexHigh.ToString("X8") + ":" + info.FileIndexLow.ToString("X8") + ":" + writeTime.ToString() + ":" + size.ToString() + ":" + (message ?? "");
         }
 
+        public static string TryReadFileIdentityKey(string path)
+        {
+            if (string.IsNullOrEmpty(path))
+                return null;
+            IntPtr handle = IntPtr.Zero;
+            try
+            {
+                handle = CreateFile(path, 0, 7, IntPtr.Zero, 3, 0, IntPtr.Zero);
+                if (handle == IntPtr.Zero || handle == new IntPtr(-1))
+                    return null;
+                BridgeFileInformation info;
+                if (!GetFileInformationByHandle(handle, out info))
+                    return null;
+                long writeTime = ((long)info.LastWriteTime.High << 32) | info.LastWriteTime.Low;
+                long size = ((long)info.SizeHigh << 32) | info.SizeLow;
+                return "id:" + info.VolumeSerialNumber.ToString("X8") + ":" + info.FileIndexHigh.ToString("X8") + ":" + info.FileIndexLow.ToString("X8") + ":" + writeTime.ToString() + ":" + size.ToString();
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+            finally
+            {
+                if (handle != IntPtr.Zero && handle != new IntPtr(-1))
+                {
+                    try { CloseHandle(handle); }
+                    catch (Exception) { }
+                }
+            }
+        }
+
         // Reads the command line and its physical publication identity from one
         // open handle. Fails safely (returns false) when Win32 file identity is
         // unavailable instead of guessing from ambiguous metadata.
