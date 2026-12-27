@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.IO;
 using System.Threading;
 
@@ -84,6 +85,117 @@ namespace ToEE_World_Builder
         private static string GetDefaultTempPath(string allocatorPath)
         {
             return GetFixedSiblingPath(allocatorPath, ".toee-wb-sar.tmp", ".tmp", "temporary");
+        }
+
+        public static string GetMirrorRegistryPath(string allocatorPath)
+        {
+            return GetFixedSiblingPath(allocatorPath, ".toee-wb-sar.mirrors", ".mirrors", "mirror list");
+        }
+
+        public static ArrayList ParseMirrorPaths(string text)
+        {
+            ArrayList paths = new ArrayList();
+            if (string.IsNullOrEmpty(text))
+                return paths;
+            Hashtable seen = new Hashtable(StringComparer.OrdinalIgnoreCase);
+            string[] lines = text.Split(new char[] { '\r', '\n' });
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string path = lines[i].Trim();
+                if (path.Length == 0)
+                    continue;
+                if (seen.ContainsKey(path))
+                    continue;
+                seen[path] = true;
+                paths.Add(path);
+            }
+            return paths;
+        }
+
+        public static string FormatMirrorPaths(ArrayList paths)
+        {
+            if (paths == null)
+                return "";
+            ArrayList unique = new ArrayList();
+            Hashtable seen = new Hashtable(StringComparer.OrdinalIgnoreCase);
+            foreach (object entry in paths)
+            {
+                string path = entry as string;
+                if (path == null)
+                    continue;
+                path = path.Trim();
+                if (path.Length == 0)
+                    continue;
+                if (seen.ContainsKey(path))
+                    continue;
+                seen[path] = true;
+                unique.Add(path);
+            }
+            if (unique.Count == 0)
+                return "";
+            return string.Join(Environment.NewLine, (string[])unique.ToArray(typeof(string)));
+        }
+
+        public static ArrayList ReadMirrorRegistry(string registryPath)
+        {
+            string probeError;
+            bool exists = ProbeFileExists(registryPath, out probeError);
+            if (probeError != null)
+                throw new IOException("Could not inspect the SARC allocator mirror list at '" + registryPath + "': " + probeError);
+            if (!exists)
+                return new ArrayList();
+            try
+            {
+                return ParseMirrorPaths(File.ReadAllText(registryPath));
+            }
+            catch (Exception ex)
+            {
+                throw new IOException("Could not read the SARC allocator mirror list at '" + registryPath + "': " + ex.Message, ex);
+            }
+        }
+
+        public static void WriteMirrorRegistry(string registryPath, ArrayList paths)
+        {
+            string content = FormatMirrorPaths(paths);
+            string probeError;
+            bool exists = ProbeFileExists(registryPath, out probeError);
+            if (probeError != null)
+                throw new IOException("Could not inspect the SARC allocator mirror list at '" + registryPath + "': " + probeError);
+            if (content.Length == 0)
+            {
+                if (!exists)
+                    return;
+                try
+                {
+                    File.Delete(registryPath);
+                }
+                catch (Exception ex)
+                {
+                    throw new IOException("Could not remove the SARC allocator mirror list at '" + registryPath + "': " + ex.Message, ex);
+                }
+                return;
+            }
+            string tempPath = GetFixedSiblingPath(registryPath, ".toee-wb-sar-mirrors.tmp", ".mirrors.tmp", "mirror list temporary");
+            try
+            {
+                File.WriteAllText(tempPath, content);
+                if (exists)
+                    File.Replace(tempPath, registryPath, null);
+                else
+                    File.Move(tempPath, registryPath);
+            }
+            catch (Exception ex)
+            {
+                try
+                {
+                    if (File.Exists(tempPath))
+                        File.Delete(tempPath);
+                }
+                catch (Exception)
+                {
+                }
+                throw new IOException("Could not update the SARC allocator mirror list at '" + registryPath + "': " + ex.Message, ex);
+            }
         }
 
         // Error-aware existence probe so startup can distinguish a genuinely

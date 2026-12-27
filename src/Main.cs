@@ -12756,12 +12756,29 @@ namespace ToEE_World_Builder
 			MessageBox.Show("The install-directory SARC allocator is malformed:" + Environment.NewLine + Environment.NewLine + appSarc + Environment.NewLine + Environment.NewLine + (error ?? "The file failed validation.") + Environment.NewLine + Environment.NewLine + "Startup was stopped and the malformed file was left unmodified. The launch-directory allocator will not replace an existing install allocator; inspect or recover the install file manually.", "Malformed SARC allocator", MessageBoxButtons.OK, MessageBoxIcon.Error);
 		}
 
+		private static void AddMirrorCandidate(ArrayList mirrors, Hashtable seen, string mirrorPath)
+		{
+			if (string.IsNullOrEmpty(mirrorPath))
+				return;
+			string trimmed = mirrorPath.Trim();
+			if (trimmed.Length == 0)
+				return;
+			string fullPath = trimmed;
+			try { fullPath = Path.GetFullPath(trimmed); }
+			catch (Exception) { }
+			if (seen.ContainsKey(fullPath))
+				return;
+			seen[fullPath] = true;
+			mirrors.Add(trimmed);
+		}
+
 		private static bool EnsureSarcAllocatorAdopted(string launchDir, string appDir)
 		{
 			string launchSarc = launchDir;
-			Helper.SetSarcMirror(null, 0);
+			Helper.SetSarcMirrors(null, 0);
 			DialogResult pendingConflictChoice = DialogResult.None;
-			string pendingLaunchSnapshot = null;
+			string pendingMirrorPath = null;
+			string pendingMirrorSnapshot = null;
 			string pendingAppSnapshot = null;
 			using (Mutex allocatorLock = new Mutex(false, SarcAllocator.MutexName))
 			{
@@ -12778,6 +12795,17 @@ namespace ToEE_World_Builder
 						string appFull = Path.GetFullPath(appDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 						launchSarc = Path.Combine(launchDir, "ToEE World Builder.sar");
 						string appSarc = Path.Combine(appDir, "ToEE World Builder.sar");
+						bool launchDiffers = !string.Equals(launchFull, appFull, StringComparison.OrdinalIgnoreCase);
+						string appSarcFull = Path.GetFullPath(appSarc);
+						string registryPath = SarcAllocator.GetMirrorRegistryPath(appSarc);
+						ArrayList registryMirrors = SarcAllocator.ReadMirrorRegistry(registryPath);
+						Hashtable candidateSeen = new Hashtable(StringComparer.OrdinalIgnoreCase);
+						candidateSeen[appSarcFull] = true;
+						ArrayList candidateMirrors = new ArrayList();
+						if (launchDiffers)
+							AddMirrorCandidate(candidateMirrors, candidateSeen, launchSarc);
+						foreach (object registryEntry in registryMirrors)
+							AddMirrorCandidate(candidateMirrors, candidateSeen, registryEntry as string);
 						string appSarcProbeError;
 						bool appSarcPresent = ProbeSarcFileExists(appSarc, out appSarcProbeError);
 						if (appSarcProbeError != null)
@@ -12811,128 +12839,79 @@ namespace ToEE_World_Builder
 						bool appValid = appExists && IsValidSarcFile(appSarc, out appReadFailed, out existingError);
 						if (appExists && appReadFailed)
 							throw new IOException("Could not read the install-directory SARC file: " + existingError);
-						if (string.Equals(launchFull, appFull, StringComparison.OrdinalIgnoreCase))
+						if (!appExists)
 						{
-							if (appExists && !appValid)
+							if (launchDiffers)
 							{
-								if (lockTaken)
+								string probeError;
+								bool launchExists = ProbeSarcFileExists(launchSarc, out probeError);
+								if (probeError != null)
+									throw new IOException("Could not inspect the launch-directory SARC file: " + probeError);
+								if (launchExists)
 								{
-									allocatorLock.ReleaseMutex();
-									lockTaken = false;
+									string validationError;
+									bool launchReadFailed = false;
+									if (!IsValidSarcFile(launchSarc, out launchReadFailed, out validationError))
+										throw new IOException((launchReadFailed ? "Could not read the launch-directory SARC file: " : "") + validationError);
+									tempPath = Helper.GetSiblingTempPath(appSarc, ".tmp");
+									File.Copy(launchSarc, tempPath, false);
+									bool tempReadFailed;
+									if (!IsValidSarcFile(tempPath, out tempReadFailed, out validationError))
+										throw new IOException((tempReadFailed ? "Could not read the copied SARC file: " : "The copied SARC file is incomplete: ") + validationError);
+									File.Move(tempPath, appSarc);
+									tempPath = null;
+									continue;
 								}
-								ShowMalformedInstallAllocatorError(appSarc, existingError);
-								return false;
 							}
+							bool copiedMirror = false;
+							foreach (object candidateEntry in candidateMirrors)
+							{
+								string candidatePath = (string)candidateEntry;
+								string candidateProbeError;
+								bool candidateExists = ProbeSarcFileExists(candidatePath, out candidateProbeError);
+								if (candidateProbeError != null)
+									throw new IOException("Could not inspect the SARC allocator mirror at '" + candidatePath + "': " + candidateProbeError);
+								if (!candidateExists)
+									continue;
+								bool candidateReadFailed = false;
+								string candidateValidationError;
+								bool candidateValid = IsValidSarcFile(candidatePath, out candidateReadFailed, out candidateValidationError);
+								if (candidateReadFailed)
+									throw new IOException("Could not read the SARC allocator mirror at '" + candidatePath + "': " + candidateValidationError);
+								if (!candidateValid)
+									continue;
+								string validationError;
+								tempPath = Helper.GetSiblingTempPath(appSarc, ".tmp");
+								File.Copy(candidatePath, tempPath, false);
+								bool tempReadFailed;
+								if (!IsValidSarcFile(tempPath, out tempReadFailed, out validationError))
+									throw new IOException((tempReadFailed ? "Could not read the copied SARC file: " : "The copied SARC file is incomplete: ") + validationError);
+								File.Move(tempPath, appSarc);
+								tempPath = null;
+								copiedMirror = true;
+								break;
+							}
+							if (copiedMirror)
+								continue;
 							Helper.SarcAllocatorPath = appSarc;
 							return true;
 						}
-						string probeError;
-						bool launchExists = ProbeSarcFileExists(launchSarc, out probeError);
-						if (probeError != null)
-							throw new IOException("Could not inspect the launch-directory SARC file: " + probeError);
-						if (!launchExists)
+						if (!appValid)
 						{
-							if (appExists && !appValid)
+							if (launchDiffers)
 							{
-								if (lockTaken)
+								string probeError;
+								bool launchExists = ProbeSarcFileExists(launchSarc, out probeError);
+								if (probeError != null)
+									throw new IOException("Could not inspect the launch-directory SARC file: " + probeError);
+								if (launchExists)
 								{
-									allocatorLock.ReleaseMutex();
-									lockTaken = false;
-								}
-								ShowMalformedInstallAllocatorError(appSarc, existingError);
-								return false;
-							}
-							Helper.SarcAllocatorPath = appSarc;
-							return true;
-						}
-						string validationError;
-						bool launchReadFailed = false;
-						bool launchValid = IsValidSarcFile(launchSarc, out launchReadFailed, out validationError);
-						if (appValid)
-						{
-							string launchText = launchValid ? File.ReadAllText(launchSarc) : null;
-							string appText = File.ReadAllText(appSarc);
-							bool allocatorConflict = launchValid && launchText != appText;
-							if (pendingConflictChoice != DialogResult.None)
-							{
-								bool snapshotsUnchanged = allocatorConflict
-									&& string.Equals(launchText, pendingLaunchSnapshot, StringComparison.Ordinal)
-									&& string.Equals(appText, pendingAppSnapshot, StringComparison.Ordinal);
-								if (!snapshotsUnchanged)
-								{
-									pendingConflictChoice = DialogResult.None;
-									pendingLaunchSnapshot = null;
-									pendingAppSnapshot = null;
-									showSupersededNotice = true;
+									string launchValidationError;
+									bool launchReadFailed = false;
+									if (!IsValidSarcFile(launchSarc, out launchReadFailed, out launchValidationError))
+										throw new IOException((launchReadFailed ? "Could not read the launch-directory SARC file: " : "") + launchValidationError);
 								}
 							}
-							if (showSupersededNotice)
-							{
-								if (lockTaken)
-								{
-									allocatorLock.ReleaseMutex();
-									lockTaken = false;
-								}
-								MessageBox.Show("The SARC allocator files changed while the conflict decision was pending. The previous choice was discarded and the current files will be re-evaluated.", "SARC allocator conflict superseded", MessageBoxButtons.OK, MessageBoxIcon.Information);
-								continue;
-							}
-							if (allocatorConflict && pendingConflictChoice != DialogResult.None)
-							{
-								if (pendingConflictChoice == DialogResult.Yes)
-								{
-									string appTemp = Helper.GetSiblingTempPath(appSarc, ".tmp");
-									SarcAllocator.WriteAllocatorFile(appSarc, launchText, appTemp, SarcAllocator.GetBackupPath(appSarc), null);
-								}
-								else
-								{
-									string mirrorTemp = Helper.GetSiblingTempPath(launchSarc, ".tmp");
-									SarcAllocator.SynchronizeAllocatorMirror(launchSarc, launchText, appText, mirrorTemp);
-								}
-								Helper.SetSarcMirror(launchSarc, SarcAllocator.ReadAllocatorValue(appSarc));
-								pendingConflictChoice = DialogResult.None;
-								pendingLaunchSnapshot = null;
-								pendingAppSnapshot = null;
-								Helper.SarcAllocatorPath = SarcAllocator.SelectAuthoritativePath(appSarc, launchSarc, true);
-								return true;
-							}
-							if (allocatorConflict)
-							{
-								pendingLaunchSnapshot = launchText;
-								pendingAppSnapshot = appText;
-								allocatorLock.ReleaseMutex();
-								lockTaken = false;
-								pendingConflictChoice = MessageBox.Show(
-									"Two different SARC allocators were found:" + Environment.NewLine + Environment.NewLine +
-									launchSarc + Environment.NewLine + appSarc + Environment.NewLine + Environment.NewLine +
-									"The files differ and startup must choose which allocation history to keep." + Environment.NewLine + Environment.NewLine +
-									"Yes: adopt the launch-directory allocator and copy it over the install-directory allocator. Choose this when an older rolled-back editor advanced the launch-directory copy that belongs with the saved MOBs." + Environment.NewLine + Environment.NewLine +
-									"No: keep the install-directory allocator and copy it over the launch-directory allocator." + Environment.NewLine + Environment.NewLine +
-									"Cancel: stop startup and leave both allocators unchanged.",
-									"SARC allocator conflict",
-									MessageBoxButtons.YesNoCancel,
-									MessageBoxIcon.Warning,
-									MessageBoxDefaultButton.Button3);
-								if (pendingConflictChoice != DialogResult.Yes && pendingConflictChoice != DialogResult.No)
-								{
-									pendingConflictChoice = DialogResult.None;
-									pendingLaunchSnapshot = null;
-									pendingAppSnapshot = null;
-									return false;
-								}
-								continue;
-							}
-							pendingConflictChoice = DialogResult.None;
-							pendingLaunchSnapshot = null;
-							pendingAppSnapshot = null;
-							if (launchValid)
-								Helper.SetSarcMirror(launchSarc, SarcAllocator.ReadAllocatorValue(appSarc));
-							Helper.SarcAllocatorPath = SarcAllocator.SelectAuthoritativePath(appSarc, launchSarc, true);
-							return true;
-						}
-						if (!launchValid)
-							throw new IOException((launchReadFailed ? "Could not read the launch-directory SARC file: " : "") + validationError);
-						if (appExists)
-						{
 							if (lockTaken)
 							{
 								allocatorLock.ReleaseMutex();
@@ -12941,14 +12920,139 @@ namespace ToEE_World_Builder
 							ShowMalformedInstallAllocatorError(appSarc, existingError);
 							return false;
 						}
-						tempPath = Helper.GetSiblingTempPath(appSarc, ".tmp");
-						File.Copy(launchSarc, tempPath, false);
-						bool tempReadFailed;
-						if (!IsValidSarcFile(tempPath, out tempReadFailed, out validationError))
-							throw new IOException((tempReadFailed ? "Could not read the copied SARC file: " : "The copied SARC file is incomplete: ") + validationError);
-						File.Move(tempPath, appSarc);
-						tempPath = null;
-						Helper.SetSarcMirror(launchSarc, SarcAllocator.ReadAllocatorValue(appSarc));
+						ArrayList validMirrorPaths = new ArrayList();
+						foreach (object candidateEntry in candidateMirrors)
+						{
+							string candidatePath = (string)candidateEntry;
+							string candidateProbeError;
+							bool candidateExists = ProbeSarcFileExists(candidatePath, out candidateProbeError);
+							if (candidateProbeError != null)
+								throw new IOException("Could not inspect the SARC allocator mirror at '" + candidatePath + "': " + candidateProbeError);
+							if (!candidateExists)
+								continue;
+							bool candidateReadFailed = false;
+							string candidateValidationError;
+							bool candidateValid = IsValidSarcFile(candidatePath, out candidateReadFailed, out candidateValidationError);
+							if (candidateReadFailed)
+								throw new IOException("Could not read the SARC allocator mirror at '" + candidatePath + "': " + candidateValidationError);
+							if (!candidateValid)
+								continue;
+							validMirrorPaths.Add(candidatePath);
+						}
+						string appText = File.ReadAllText(appSarc);
+						string conflictMirrorPath = null;
+						string conflictMirrorText = null;
+						foreach (object validEntry in validMirrorPaths)
+						{
+							string mirrorPath = (string)validEntry;
+							string mirrorText = File.ReadAllText(mirrorPath);
+							if (!string.Equals(mirrorText, appText, StringComparison.Ordinal))
+							{
+								conflictMirrorPath = mirrorPath;
+								conflictMirrorText = mirrorText;
+								break;
+							}
+						}
+						bool allocatorConflict = conflictMirrorPath != null;
+						if (pendingConflictChoice != DialogResult.None)
+						{
+							bool snapshotsUnchanged = allocatorConflict
+								&& string.Equals(conflictMirrorPath, pendingMirrorPath, StringComparison.OrdinalIgnoreCase)
+								&& string.Equals(conflictMirrorText, pendingMirrorSnapshot, StringComparison.Ordinal)
+								&& string.Equals(appText, pendingAppSnapshot, StringComparison.Ordinal);
+							if (!snapshotsUnchanged)
+							{
+								pendingConflictChoice = DialogResult.None;
+								pendingMirrorPath = null;
+								pendingMirrorSnapshot = null;
+								pendingAppSnapshot = null;
+								showSupersededNotice = true;
+							}
+						}
+						if (showSupersededNotice)
+						{
+							if (lockTaken)
+							{
+								allocatorLock.ReleaseMutex();
+								lockTaken = false;
+							}
+							MessageBox.Show("The SARC allocator files changed while the conflict decision was pending. The previous choice was discarded and the current files will be re-evaluated.", "SARC allocator conflict superseded", MessageBoxButtons.OK, MessageBoxIcon.Information);
+							continue;
+						}
+						if (allocatorConflict && pendingConflictChoice != DialogResult.None)
+						{
+							if (pendingConflictChoice == DialogResult.Yes)
+							{
+								string appTemp = Helper.GetSiblingTempPath(appSarc, ".tmp");
+								SarcAllocator.WriteAllocatorFile(appSarc, conflictMirrorText, appTemp, SarcAllocator.GetBackupPath(appSarc), null);
+							}
+							else
+							{
+								string mirrorTemp = Helper.GetSiblingTempPath(conflictMirrorPath, ".tmp");
+								SarcAllocator.SynchronizeAllocatorMirror(conflictMirrorPath, conflictMirrorText, appText, mirrorTemp);
+							}
+							pendingConflictChoice = DialogResult.None;
+							pendingMirrorPath = null;
+							pendingMirrorSnapshot = null;
+							pendingAppSnapshot = null;
+							continue;
+						}
+						if (allocatorConflict)
+						{
+							pendingMirrorPath = conflictMirrorPath;
+							pendingMirrorSnapshot = conflictMirrorText;
+							pendingAppSnapshot = appText;
+							if (lockTaken)
+							{
+								allocatorLock.ReleaseMutex();
+								lockTaken = false;
+							}
+							pendingConflictChoice = MessageBox.Show(
+								"Two different SARC allocators were found:" + Environment.NewLine + Environment.NewLine +
+								conflictMirrorPath + Environment.NewLine + appSarc + Environment.NewLine + Environment.NewLine +
+								"The files differ and startup must choose which allocation history to keep." + Environment.NewLine + Environment.NewLine +
+								"Yes: adopt the mirror allocator and copy it over the install-directory allocator. Choose this when an older rolled-back editor advanced a mirror copy that belongs with the saved MOBs." + Environment.NewLine + Environment.NewLine +
+								"No: keep the install-directory allocator and copy it over the mirror allocator." + Environment.NewLine + Environment.NewLine +
+								"Cancel: stop startup and leave the allocator files unchanged.",
+								"SARC allocator conflict",
+								MessageBoxButtons.YesNoCancel,
+								MessageBoxIcon.Warning,
+								MessageBoxDefaultButton.Button3);
+							if (pendingConflictChoice != DialogResult.Yes && pendingConflictChoice != DialogResult.No)
+							{
+								pendingConflictChoice = DialogResult.None;
+								pendingMirrorPath = null;
+								pendingMirrorSnapshot = null;
+								pendingAppSnapshot = null;
+								return false;
+							}
+							continue;
+						}
+						pendingConflictChoice = DialogResult.None;
+						pendingMirrorPath = null;
+						pendingMirrorSnapshot = null;
+						pendingAppSnapshot = null;
+						Helper.SetSarcMirrors(validMirrorPaths, SarcAllocator.ReadAllocatorValue(appSarc));
+						Hashtable registrySeen = new Hashtable(StringComparer.OrdinalIgnoreCase);
+						registrySeen[appSarcFull] = true;
+						ArrayList registryEntries = new ArrayList();
+						foreach (object registryEntry in registryMirrors)
+							AddMirrorCandidate(registryEntries, registrySeen, registryEntry as string);
+						if (launchDiffers)
+							AddMirrorCandidate(registryEntries, registrySeen, launchSarc);
+						try
+						{
+							SarcAllocator.WriteMirrorRegistry(registryPath, registryEntries);
+						}
+						catch (Exception registryError)
+						{
+							if (lockTaken)
+							{
+								allocatorLock.ReleaseMutex();
+								lockTaken = false;
+							}
+							MessageBox.Show("The SARC allocator mirror list could not be saved:" + Environment.NewLine + Environment.NewLine + registryPath + Environment.NewLine + Environment.NewLine + registryError.Message + Environment.NewLine + Environment.NewLine + "Startup will continue; known allocator mirrors will be rediscovered from the launch directory on the next start.", "SARC allocator mirror list not saved", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+						}
 						Helper.SarcAllocatorPath = SarcAllocator.SelectAuthoritativePath(appSarc, launchSarc, true);
 						return true;
 					}

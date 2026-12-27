@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.IO;
 using System.Threading;
 using ToEE_World_Builder;
@@ -637,8 +638,81 @@ public static class BridgePublicationTrackerTests
         }
     }
 
+    private static void TestMirrorRegistry()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "wb-allocator-registry-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string allocatorPath = Path.Combine(dir, "ToEE World Builder.sar");
+            string registryPath = SarcAllocator.GetMirrorRegistryPath(allocatorPath);
+            Assert(Path.GetDirectoryName(registryPath) == dir, "registry path should be a sibling of the allocator");
+            Assert(Path.GetFileName(registryPath) == ".toee-wb-sar.mirrors", "registry path should use the fixed sibling name");
+
+            string firstMirror = Path.Combine(dir, "A.sar");
+            string secondMirror = Path.Combine(dir, "b.sar");
+            ArrayList parsed = SarcAllocator.ParseMirrorPaths("  " + firstMirror + "  " + Environment.NewLine + Environment.NewLine + "  " + secondMirror + Environment.NewLine + firstMirror.ToUpperInvariant() + Environment.NewLine);
+            Assert(parsed.Count == 2, "parser should skip blanks and dedupe case-insensitively");
+            Assert((string)parsed[0] == firstMirror, "parser should trim paths and preserve order");
+            Assert((string)parsed[1] == secondMirror, "parser should preserve the first occurrence of duplicates");
+
+            string formatted = SarcAllocator.FormatMirrorPaths(parsed);
+            Assert(formatted == firstMirror + Environment.NewLine + secondMirror,
+                "formatter should join normalized paths with the platform newline");
+            ArrayList roundTrip = SarcAllocator.ParseMirrorPaths(formatted);
+            Assert(roundTrip.Count == parsed.Count && (string)roundTrip[0] == firstMirror && (string)roundTrip[1] == secondMirror,
+                "parse/format round-trip should preserve mirror paths");
+
+            ArrayList messy = new ArrayList();
+            messy.Add("  " + firstMirror + "  ");
+            messy.Add("");
+            messy.Add(firstMirror.ToUpperInvariant());
+            messy.Add(secondMirror);
+            Assert(SarcAllocator.FormatMirrorPaths(messy) == firstMirror + Environment.NewLine + secondMirror,
+                "formatter should trim, skip blanks and dedupe case-insensitively");
+            Assert(SarcAllocator.FormatMirrorPaths(null) == "", "null mirror list should format to an empty string");
+            Assert(SarcAllocator.FormatMirrorPaths(new ArrayList()) == "", "empty mirror list should format to an empty string");
+
+            string error;
+            Assert(!SarcAllocator.ProbeFileExists(registryPath, out error) && error == null, "registry should start missing");
+            Assert(SarcAllocator.ReadMirrorRegistry(registryPath).Count == 0, "missing registry should read as empty");
+
+            SarcAllocator.WriteMirrorRegistry(registryPath, parsed);
+            ArrayList loaded = SarcAllocator.ReadMirrorRegistry(registryPath);
+            Assert(loaded.Count == 2 && (string)loaded[0] == firstMirror && (string)loaded[1] == secondMirror,
+                "written registry should read back the mirror paths");
+
+            ArrayList updated = new ArrayList();
+            string thirdMirror = Path.Combine(dir, "c.sar");
+            updated.Add(thirdMirror);
+            SarcAllocator.WriteMirrorRegistry(registryPath, updated);
+            loaded = SarcAllocator.ReadMirrorRegistry(registryPath);
+            Assert(loaded.Count == 1 && (string)loaded[0] == thirdMirror, "registry update should replace prior entries");
+
+            SarcAllocator.WriteMirrorRegistry(registryPath, new ArrayList());
+            Assert(!File.Exists(registryPath), "writing an empty registry should delete the existing file");
+            Assert(SarcAllocator.ReadMirrorRegistry(registryPath).Count == 0, "deleted registry should read as empty");
+
+            string directoryPath = Path.Combine(dir, "registry-dir");
+            Directory.CreateDirectory(directoryPath);
+            bool threw = false;
+            try { SarcAllocator.ReadMirrorRegistry(directoryPath); }
+            catch (IOException) { threw = true; }
+            Assert(threw, "unreadable registry path should throw IOException");
+            threw = false;
+            try { SarcAllocator.WriteMirrorRegistry(directoryPath, updated); }
+            catch (IOException) { threw = true; }
+            Assert(threw, "unwritable registry path should throw IOException");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch (Exception) { }
+        }
+    }
+
     public static int Main()
     {
+        TestMirrorRegistry();
         TestAllocatorAuthoritativePathAndWrap();
         TestProbeFileExists();
         TestReadAllocatorValue();

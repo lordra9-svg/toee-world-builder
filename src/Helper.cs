@@ -95,7 +95,7 @@ namespace ToEE_World_Builder
         public static Hashtable InteropDeleteRetryAfterByPath = new Hashtable(StringComparer.OrdinalIgnoreCase);
         public static BridgeMailboxCoordinator BridgeMailbox = new BridgeMailboxCoordinator();
         public static string SarcAllocatorPath = "ToEE World Builder.sar";
-        public static string SarcMirrorPath = null;
+        private static ArrayList SarcMirrorPaths = new ArrayList();
         private static bool SarcMirrorValidated = false;
         private static uint SarcMirrorValidatedValue = 0;
         private static ArrayList ReclaimedBridgeClaims = new ArrayList();
@@ -124,11 +124,32 @@ namespace ToEE_World_Builder
             }
         }
 
-        public static void SetSarcMirror(string mirrorPath, uint validatedValue)
+        public static void SetSarcMirrors(ArrayList mirrorPaths, uint validatedValue)
         {
-            SarcMirrorPath = mirrorPath;
+            ArrayList normalized = new ArrayList();
+            Hashtable seen = new Hashtable(StringComparer.OrdinalIgnoreCase);
+            if (mirrorPaths != null)
+            {
+                foreach (object entry in mirrorPaths)
+                {
+                    string path = entry as string;
+                    if (path == null)
+                        continue;
+                    path = path.Trim();
+                    if (path.Length == 0)
+                        continue;
+                    string normalizedPath = path;
+                    try { normalizedPath = Path.GetFullPath(path); }
+                    catch (Exception) { }
+                    if (seen.ContainsKey(normalizedPath))
+                        continue;
+                    seen[normalizedPath] = true;
+                    normalized.Add(normalizedPath);
+                }
+            }
+            SarcMirrorPaths = normalized;
             SarcMirrorValidatedValue = validatedValue;
-            SarcMirrorValidated = !string.IsNullOrEmpty(mirrorPath);
+            SarcMirrorValidated = normalized.Count > 0;
         }
 
         public static long NextBridgeDocumentGeneration()
@@ -1075,11 +1096,29 @@ namespace ToEE_World_Builder
                         // roll back the same allocation history.
                         string allocatorPath = string.IsNullOrEmpty(SarcAllocatorPath) ? "ToEE World Builder.sar" : SarcAllocatorPath;
                         UInt32 sa_mem_index = SarcAllocator.ReadAllocatorValue(allocatorPath);
-                        string mirrorPath = SarcMirrorPath;
-                        bool mirrorActive = !string.IsNullOrEmpty(mirrorPath)
-                            && !string.Equals(Path.GetFullPath(mirrorPath), Path.GetFullPath(allocatorPath), StringComparison.OrdinalIgnoreCase);
-                        if (mirrorActive)
+                        string allocatorFullPath = allocatorPath;
+                        try { allocatorFullPath = Path.GetFullPath(allocatorPath); }
+                        catch (Exception) { }
+                        ArrayList activeMirrors = new ArrayList();
+                        Hashtable activeSeen = new Hashtable(StringComparer.OrdinalIgnoreCase);
+                        foreach (object entry in SarcMirrorPaths)
                         {
+                            string mirrorPath = entry as string;
+                            if (string.IsNullOrEmpty(mirrorPath))
+                                continue;
+                            string mirrorFullPath = mirrorPath;
+                            try { mirrorFullPath = Path.GetFullPath(mirrorPath); }
+                            catch (Exception) { }
+                            if (string.Equals(mirrorFullPath, allocatorFullPath, StringComparison.OrdinalIgnoreCase))
+                                continue;
+                            if (activeSeen.ContainsKey(mirrorFullPath))
+                                continue;
+                            activeSeen[mirrorFullPath] = true;
+                            activeMirrors.Add(mirrorPath);
+                        }
+                        foreach (object entry in activeMirrors)
+                        {
+                            string mirrorPath = (string)entry;
                             string mirrorProbeError;
                             bool mirrorExists = SarcAllocator.ProbeFileExists(mirrorPath, out mirrorProbeError);
                             if (mirrorProbeError != null)
@@ -1099,13 +1138,14 @@ namespace ToEE_World_Builder
                         string allocatorTemp = GetSiblingTempPath(allocatorPath, ".tmp");
                         string allocatorBackup = SarcAllocator.GetBackupPath(allocatorPath);
                         SarcAllocator.WriteAllocatorFile(allocatorPath, sarcContent, allocatorTemp, allocatorBackup, null);
-                        if (mirrorActive)
+                        foreach (object entry in activeMirrors)
                         {
+                            string mirrorPath = (string)entry;
                             string mirrorTemp = GetSiblingTempPath(mirrorPath, ".tmp");
                             SarcAllocator.WriteMirrorAllocatorFile(mirrorPath, sarcContent, mirrorTemp);
-                            SarcMirrorValidatedValue = sa_mem_indexA;
-                            SarcMirrorValidated = true;
                         }
+                        SarcMirrorValidatedValue = sa_mem_indexA;
+                        SarcMirrorValidated = activeMirrors.Count > 0;
                         return sa_mem_index;
                     }
                     finally
