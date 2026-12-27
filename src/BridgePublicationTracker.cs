@@ -232,9 +232,14 @@ namespace ToEE_World_Builder
             return string.IsNullOrEmpty(restoreObjectKey) ? currentObjectKey : restoreObjectKey;
         }
 
+        public static bool IsWaypointCommand(string command)
+        {
+            return command == "WAYLOC" || command == "WAYLOCR";
+        }
+
         public static bool IsRestoredWaypointCompatible(string command, string restoreObjectKey, string currentObjectKey)
         {
-            if (command != "WAYLOC" && command != "WAYLOCR")
+            if (!IsWaypointCommand(command))
                 return true;
             if (string.IsNullOrEmpty(restoreObjectKey))
                 return true;
@@ -243,9 +248,46 @@ namespace ToEE_World_Builder
 
         public static bool IsDeferredWaypointObjectCompatible(string command, string deferredObjectKey, string currentObjectKey)
         {
-            if (command != "WAYLOC" && command != "WAYLOCR")
+            if (!IsWaypointCommand(command))
                 return true;
             return string.Equals(deferredObjectKey, currentObjectKey, StringComparison.Ordinal);
+        }
+
+        public delegate bool BridgeClaimLineReader(string claimPath, out string line);
+
+        // Production claim-line reader. The overload with an injected reader
+        // lets tests drive the same failure handling without relying on OS
+        // file permissions.
+        public static bool TryReadClaimLine(string claimPath, out string line)
+        {
+            return TryReadClaimLine(claimPath, null, out line);
+        }
+
+        public static bool TryReadClaimLine(string claimPath, BridgeClaimLineReader reader, out string line)
+        {
+            line = "";
+            try
+            {
+                if (reader == null)
+                {
+                    using (StreamReader sr = new StreamReader(claimPath))
+                        line = sr.ReadLine();
+                    return true;
+                }
+                string injectedLine;
+                if (!reader(claimPath, out injectedLine))
+                {
+                    line = "";
+                    return false;
+                }
+                line = injectedLine;
+                return true;
+            }
+            catch (Exception)
+            {
+                line = "";
+                return false;
+            }
         }
 
         public static bool ShouldAcknowledgeMainClaim(bool awaitingConsumption, string awaitingPublicationKey, string claimedPublicationKey)
@@ -333,6 +375,77 @@ namespace ToEE_World_Builder
             if (!backupExists || keepClaim)
                 return false;
             return consumptionAcknowledged || ownershipTransferredToReclaim;
+        }
+    }
+
+    public enum BridgeDeferredWaypointDecision
+    {
+        Apply,
+        RetryLater,
+        Preserve
+    }
+
+    public delegate bool BridgeWaypointFieldsValidator(bool commandProvidesRotation);
+
+    // Pure deferred-waypoint claim binding and retry policy shared by Main
+    // and the regression tests.
+    public sealed class BridgeDeferredWaypointClaim
+    {
+        public string ClaimPath;
+        public string ObjectKey;
+        public bool CommandProvidesRotation;
+        public bool PublicBarrierHeld;
+
+        public static BridgeDeferredWaypointClaim CreateForUnreadClaim(
+            string claimPath,
+            bool fromDeferredWaypoint,
+            bool fromDeferredMain,
+            string initialCommand,
+            string restoreObjectKey,
+            string currentObjectKey)
+        {
+            if (fromDeferredWaypoint || fromDeferredMain)
+                return null;
+            if (!BridgeRestoreBinding.IsWaypointCommand(initialCommand))
+                return null;
+            BridgeDeferredWaypointClaim deferred = new BridgeDeferredWaypointClaim();
+            deferred.ClaimPath = claimPath;
+            deferred.ObjectKey = BridgeRestoreBinding.ResolveDeferredObjectKey(restoreObjectKey, currentObjectKey);
+            deferred.CommandProvidesRotation = true;
+            deferred.PublicBarrierHeld = true;
+            return deferred;
+        }
+
+        public static BridgeDeferredWaypointDecision DecideRetry(
+            bool waypointEditorEnabled,
+            string command,
+            string deferredObjectKey,
+            string currentObjectKey,
+            bool commandProvidesRotation,
+            BridgeWaypointFieldsValidator fieldsValidator)
+        {
+            if (!waypointEditorEnabled
+                || !BridgeRestoreBinding.IsDeferredWaypointObjectCompatible(command, deferredObjectKey, currentObjectKey))
+                return BridgeDeferredWaypointDecision.Preserve;
+            if (fieldsValidator == null || !fieldsValidator(commandProvidesRotation))
+                return BridgeDeferredWaypointDecision.RetryLater;
+            return BridgeDeferredWaypointDecision.Apply;
+        }
+
+        public static bool RemoveFrom(ArrayList claims, string claimPath)
+        {
+            if (claims == null)
+                return false;
+            for (int i = 0; i < claims.Count; i++)
+            {
+                BridgeDeferredWaypointClaim deferred = claims[i] as BridgeDeferredWaypointClaim;
+                if (deferred != null && string.Equals(deferred.ClaimPath, claimPath, StringComparison.Ordinal))
+                {
+                    claims.RemoveAt(i);
+                    return true;
+                }
+            }
+            return false;
         }
     }
 

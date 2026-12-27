@@ -323,6 +323,118 @@ public static class BridgePublicationTrackerTests
             "non-waypoint deferred commands do not use the waypoint object binding");
     }
 
+    private static void TestUnreadWaypointClaimDeferredThenPreservedAfterNpcSwitch()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "wb-deferred-wayloc-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string claimPath = Path.Combine(dir, "waypoint.claim");
+            string claimContent = "WAYLOC 12 34";
+            File.WriteAllText(claimPath, claimContent);
+            string keyA = "npc-A|GUID-1|route-1";
+            string keyB = "npc-B|GUID-2|route-2";
+
+            string readableLine;
+            Assert(BridgeRestoreBinding.TryReadClaimLine(claimPath, out readableLine),
+                "production claim reader should read the real temp claim");
+            Assert(readableLine == claimContent, "production claim reader should return the claim line");
+
+            // Inject a claim-read failure while NPC/object key A is active.
+            string unreadLine;
+            bool readSucceeded = BridgeRestoreBinding.TryReadClaimLine(
+                claimPath,
+                delegate(string path, out string line)
+                {
+                    line = null;
+                    return false;
+                },
+                out unreadLine);
+            Assert(!readSucceeded, "injected claim-read failure must be reported as unreadable");
+            Assert(unreadLine == "", "failed claim read must not expose a claim line");
+
+            BridgeDeferredWaypointClaim deferred = BridgeDeferredWaypointClaim.CreateForUnreadClaim(
+                claimPath, false, false, "WAYLOC", null, keyA);
+            Assert(deferred != null, "unread WAYLOC claim should be deferred as a waypoint claim");
+            Assert(deferred.ObjectKey == keyA, "deferred WAYLOC claim must retain the active object key A");
+            Assert(deferred.ObjectKey != keyB, "deferred WAYLOC claim must not bind to a later object key");
+            Assert(deferred.PublicBarrierHeld, "unread preview deferral should hold the public barrier");
+            Assert(deferred.CommandProvidesRotation, "unread deferral should preserve legacy rotation validation behavior");
+            BridgeDeferredWaypointClaim restoredDeferred = BridgeDeferredWaypointClaim.CreateForUnreadClaim(
+                claimPath, false, false, "WAYLOCR", keyA, keyB);
+            Assert(restoredDeferred != null, "unread WAYLOCR claim should be deferred as a waypoint claim");
+            Assert(restoredDeferred.ObjectKey == keyA,
+                "restored unread waypoint claim must retain its claim-time object key A after an NPC switch to B");
+            Assert(!BridgeRestoreBinding.IsDeferredWaypointObjectCompatible("WAYLOC", deferred.ObjectKey, keyB),
+                "deferred WAYLOC claim must be rejected after an NPC switch");
+            Assert(!BridgeRestoreBinding.IsDeferredWaypointObjectCompatible("WAYLOCR", deferred.ObjectKey, keyB),
+                "deferred WAYLOCR claim must be rejected after an NPC switch");
+
+            ArrayList deferredClaims = new ArrayList();
+            deferredClaims.Add(deferred);
+
+            BridgeWaypointFieldsValidator validFields = delegate(bool commandProvidesRotation) { return true; };
+            BridgeWaypointFieldsValidator invalidFields = delegate(bool commandProvidesRotation) { return false; };
+
+            Assert(BridgeDeferredWaypointClaim.DecideRetry(true, "WAYLOC", deferred.ObjectKey, keyA, false, validFields)
+                    == BridgeDeferredWaypointDecision.Apply,
+                "same-key deferred WAYLOC should apply when editor is enabled and fields are valid");
+            Assert(BridgeDeferredWaypointClaim.DecideRetry(true, "WAYLOCR", deferred.ObjectKey, keyA, true, validFields)
+                    == BridgeDeferredWaypointDecision.Apply,
+                "same-key deferred WAYLOCR should apply when editor is enabled and fields are valid");
+            Assert(BridgeDeferredWaypointClaim.DecideRetry(true, "WAYLOC", deferred.ObjectKey, keyA, false, invalidFields)
+                    == BridgeDeferredWaypointDecision.RetryLater,
+                "same-key deferred WAYLOC should retry later when editor fields are invalid");
+
+            // Switch the active object/NPC key to B. The retry decision must
+            // preserve instead of apply and must not validate the new fields.
+            bool fieldsChecked = false;
+            BridgeWaypointFieldsValidator trackingFields = delegate(bool commandProvidesRotation)
+            {
+                fieldsChecked = true;
+                return true;
+            };
+            BridgeDeferredWaypointDecision switched = BridgeDeferredWaypointClaim.DecideRetry(
+                true, "WAYLOC", deferred.ObjectKey, keyB, false, trackingFields);
+            Assert(switched == BridgeDeferredWaypointDecision.Preserve,
+                "deferred WAYLOC retry after an NPC switch must preserve the claim");
+            Assert(!fieldsChecked, "preserved claim must not validate fields for the new NPC");
+            Assert(BridgeDeferredWaypointClaim.DecideRetry(true, "WAYLOCR", deferred.ObjectKey, keyB, true, trackingFields)
+                    == BridgeDeferredWaypointDecision.Preserve,
+                "deferred WAYLOCR retry after an NPC switch must preserve the claim");
+            Assert(BridgeDeferredWaypointClaim.DecideRetry(false, "WAYLOC", deferred.ObjectKey, keyA, false, trackingFields)
+                    == BridgeDeferredWaypointDecision.Preserve,
+                "deferred WAYLOC must be preserved when the waypoint editor is disabled");
+
+            // Main's preserve path removes the deferred queue entry but leaves
+            // the private claim file untouched outside the shared mailbox.
+            Assert(BridgeDeferredWaypointClaim.RemoveFrom(deferredClaims, deferred.ClaimPath),
+                "preserve path should remove the deferred queue entry");
+            Assert(deferredClaims.Count == 0, "deferred queue must not retain a preserved claim");
+            Assert(File.Exists(claimPath), "preserved claim file must remain on disk");
+            Assert(File.ReadAllText(claimPath) == claimContent, "preserved claim file must remain unchanged");
+
+            Assert(BridgeDeferredWaypointClaim.CreateForUnreadClaim(
+                    claimPath, false, false, "OBJLOC", null, keyA) == null,
+                "non-waypoint unread commands must not enter the waypoint queue");
+            Assert(BridgeDeferredWaypointClaim.CreateForUnreadClaim(
+                    claimPath, true, false, "WAYLOC", null, keyA) == null,
+                "already-deferred waypoint retries must not be deferred again");
+            Assert(BridgeDeferredWaypointClaim.CreateForUnreadClaim(
+                    claimPath, false, true, "WAYLOC", null, keyA) == null,
+                "deferred Main retries must not be deferred into the waypoint queue");
+            Assert(BridgeRestoreBinding.IsDeferredWaypointObjectCompatible("OBJLOC", keyA, keyB),
+                "non-waypoint compatibility must not depend on the waypoint object key");
+            Assert(BridgeDeferredWaypointClaim.DecideRetry(true, "OBJLOC", keyA, keyB, false, validFields)
+                    == BridgeDeferredWaypointDecision.Apply,
+                "non-waypoint retry decisions must not be blocked by an NPC switch");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch (Exception) { }
+        }
+    }
+
     private static void TestMainClaimAcknowledgesPresentedConsumption()
     {
         BridgeMailboxCoordinator mailbox = new BridgeMailboxCoordinator();
@@ -1230,6 +1342,7 @@ public static class BridgePublicationTrackerTests
         TestWaypointRestoreKeepsClaimObjectKeyWithoutHardLink();
         TestReplacementRestoreRetainsClaimObjectKeyOrRejectsUnestablished();
         TestUnreadDeferralRetainsRestoreObjectKey();
+        TestUnreadWaypointClaimDeferredThenPreservedAfterNpcSwitch();
         TestMainClaimAcknowledgesPresentedConsumption();
         TestPresentedReclaimIdentityFailureStaysPending();
         TestPresentedOccupantIdentityFailureStaysPresented();

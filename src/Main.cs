@@ -25401,7 +25401,7 @@ namespace ToEE_World_Builder
 			int count = 0;
 			for (int i = 0; i < DEFERRED_WAYPOINT_CLAIMS.Count; i++)
 			{
-				DeferredWaypointClaim deferred = (DeferredWaypointClaim)DEFERRED_WAYPOINT_CLAIMS[i];
+				BridgeDeferredWaypointClaim deferred = (BridgeDeferredWaypointClaim)DEFERRED_WAYPOINT_CLAIMS[i];
 				if (deferred.PublicBarrierHeld)
 					count++;
 			}
@@ -25947,14 +25947,6 @@ namespace ToEE_World_Builder
 			}
 		}
 
-		private sealed class DeferredWaypointClaim
-		{
-			public string ClaimPath;
-			public string ObjectKey;
-			public bool CommandProvidesRotation;
-			public bool PublicBarrierHeld;
-		}
-
 		private sealed class DeferredMainClaim
 		{
 			public string ClaimPath;
@@ -26007,11 +25999,16 @@ namespace ToEE_World_Builder
 
 		private void DeferWaypointBridgeClaim(string claimPath, bool commandProvidesRotation, string notice, bool publicBarrierHeld, string restoreObjectKey)
 		{
-			DeferredWaypointClaim deferred = new DeferredWaypointClaim();
+			BridgeDeferredWaypointClaim deferred = new BridgeDeferredWaypointClaim();
 			deferred.ClaimPath = claimPath;
 			deferred.ObjectKey = BridgeRestoreBinding.ResolveDeferredObjectKey(restoreObjectKey, GetWaypointBridgeObjectKey());
 			deferred.CommandProvidesRotation = commandProvidesRotation;
 			deferred.PublicBarrierHeld = publicBarrierHeld;
+			DeferWaypointBridgeClaim(deferred, notice);
+		}
+
+		private void DeferWaypointBridgeClaim(BridgeDeferredWaypointClaim deferred, string notice)
+		{
 			DEFERRED_WAYPOINT_CLAIMS.Add(deferred);
 			SyncPendingBridgeRestoreState();
 			MessageBox.Show(notice, "Bridge command deferred", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -26045,23 +26042,15 @@ namespace ToEE_World_Builder
 
 		private void RemoveDeferredWaypointClaim(string claimPath)
 		{
-			for (int i = 0; i < DEFERRED_WAYPOINT_CLAIMS.Count; i++)
-			{
-				DeferredWaypointClaim deferred = (DeferredWaypointClaim)DEFERRED_WAYPOINT_CLAIMS[i];
-				if (string.Equals(deferred.ClaimPath, claimPath, StringComparison.Ordinal))
-				{
-					DEFERRED_WAYPOINT_CLAIMS.RemoveAt(i);
-					SyncPendingBridgeRestoreState();
-					return;
-				}
-			}
+			if (BridgeDeferredWaypointClaim.RemoveFrom(DEFERRED_WAYPOINT_CLAIMS, claimPath))
+				SyncPendingBridgeRestoreState();
 		}
 
-		private DeferredWaypointClaim FindDeferredWaypointClaim(string claimPath)
+		private BridgeDeferredWaypointClaim FindDeferredWaypointClaim(string claimPath)
 		{
 			for (int i = 0; i < DEFERRED_WAYPOINT_CLAIMS.Count; i++)
 			{
-				DeferredWaypointClaim deferred = (DeferredWaypointClaim)DEFERRED_WAYPOINT_CLAIMS[i];
+				BridgeDeferredWaypointClaim deferred = (BridgeDeferredWaypointClaim)DEFERRED_WAYPOINT_CLAIMS[i];
 				if (string.Equals(deferred.ClaimPath, claimPath, StringComparison.Ordinal))
 					return deferred;
 			}
@@ -26072,7 +26061,7 @@ namespace ToEE_World_Builder
 		{
 			for (int i = 0; i < DEFERRED_WAYPOINT_CLAIMS.Count; i++)
 			{
-				DeferredWaypointClaim deferred = (DeferredWaypointClaim)DEFERRED_WAYPOINT_CLAIMS[i];
+				BridgeDeferredWaypointClaim deferred = (BridgeDeferredWaypointClaim)DEFERRED_WAYPOINT_CLAIMS[i];
 				string claimProbeError;
 				if (!ProbeBridgePath(deferred.ClaimPath, out claimProbeError))
 				{
@@ -26090,14 +26079,17 @@ namespace ToEE_World_Builder
 				// applying waypoint-specific checks.
 				if (deferred.PublicBarrierHeld)
 					return deferred.ClaimPath;
-				if (!vWayX.Enabled || !string.Equals(GetWaypointBridgeObjectKey(), deferred.ObjectKey, StringComparison.Ordinal))
+				BridgeDeferredWaypointDecision decision = BridgeDeferredWaypointClaim.DecideRetry(
+					vWayX.Enabled, "WAYLOC", deferred.ObjectKey, GetWaypointBridgeObjectKey(),
+					deferred.CommandProvidesRotation, IsWaypointEditorFieldsValid);
+				if (decision == BridgeDeferredWaypointDecision.Preserve)
 				{
 					DEFERRED_WAYPOINT_CLAIMS.RemoveAt(i);
 					PreserveInvalidBridgeClaim(deferred.ClaimPath, "The active object or waypoint editor state changed before the deferred command could be applied.");
 					i--;
 					continue;
 				}
-				if (!IsWaypointEditorFieldsValid(deferred.CommandProvidesRotation))
+				if (decision == BridgeDeferredWaypointDecision.RetryLater)
 					return null;
 				// Leave the ready claim queued until it is applied or rejected so
 				// a transient failure cannot let a newer waypoint overtake it.
@@ -26111,7 +26103,7 @@ namespace ToEE_World_Builder
 			if (DEFERRED_WAYPOINT_CLAIMS.Count == 0)
 				return null;
 			string preserved = "";
-			foreach (DeferredWaypointClaim deferred in DEFERRED_WAYPOINT_CLAIMS)
+			foreach (BridgeDeferredWaypointClaim deferred in DEFERRED_WAYPOINT_CLAIMS)
 			{
 				if (deferred.PublicBarrierHeld)
 				{
@@ -26390,35 +26382,23 @@ namespace ToEE_World_Builder
 		private void ProcessClaimedBridgeMessage(string claimPath, bool fromDeferredWaypoint, string initialCommand, bool fromDeferredMain, string restoreObjectKey)
 		{
 			string deferredMainObjectKey = null;
-			string wbl_data = "";
-			bool claimReadable = true;
-			try
-			{
-				using (StreamReader sr = new StreamReader(claimPath))
-				{
-					wbl_data = sr.ReadLine();
-				}
-			}
-			catch (Exception)
-			{
-				claimReadable = false;
-			}
+			string wbl_data;
+			bool claimReadable = BridgeRestoreBinding.TryReadClaimLine(claimPath, out wbl_data);
 			if (!claimReadable)
 			{
 				// Keep a waypoint claim in the waypoint queue so it retains its FIFO
 				// position and its object binding until a later read succeeds.
-				if (!fromDeferredWaypoint && !fromDeferredMain)
+				BridgeDeferredWaypointClaim unreadWaypoint = BridgeDeferredWaypointClaim.CreateForUnreadClaim(
+					claimPath, fromDeferredWaypoint, fromDeferredMain, initialCommand, restoreObjectKey, GetWaypointBridgeObjectKey());
+				if (unreadWaypoint != null)
+					DeferWaypointBridgeClaim(unreadWaypoint, "A ToEE-to-WB Bridge waypoint command could not be read immediately. The private claim is retained in submission order and will be retried after any earlier waypoint commands.");
+				else if (!fromDeferredWaypoint && !fromDeferredMain && !HasDeferredMainClaim(claimPath))
 				{
-					if (initialCommand == "WAYLOC" || initialCommand == "WAYLOCR")
-						DeferWaypointBridgeClaim(claimPath, true, "A ToEE-to-WB Bridge waypoint command could not be read immediately. The private claim is retained in submission order and will be retried after any earlier waypoint commands.", true, restoreObjectKey);
-					else if (!HasDeferredMainClaim(claimPath))
-					{
-						DeferredMainClaim deferredMain = new DeferredMainClaim();
-						deferredMain.ClaimPath = claimPath;
-						deferredMain.ObjectKey = BridgeRestoreBinding.ResolveDeferredObjectKey(restoreObjectKey, GetWaypointBridgeObjectKey());
-						DEFERRED_MAIN_CLAIMS.Add(deferredMain);
-						SyncPendingBridgeRestoreState();
-					}
+					DeferredMainClaim deferredMain = new DeferredMainClaim();
+					deferredMain.ClaimPath = claimPath;
+					deferredMain.ObjectKey = BridgeRestoreBinding.ResolveDeferredObjectKey(restoreObjectKey, GetWaypointBridgeObjectKey());
+					DEFERRED_MAIN_CLAIMS.Add(deferredMain);
+					SyncPendingBridgeRestoreState();
 				}
 				return;
 			}
@@ -26436,8 +26416,8 @@ namespace ToEE_World_Builder
 				PreserveInvalidBridgeClaim(claimPath, "The message has no command operands.");
 				return;
 			}
-			if (fromDeferredMain && (wbl_data_arr[0] == "WAYLOC" || wbl_data_arr[0] == "WAYLOCR")
-				&& !string.Equals(GetWaypointBridgeObjectKey(), deferredMainObjectKey, StringComparison.Ordinal))
+			if (fromDeferredMain
+				&& !BridgeRestoreBinding.IsDeferredWaypointObjectCompatible(wbl_data_arr[0], deferredMainObjectKey, GetWaypointBridgeObjectKey()))
 			{
 				PreserveInvalidBridgeClaim(claimPath, "The active object or waypoint editor state changed before the deferred command could be applied.");
 				return;
@@ -26463,9 +26443,9 @@ namespace ToEE_World_Builder
 				PreserveInvalidBridgeClaim(claimPath, "The active object or waypoint editor state changed before the restored command could be applied.");
 				return;
 			}
-			if (fromDeferredWaypoint && (wbl_data_arr[0] == "WAYLOC" || wbl_data_arr[0] == "WAYLOCR"))
+			if (fromDeferredWaypoint && BridgeRestoreBinding.IsWaypointCommand(wbl_data_arr[0]))
 			{
-				DeferredWaypointClaim deferredWp = FindDeferredWaypointClaim(claimPath);
+				BridgeDeferredWaypointClaim deferredWp = FindDeferredWaypointClaim(claimPath);
 				if (deferredWp != null)
 				{
 					if (deferredWp.PublicBarrierHeld)
@@ -26473,12 +26453,15 @@ namespace ToEE_World_Builder
 						deferredWp.PublicBarrierHeld = false;
 						SyncPendingBridgeRestoreState();
 					}
-					if (!vWayX.Enabled || !BridgeRestoreBinding.IsDeferredWaypointObjectCompatible(wbl_data_arr[0], deferredWp.ObjectKey, GetWaypointBridgeObjectKey()))
+					BridgeDeferredWaypointDecision decision = BridgeDeferredWaypointClaim.DecideRetry(
+						vWayX.Enabled, wbl_data_arr[0], deferredWp.ObjectKey, GetWaypointBridgeObjectKey(),
+						wbl_data_arr[0] == "WAYLOCR", IsWaypointEditorFieldsValid);
+					if (decision == BridgeDeferredWaypointDecision.Preserve)
 					{
 						PreserveInvalidBridgeClaim(claimPath, "The active object or waypoint editor state changed before the deferred command could be applied.");
 						return;
 					}
-					if (!IsWaypointEditorFieldsValid(wbl_data_arr[0] == "WAYLOCR"))
+					if (decision == BridgeDeferredWaypointDecision.RetryLater)
 						return;
 				}
 			}
