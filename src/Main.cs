@@ -13317,7 +13317,7 @@ namespace ToEE_World_Builder
 						// Claim the mailbox file by atomically moving it aside.  Only the
 						// claimed copy is inspected/deleted, so a replacement message
 						// published at Helper.InteropPath can never be deleted by cleanup.
-						string claimPath = GetSiblingTempPath(Helper.InteropPath, ".claim");
+						string claimPath = BridgeClaimRecovery.CreateClaimPath(Helper.InteropPath);
 						try
 						{
 							File.Move(Helper.InteropPath, claimPath);
@@ -25202,7 +25202,7 @@ namespace ToEE_World_Builder
 				if (scanError != null)
 				{
 					INTEROP_POLLING_ENABLED = false;
-					DialogResult errorChoice = MessageBox.Show("The ToEE-to-WB Bridge directory could not be checked for orphaned private claim files:\n\n" + Helper.InteropPath + "\n\n" + scanError + "\n\nBridge message polling is disabled. Choose Retry to check again. Choose Cancel to continue startup with polling disabled.", "Bridge claim check failed", MessageBoxButtons.RetryCancel, MessageBoxIcon.Warning);
+					DialogResult errorChoice = MessageBox.Show("The ToEE-to-WB Bridge directory could not be checked for abandoned private claim files:\n\n" + Helper.InteropPath + "\n\n" + scanError + "\n\nBridge message polling is disabled. Choose Retry to check again. Choose Cancel to continue startup with polling disabled.", "Bridge claim check failed", MessageBoxButtons.RetryCancel, MessageBoxIcon.Warning);
 					if (errorChoice == DialogResult.Retry)
 						continue;
 					INTEROP_POLLING_ENABLED = false;
@@ -25218,7 +25218,7 @@ namespace ToEE_World_Builder
 							claimList += Environment.NewLine;
 						claimList += (string)orphanedClaims[i];
 					}
-					DialogResult claimChoice = MessageBox.Show("Orphaned private Bridge command claim files were found from a previous session:\n\n" + claimList + "\n\nThese are privately claimed, deferred, or preserved ToEE-to-WB Bridge commands. Their claim-time target binding and queue order did not survive the restart, so they were not applied automatically and must not be returned to the mailbox without verifying their target.\n\nInspect or remove these files manually.\n\nBridge message polling is disabled. Choose Retry to rescan, or Cancel to continue startup with polling disabled.", "Orphaned Bridge commands", MessageBoxButtons.RetryCancel, MessageBoxIcon.Warning);
+					DialogResult claimChoice = MessageBox.Show("Abandoned private Bridge command claim files were found from a previous World Builder session whose owning process is no longer running:\n\n" + claimList + "\n\nThese are privately claimed, deferred, or preserved ToEE-to-WB Bridge commands. Their claim-time target binding and queue order did not survive the restart, so they were not applied automatically and must not be returned to the mailbox without verifying their target.\n\nInspect or remove these files manually.\n\nBridge message polling is disabled. Choose Retry to rescan, or Cancel to continue startup with polling disabled.", "Abandoned Bridge commands", MessageBoxButtons.RetryCancel, MessageBoxIcon.Warning);
 					if (claimChoice == DialogResult.Retry)
 						continue;
 					INTEROP_POLLING_ENABLED = false;
@@ -25323,6 +25323,8 @@ namespace ToEE_World_Builder
 		private long PRESENTED_BRIDGE_CONSUMED_VERSION = -1;
 		private string PRESENTED_BRIDGE_OBJECT_KEY = null;
 		private bool PRESENTED_BRIDGE_KEEP_CLAIM = false;
+		private string PRESENTED_BRIDGE_MAILBOX_KEY = null;
+		private string PRESENTED_BRIDGE_BACKUP_KEY = null;
 		private Hashtable RESTORE_CLAIM_OBJECT_KEYS = new Hashtable(StringComparer.Ordinal);
 
 		private void ReportBlockedBridgeRestore(string path, string reason)
@@ -25476,6 +25478,8 @@ namespace ToEE_World_Builder
 			PRESENTED_BRIDGE_CONSUMED_VERSION = -1;
 			PRESENTED_BRIDGE_OBJECT_KEY = null;
 			PRESENTED_BRIDGE_KEEP_CLAIM = false;
+			PRESENTED_BRIDGE_MAILBOX_KEY = null;
+			PRESENTED_BRIDGE_BACKUP_KEY = null;
 		}
 
 		private void ServicePendingBridgeRestores()
@@ -25490,7 +25494,8 @@ namespace ToEE_World_Builder
 				bool consumptionAcknowledged = Helper.GetInteropMailboxConsumedVersion() != PRESENTED_BRIDGE_CONSUMED_VERSION;
 				if (consumptionAcknowledged)
 				{
-					if (PRESENTED_BRIDGE_CLAIM_PATH != null && !PRESENTED_BRIDGE_KEEP_CLAIM)
+					if (PRESENTED_BRIDGE_CLAIM_PATH != null
+						&& BridgeRestoreBinding.ShouldDeletePresentedBackup(true, consumptionAcknowledged, false, PRESENTED_BRIDGE_KEEP_CLAIM))
 					{
 						PENDING_BRIDGE_RESTORE_PATHS.Remove(PRESENTED_BRIDGE_CLAIM_PATH);
 						RESTORE_CLAIM_OBJECT_KEYS.Remove(PRESENTED_BRIDGE_CLAIM_PATH);
@@ -25503,20 +25508,35 @@ namespace ToEE_World_Builder
 				{
 					// Cleared presentation is not consumption: editor-close reclaim
 					// may have captured a replacement publication. Transfer ownership
-					// only when the reclaimed claim is the exact presented backup;
-					// otherwise keep the private backup pending for re-presentation.
+					// only when the reclaimed claim is the exact presented copy and
+					// the recovery backup still matches its recorded identity; otherwise
+					// keep the private backup pending for re-presentation.
 					if (PRESENTED_BRIDGE_CLAIM_PATH != null)
 					{
 						Helper.ReclassifyUnclassifiedBridgeClaims();
 						reclaimed = Helper.TakeReclaimedBridgeClaims();
-						string presentedBackupKey = Helper.GetInteropPublicationKey(PRESENTED_BRIDGE_CLAIM_PATH);
 						bool presentedBackupExists = false;
 						string presentedProbeError = null;
 						bool presentedProbeOk = Helper.TryProbeInteropFile(PRESENTED_BRIDGE_CLAIM_PATH, out presentedBackupExists, out presentedProbeError);
-						bool presentedBackupMissing = presentedBackupKey == null && presentedProbeOk && !presentedBackupExists;
-						bool ownershipUnresolved = presentedBackupKey == null && !presentedBackupMissing;
+						bool ownershipUnresolved = !presentedProbeOk;
+						string currentBackupKey = null;
+						if (!ownershipUnresolved && presentedBackupExists)
+						{
+							currentBackupKey = Helper.GetInteropPublicationKey(PRESENTED_BRIDGE_CLAIM_PATH);
+							if (currentBackupKey == null)
+								ownershipUnresolved = true;
+						}
+						string recordedBackupKey = PRESENTED_BRIDGE_BACKUP_KEY;
+						string recordedPresentedKey = PRESENTED_BRIDGE_MAILBOX_KEY;
+						if (!string.IsNullOrEmpty(currentBackupKey))
+						{
+							if (string.IsNullOrEmpty(recordedBackupKey))
+								recordedBackupKey = currentBackupKey;
+							if (string.IsNullOrEmpty(recordedPresentedKey))
+								recordedPresentedKey = recordedBackupKey;
+						}
 						int exactReclaimedIndex = -1;
-						if (!ownershipUnresolved && !presentedBackupMissing)
+						if (!ownershipUnresolved && presentedBackupExists)
 						{
 							for (int i = 0; i < reclaimed.Count; i++)
 							{
@@ -25533,7 +25553,8 @@ namespace ToEE_World_Builder
 									}
 									continue;
 								}
-								BridgeReclaimOwnership match = BridgeRestoreBinding.ClassifyPresentedReclaim(presentedBackupKey, reclaimedKey);
+								BridgeReclaimOwnership match = BridgeRestoreBinding.ClassifyPresentedReclaim(
+									recordedPresentedKey, recordedBackupKey, true, currentBackupKey, reclaimedKey);
 								if (match == BridgeReclaimOwnership.IdentityUnavailable)
 								{
 									ownershipUnresolved = true;
@@ -25561,7 +25582,8 @@ namespace ToEE_World_Builder
 								RESTORE_CLAIM_OBJECT_KEYS[exactReclaimedPath] = oldObjectKey;
 							PENDING_BRIDGE_RESTORE_PATHS.Remove(PRESENTED_BRIDGE_CLAIM_PATH);
 							RESTORE_CLAIM_OBJECT_KEYS.Remove(PRESENTED_BRIDGE_CLAIM_PATH);
-							TryDeleteFileQuietly(PRESENTED_BRIDGE_CLAIM_PATH);
+							if (BridgeRestoreBinding.ShouldDeletePresentedBackup(true, false, true, false))
+								TryDeleteFileQuietly(PRESENTED_BRIDGE_CLAIM_PATH);
 							SyncPendingBridgeRestoreState();
 						}
 					}
@@ -25594,7 +25616,7 @@ namespace ToEE_World_Builder
 					{
 						if (presentedMailboxExists)
 						{
-							string newerPresentedClaim = GetSiblingTempPath(Helper.InteropPath, ".claim");
+							string newerPresentedClaim = BridgeClaimRecovery.CreateClaimPath(Helper.InteropPath);
 							try
 							{
 								File.Move(Helper.InteropPath, newerPresentedClaim);
@@ -25677,7 +25699,7 @@ namespace ToEE_World_Builder
 								return;
 						}
 					}
-					string newerClaim = GetSiblingTempPath(Helper.InteropPath, ".claim");
+					string newerClaim = BridgeClaimRecovery.CreateClaimPath(Helper.InteropPath);
 					try
 					{
 						File.Move(Helper.InteropPath, newerClaim);
@@ -25788,8 +25810,8 @@ namespace ToEE_World_Builder
 				}
 				string oldestRecipient = chosenRecipient;
 				string restoreObjectKey = RESTORE_CLAIM_OBJECT_KEYS[oldest] as string;
-				bool keptPrivateClaim = false;
 				string presentLinkPath = GetSiblingTempPath(Helper.InteropPath, ".pub");
+				string presentedPublicationKey = oldestPublicationKey;
 				if (Helper.TryCreateHardLink(oldest, presentLinkPath))
 				{
 					try
@@ -25797,7 +25819,6 @@ namespace ToEE_World_Builder
 						if (File.Exists(Helper.InteropPath))
 							throw new IOException("The mailbox path is occupied.");
 						File.Move(presentLinkPath, Helper.InteropPath);
-						keptPrivateClaim = true;
 					}
 					catch (Exception ex)
 					{
@@ -25808,30 +25829,48 @@ namespace ToEE_World_Builder
 				}
 				else
 				{
-					if (TryRestoreClaimedBridgeFile(oldest) != null)
+					// Hard links are unavailable on this filesystem. Present a copy
+					// while retaining the private claim as the recovery backup so a
+					// replacement mailbox publication cannot lose the pending command.
+					try
 					{
-						ReportBlockedBridgeRestore(oldest, "Could not return the pending claim to the mailbox path.");
+						if (File.Exists(Helper.InteropPath))
+							throw new IOException("The mailbox path is occupied.");
+						File.Copy(oldest, presentLinkPath, false);
+						string stagedPublicationKey = Helper.GetInteropPublicationKey(presentLinkPath);
+						if (stagedPublicationKey == null)
+							throw new IOException("Could not determine the staged Bridge publication identity.");
+						if (!BridgeRestoreBinding.ArePublicationContentsEquivalent(oldestPublicationKey, stagedPublicationKey))
+							throw new IOException("The staged Bridge publication did not match the pending claim.");
+						string backupKeyAfterCopy = Helper.GetInteropPublicationKey(oldest);
+						if (!string.Equals(backupKeyAfterCopy, oldestPublicationKey, StringComparison.Ordinal))
+							throw new IOException("The pending Bridge claim changed while it was being copied.");
+						DateTime stagedWriteTime;
+						long stagedLength;
+						string stagedHash;
+						if (!TryReadBridgeFingerprint(presentLinkPath, out stagedWriteTime, out stagedLength, out stagedHash))
+							throw new IOException("Could not fingerprint the staged Bridge publication.");
+						File.Move(presentLinkPath, Helper.InteropPath);
+						presentedPublicationKey = stagedPublicationKey;
+						oldestWriteTime = stagedWriteTime;
+						oldestLength = stagedLength;
+						oldestHash = stagedHash;
+					}
+					catch (Exception ex)
+					{
+						TryDeleteFileQuietly(presentLinkPath);
+						ReportBlockedBridgeRestore(oldest, "Could not present the pending claim: " + ex.Message);
 						return;
 					}
 				}
-				if (keptPrivateClaim)
-				{
-					PRESENTED_BRIDGE_CLAIM_PATH = oldest;
-					PRESENTED_BRIDGE_CONSUMED_VERSION = Helper.GetInteropMailboxConsumedVersion();
-					PRESENTED_BRIDGE_OBJECT_KEY = BridgeRestoreBinding.ResolvePresentationObjectKey(restoreObjectKey, true);
-					PRESENTED_BRIDGE_KEEP_CLAIM = false;
-				}
-				else
-				{
-					PENDING_BRIDGE_RESTORE_PATHS.RemoveAt(0);
-					RESTORE_CLAIM_OBJECT_KEYS.Remove(oldest);
-					// No private hard-link backup exists on this path, but the restored
-					// publication still carries its claim-time waypoint binding.
-					PRESENTED_BRIDGE_CLAIM_PATH = null;
-					PRESENTED_BRIDGE_CONSUMED_VERSION = Helper.GetInteropMailboxConsumedVersion();
-					PRESENTED_BRIDGE_OBJECT_KEY = BridgeRestoreBinding.ResolvePresentationObjectKey(restoreObjectKey, false);
-					PRESENTED_BRIDGE_KEEP_CLAIM = false;
-				}
+				// Both presentation paths retain the private claim until consumption
+				// is acknowledged or ownership moves to a verified reclaimed copy.
+				PRESENTED_BRIDGE_CLAIM_PATH = oldest;
+				PRESENTED_BRIDGE_CONSUMED_VERSION = Helper.GetInteropMailboxConsumedVersion();
+				PRESENTED_BRIDGE_OBJECT_KEY = BridgeRestoreBinding.ResolvePresentationObjectKey(restoreObjectKey, true);
+				PRESENTED_BRIDGE_KEEP_CLAIM = false;
+				PRESENTED_BRIDGE_MAILBOX_KEY = presentedPublicationKey;
+				PRESENTED_BRIDGE_BACKUP_KEY = oldestPublicationKey;
 				SyncPendingBridgeRestoreState();
 				ResetBlockedBridgeRestore();
 				if (oldestHash != null && (oldestRecipient != null || HasPendingBridgeBarrierWork()))
@@ -25840,8 +25879,8 @@ namespace ToEE_World_Builder
 					LAST_RESTORED_BRIDGE_WRITE_TIME = oldestWriteTime;
 					LAST_RESTORED_BRIDGE_LENGTH = oldestLength;
 					LAST_RESTORED_BRIDGE_CONSUMED_VERSION = Helper.GetInteropMailboxConsumedVersion();
-					LAST_RESTORED_BRIDGE_PUBLICATION_KEY = oldestPublicationKey;
-					Helper.BridgeMailbox.BeginRestorePresentation(oldestPublicationKey, oldestRecipient);
+					LAST_RESTORED_BRIDGE_PUBLICATION_KEY = presentedPublicationKey;
+					Helper.BridgeMailbox.BeginRestorePresentation(presentedPublicationKey, oldestRecipient);
 				}
 				else
 					ClearLastRestoredBridgeMessage();
@@ -26268,7 +26307,7 @@ namespace ToEE_World_Builder
 
 			// Claim the mailbox file atomically; verify the moved publication when a
 			// restore permit is active before applying or clearing the permit.
-			string claimPath = GetSiblingTempPath(Helper.InteropPath, ".claim");
+			string claimPath = BridgeClaimRecovery.CreateClaimPath(Helper.InteropPath);
 			try
 			{
 				File.Move(Helper.InteropPath, claimPath);
@@ -26303,7 +26342,7 @@ namespace ToEE_World_Builder
 					}
 					if (mailboxExists)
 					{
-						string newerSubmissionClaim = GetSiblingTempPath(Helper.InteropPath, ".claim");
+						string newerSubmissionClaim = BridgeClaimRecovery.CreateClaimPath(Helper.InteropPath);
 						try
 						{
 							File.Move(Helper.InteropPath, newerSubmissionClaim);

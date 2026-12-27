@@ -373,7 +373,7 @@ namespace ToEE_World_Builder
             string claimPath;
             try
             {
-                claimPath = GetSiblingTempPath(InteropPath, ".claim");
+                claimPath = BridgeClaimRecovery.CreateClaimPath(InteropPath);
                 File.Move(InteropPath, claimPath);
             }
             catch (Exception)
@@ -571,7 +571,7 @@ namespace ToEE_World_Builder
             string claimPath;
             try
             {
-                claimPath = GetSiblingTempPath(InteropPath, ".claim");
+                claimPath = BridgeClaimRecovery.CreateClaimPath(InteropPath);
                 File.Move(InteropPath, claimPath);
             }
             catch (FileNotFoundException)

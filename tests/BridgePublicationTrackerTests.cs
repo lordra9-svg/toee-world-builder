@@ -96,6 +96,9 @@ public static class BridgePublicationTrackerTests
             string preserved = BridgeMailboxFileOps.PreserveInteropFile(mailboxPath, "DAYLOC 1 2 3", expectedKey, stableKey, mailbox, out error, out mailboxChanged);
             Assert(preserved != null, "preservation should succeed for matching publication:" + error);
             Assert(File.Exists(preserved), "preserved claim should exist");
+            string preservedPidHex = System.Diagnostics.Process.GetCurrentProcess().Id.ToString("X");
+            Assert(Path.GetFileName(preserved).StartsWith(preservedPidHex + "-", StringComparison.OrdinalIgnoreCase),
+                "preserved claim should encode the owning World Builder process id");
             Assert(!File.Exists(mailboxPath), "mailbox should be empty after preservation");
             Assert(!mailbox.AwaitingConsumption, "preservation must acknowledge consumption");
 
@@ -969,9 +972,10 @@ public static class BridgePublicationTrackerTests
             File.WriteAllText(firstPath, "alpha");
             File.WriteAllText(secondPath, "beta");
 
-            string first = Helper.TryReadFileIdentityKey(firstPath);
-            if (first != null)
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT)
             {
+                string first = Helper.TryReadFileIdentityKey(firstPath);
+                Assert(first != null, "existing file should have an identity on Windows");
                 Assert(first.Length > 0, "identity should not be empty");
                 Assert(Helper.TryReadFileIdentityKey(firstPath) == first, "unchanged file should keep the same identity");
                 string second = Helper.TryReadFileIdentityKey(secondPath);
@@ -980,6 +984,8 @@ public static class BridgePublicationTrackerTests
                 string changed = Helper.TryReadFileIdentityKey(firstPath);
                 Assert(changed != null && changed != first, "appending bytes should change the identity");
             }
+            // Positive identity assertions require the Win32 file handle metadata
+            // and are intentionally skipped on non-Windows test hosts.
         }
         finally
         {
@@ -988,16 +994,51 @@ public static class BridgePublicationTrackerTests
     }
 
 
+    private static void TestClaimPathCreationEncodesOwnerProcessId()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "wb-claim-path-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string mailboxPath = Path.Combine(dir, "wb200_il.lri");
+            string claimPath = BridgeClaimRecovery.CreateClaimPath(mailboxPath);
+            string pidHex = System.Diagnostics.Process.GetCurrentProcess().Id.ToString("X");
+            string claimName = Path.GetFileName(claimPath);
+            Assert(Path.GetDirectoryName(claimPath) == Path.GetFullPath(dir),
+                "new claim paths should be siblings of the mailbox");
+            Assert(claimName.EndsWith(".claim", StringComparison.OrdinalIgnoreCase),
+                "new claim paths should retain the .claim extension");
+            Assert(claimName.StartsWith(pidHex + "-", StringComparison.OrdinalIgnoreCase),
+                "new claim filenames should encode the owning World Builder process id");
+            Assert(!File.Exists(claimPath), "claim path allocation should not create the file");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch (Exception) { }
+        }
+    }
+
     private static void TestFindOrphanedClaimFiles()
     {
         string dir = Path.Combine(Path.GetTempPath(), "wb-claim-scan-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
         try
         {
-            string claimLower = Path.Combine(dir, "a.claim");
-            string claimUpper = Path.Combine(dir, "B.CLAIM");
-            File.WriteAllText(claimLower, "DAYLOC 1 2 3");
-            File.WriteAllText(claimUpper, "PNDLOC 4 5");
+            string currentPidHex = System.Diagnostics.Process.GetCurrentProcess().Id.ToString("X");
+            string currentClaim = Path.Combine(dir, currentPidHex + "-aaaa0001.claim");
+            string liveClaim = Path.Combine(dir, "12345-bbbb0002.CLAIM");
+            string deadClaim = Path.Combine(dir, "6FFFFFF0-cccc0003.claim");
+            string probeErrorClaim = Path.Combine(dir, "22222-dddd0004.claim");
+            string legacyClaim = Path.Combine(dir, "DEADBEEF.CLAIM");
+            string unrelatedName = Path.Combine(dir, "notes.claim");
+            string unrelatedDash = Path.Combine(dir, "notpid-zzzz.claim");
+            File.WriteAllText(currentClaim, "DAYLOC 1 2 3");
+            File.WriteAllText(liveClaim, "DAYLOC 4 5 6");
+            File.WriteAllText(deadClaim, "PNDLOC 7 8 9");
+            File.WriteAllText(probeErrorClaim, "PNDLOC 10 11");
+            File.WriteAllText(legacyClaim, "DAYLOC 12 13 14");
+            File.WriteAllText(unrelatedName, "ignore");
+            File.WriteAllText(unrelatedDash, "ignore");
             File.WriteAllText(Path.Combine(dir, "mailbox.lri"), "DAYLOC 9 9 9");
             File.WriteAllText(Path.Combine(dir, "other.claim.tmp"), "ignore");
             string subDir = Path.Combine(dir, "sub");
@@ -1005,23 +1046,65 @@ public static class BridgePublicationTrackerTests
             File.WriteAllText(Path.Combine(subDir, "nested.claim"), "ignore");
             Directory.CreateDirectory(Path.Combine(dir, "dir.claim"));
 
-            string error;
-            ArrayList claims = BridgeClaimRecovery.FindOrphanedClaimFiles(Path.Combine(dir, "mailbox.lri"), out error);
-            Assert(error == null, "valid directory scan should not report an error:" + error);
-            Assert(claims.Count == 2, "scan should find only top-level .claim files, got " + claims.Count);
-            Assert((string)claims[0] == claimLower, "claim files should be sorted deterministically with a.claim first");
-            Assert((string)claims[1] == claimUpper, "claim files should match uppercase .CLAIM extension");
+            int livePid = 0x12345;
+            int probeErrorPid = 0x22222;
+            BridgeClaimOwnerProbe ownerProbe = delegate(int processId, out string probeError)
+            {
+                probeError = null;
+                if (processId == livePid)
+                    return BridgeClaimOwnerStatus.Live;
+                if (processId == probeErrorPid)
+                {
+                    probeError = "probe denied";
+                    return BridgeClaimOwnerStatus.Indeterminate;
+                }
+                return BridgeClaimOwnerStatus.Dead;
+            };
+            bool legacySkipped = false;
+            bool legacyProbeFailed = false;
+            BridgeClaimLegacyProcessProbe legacyProbe = delegate(out bool anotherRunning, out string probeError)
+            {
+                probeError = null;
+                if (legacyProbeFailed)
+                {
+                    anotherRunning = false;
+                    probeError = "legacy probe failed";
+                    return false;
+                }
+                anotherRunning = legacySkipped;
+                return true;
+            };
 
-            ArrayList again = BridgeClaimRecovery.FindOrphanedClaimFiles(Path.Combine(dir, "mailbox.lri"), out error);
+            string error;
+            string mailboxPath = Path.Combine(dir, "mailbox.lri");
+            ArrayList claims = BridgeClaimRecovery.FindOrphanedClaimFiles(mailboxPath, ownerProbe, legacyProbe, out error);
+            Assert(error == null, "valid directory scan should not report an error:" + error);
+            Assert(claims.Count == 2, "scan should find only abandoned generated claims, got " + claims.Count);
+            Assert((string)claims[0] == deadClaim, "dead-owner claim should sort before the legacy token");
+            Assert((string)claims[1] == legacyClaim, "legacy token-only claim should be flagged when no other World Builder process is running");
+
+            ArrayList again = BridgeClaimRecovery.FindOrphanedClaimFiles(mailboxPath, ownerProbe, legacyProbe, out error);
             Assert(again.Count == claims.Count && (string)again[0] == (string)claims[0] && (string)again[1] == (string)claims[1],
                 "repeated scans should return the same deterministic order");
 
+            legacySkipped = true;
+            ArrayList liveLegacy = BridgeClaimRecovery.FindOrphanedClaimFiles(mailboxPath, ownerProbe, legacyProbe, out error);
+            Assert(error == null && liveLegacy.Count == 1 && (string)liveLegacy[0] == deadClaim,
+                "legacy claims should be skipped when another same-name World Builder process is running");
+
+            legacySkipped = false;
+            legacyProbeFailed = true;
+            ArrayList failedLegacy = BridgeClaimRecovery.FindOrphanedClaimFiles(mailboxPath, ownerProbe, legacyProbe, out error);
+            Assert(error == null && failedLegacy.Count == 1 && (string)failedLegacy[0] == deadClaim,
+                "legacy probe failure must fail safely without flagging the legacy claim");
+            legacyProbeFailed = false;
+
             string missingDir = Path.Combine(dir, "missing");
-            ArrayList missing = BridgeClaimRecovery.FindOrphanedClaimFiles(Path.Combine(missingDir, "mailbox.lri"), out error);
+            ArrayList missing = BridgeClaimRecovery.FindOrphanedClaimFiles(Path.Combine(missingDir, "mailbox.lri"), ownerProbe, legacyProbe, out error);
             Assert(error == null, "missing mailbox directory should not report an error");
             Assert(missing.Count == 0, "missing mailbox directory should have no orphaned claims");
 
-            ArrayList invalid = BridgeClaimRecovery.FindOrphanedClaimFiles(null, out error);
+            ArrayList invalid = BridgeClaimRecovery.FindOrphanedClaimFiles(null, ownerProbe, legacyProbe, out error);
             Assert(error != null, "missing mailbox path should report an inspection error");
             Assert(invalid.Count == 0, "failed scan should return an empty list");
         }
@@ -1031,9 +1114,106 @@ public static class BridgePublicationTrackerTests
         }
     }
 
+    private static void TestCopyFallbackPresentationRetainsRecoveryUntilAck()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "wb-copy-fallback-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string backup = Path.Combine(dir, "recovery.claim");
+            string mailbox = Path.Combine(dir, "wb200_il.lri");
+            string original = "DAYLOC 1 2 3";
+            File.WriteAllText(backup, original);
+            File.Copy(backup, mailbox);
+            string backupKey = "fh:00000001:00000001:00000001:100:12:" + original;
+            string presentedKey = "fh:00000001:00000002:00000003:100:12:" + original;
+            string otherKey = "fh:00000001:00000004:00000005:100:12:PNDLOC 9 9 9";
+
+            Assert(BridgeRestoreBinding.ArePublicationContentsEquivalent(backupKey, presentedKey),
+                "copied presentation should correlate with its recovery backup by content");
+            Assert(!BridgeRestoreBinding.ArePublicationContentsEquivalent(backupKey, otherKey),
+                "a different command must not correlate with the recovery backup");
+            Assert(File.Exists(backup) && File.ReadAllText(backup) == original,
+                "copy fallback presentation must retain the recovery backup");
+            Assert(!BridgeRestoreBinding.ShouldDeletePresentedBackup(true, false, false, false),
+                "unacknowledged copy presentation must not delete its recovery backup");
+            Assert(!BridgeRestoreBinding.ShouldDeletePresentedBackup(true, true, false, true),
+                "kept presented claim must not delete its recovery backup");
+            Assert(BridgeRestoreBinding.ShouldDeletePresentedBackup(true, true, false, false),
+                "acknowledged consumption should permit recovery backup cleanup");
+            if (BridgeRestoreBinding.ShouldDeletePresentedBackup(true, true, false, false))
+                File.Delete(backup);
+            Assert(!File.Exists(backup), "ack cleanup should remove the recovery backup");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch (Exception) { }
+        }
+    }
+
+    private static void TestCopyFallbackReplacementRePresentsRecovery()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "wb-copy-replace-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string backup = Path.Combine(dir, "recovery.claim");
+            string mailbox = Path.Combine(dir, "wb200_il.lri");
+            string original = "DAYLOC 1 2 3";
+            string replacement = "PNDLOC 9 9 9";
+            File.WriteAllText(backup, original);
+            File.Copy(backup, mailbox);
+            string backupKey = "fh:00000001:00000001:00000001:100:12:" + original;
+            string presentedKey = "fh:00000001:00000002:00000003:100:12:" + original;
+            string replacementKey = "fh:00000001:00000006:00000007:100:12:" + replacement;
+
+            Assert(BridgeRestoreBinding.ArePublicationContentsEquivalent(backupKey, presentedKey),
+                "copy fallback backup and presented copy should correlate by content");
+            Assert(BridgeRestoreBinding.ClassifyPresentedOccupant(true, replacementKey, false, presentedKey) == BridgePresentedOccupant.Different,
+                "a replacement publication should be classified as different from the presented copy");
+            Assert(File.Exists(backup) && File.ReadAllText(backup) == original,
+                "replacement must not consume the recovery backup");
+            File.WriteAllText(mailbox, replacement);
+            Assert(File.ReadAllText(mailbox) == replacement, "replacement should occupy the mailbox");
+            Assert(File.Exists(backup), "recovery backup should still be available to requeue the original");
+            File.Copy(backup, mailbox, true);
+            Assert(File.ReadAllText(mailbox) == original,
+                "re-presenting from the recovery copy should restore the original command");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch (Exception) { }
+        }
+    }
+
+    private static void TestCopyFallbackReclaimMatchesPresentedCopyIdentity()
+    {
+        string backupKey = "fh:00000001:00000001:00000001:100:12:DAYLOC 1 2 3";
+        string presentedKey = "fh:00000001:00000002:00000003:100:12:DAYLOC 1 2 3";
+        string otherKey = "fh:00000001:00000004:00000005:100:12:DAYLOC 4 5 6";
+        Assert(BridgeRestoreBinding.ClassifyPresentedReclaim(presentedKey, backupKey, true, backupKey, presentedKey) == BridgeReclaimOwnership.Exact,
+            "reclaim of the presented copy should match despite a different physical backup key");
+        Assert(BridgeRestoreBinding.ClassifyPresentedReclaim(presentedKey, backupKey, true, backupKey, backupKey) == BridgeReclaimOwnership.NoMatch,
+            "the private backup key itself is not the presented reclaim");
+        Assert(BridgeRestoreBinding.ClassifyPresentedReclaim(presentedKey, backupKey, true, otherKey, presentedKey) == BridgeReclaimOwnership.NoMatch,
+            "a changed recovery backup must prevent exact reclaim transfer");
+        Assert(BridgeRestoreBinding.ClassifyPresentedReclaim(presentedKey, backupKey, false, backupKey, presentedKey) == BridgeReclaimOwnership.NoMatch,
+            "a missing recovery backup must not transfer presented ownership");
+        Assert(BridgeRestoreBinding.ClassifyPresentedReclaim(presentedKey, backupKey, true, null, presentedKey) == BridgeReclaimOwnership.IdentityUnavailable,
+            "unreadable recovery backup identity must keep ownership pending");
+        Assert(BridgeRestoreBinding.ClassifyPresentedReclaim(presentedKey, backupKey, true, backupKey, otherKey) == BridgeReclaimOwnership.NoMatch,
+            "a different reclaimed publication must not match the presented copy");
+        Assert(BridgeRestoreBinding.ShouldDeletePresentedBackup(true, false, true, false),
+            "verified reclaim ownership transfer should permit recovery backup cleanup");
+    }
+
     public static int Main()
     {
+        TestClaimPathCreationEncodesOwnerProcessId();
         TestFindOrphanedClaimFiles();
+        TestCopyFallbackPresentationRetainsRecoveryUntilAck();
+        TestCopyFallbackReplacementRePresentsRecovery();
+        TestCopyFallbackReclaimMatchesPresentedCopyIdentity();
         TestFileIdentityHelper();
         TestMirrorRegistry();
         TestAllocatorAuthoritativePathAndWrap();

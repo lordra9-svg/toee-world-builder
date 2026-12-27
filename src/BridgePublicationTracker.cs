@@ -264,6 +264,76 @@ namespace ToEE_World_Builder
                 ? BridgeReclaimOwnership.Exact
                 : BridgeReclaimOwnership.NoMatch;
         }
+
+        // Returns the command text embedded in a publication key, or null when
+        // the key does not have the expected structure.
+        private static string GetPublicationKeyMessage(string publicationKey)
+        {
+            if (string.IsNullOrEmpty(publicationKey))
+                return null;
+            int colonCount = 0;
+            for (int i = 0; i < publicationKey.Length; i++)
+            {
+                if (publicationKey[i] != ':')
+                    continue;
+                colonCount++;
+                if (colonCount == 6)
+                    return publicationKey.Substring(i + 1);
+            }
+            return null;
+        }
+
+        // A copied presentation has a different physical FileIndex than its
+        // private recovery backup. Treat its key as the same publication only
+        // when the command content matches.
+        public static bool ArePublicationContentsEquivalent(string firstKey, string secondKey)
+        {
+            if (string.IsNullOrEmpty(firstKey) || string.IsNullOrEmpty(secondKey))
+                return false;
+            if (string.Equals(firstKey, secondKey, StringComparison.Ordinal))
+                return true;
+            string firstMessage = GetPublicationKeyMessage(firstKey);
+            string secondMessage = GetPublicationKeyMessage(secondKey);
+            return firstMessage != null && secondMessage != null
+                && string.Equals(firstMessage, secondMessage, StringComparison.Ordinal);
+        }
+
+        public static BridgeReclaimOwnership ClassifyPresentedReclaim(
+            string recordedPresentedKey,
+            string recordedBackupKey,
+            bool backupExists,
+            string currentBackupKey,
+            string reclaimedKey)
+        {
+            if (string.IsNullOrEmpty(reclaimedKey))
+                return BridgeReclaimOwnership.IdentityUnavailable;
+            string expectedPresentedKey = string.IsNullOrEmpty(recordedPresentedKey)
+                ? recordedBackupKey
+                : recordedPresentedKey;
+            if (string.IsNullOrEmpty(expectedPresentedKey) || string.IsNullOrEmpty(recordedBackupKey))
+                return BridgeReclaimOwnership.IdentityUnavailable;
+            if (!backupExists)
+                return BridgeReclaimOwnership.NoMatch;
+            if (string.IsNullOrEmpty(currentBackupKey))
+                return BridgeReclaimOwnership.IdentityUnavailable;
+            if (!string.Equals(currentBackupKey, recordedBackupKey, StringComparison.Ordinal))
+                return BridgeReclaimOwnership.NoMatch;
+            if (!ArePublicationContentsEquivalent(recordedBackupKey, expectedPresentedKey))
+                return BridgeReclaimOwnership.NoMatch;
+            return string.Equals(expectedPresentedKey, reclaimedKey, StringComparison.Ordinal)
+                ? BridgeReclaimOwnership.Exact
+                : BridgeReclaimOwnership.NoMatch;
+        }
+
+        // The private recovery backup must survive presentation replacements and
+        // reclaim attempts. It may be removed only once consumption is
+        // acknowledged or ownership has moved to a verified reclaimed copy.
+        public static bool ShouldDeletePresentedBackup(bool backupExists, bool consumptionAcknowledged, bool ownershipTransferredToReclaim, bool keepClaim)
+        {
+            if (!backupExists || keepClaim)
+                return false;
+            return consumptionAcknowledged || ownershipTransferredToReclaim;
+        }
     }
 
     public delegate string BridgePublicationKeyReader(string path);
@@ -397,6 +467,35 @@ namespace ToEE_World_Builder
 
         private static string HelperNextSiblingPath(string mailboxPath)
         {
+            return BridgeClaimRecovery.CreateClaimPath(mailboxPath);
+        }
+    }
+
+    public enum BridgeClaimOwnerStatus
+    {
+        Dead,
+        Live,
+        Indeterminate
+    }
+
+    public delegate BridgeClaimOwnerStatus BridgeClaimOwnerProbe(int processId, out string error);
+
+    public delegate bool BridgeClaimLegacyProcessProbe(out bool anotherSameNameProcessRunning, out string error);
+
+    // Finds pre-existing private Bridge claim files in the mailbox directory
+    // that are abandoned by their owning World Builder process. Returns full
+    // paths in deterministic sorted order. A missing directory is treated as
+    // having no claims; inspection errors are reported via error.
+    public static class BridgeClaimRecovery
+    {
+        public const string ClaimExtension = ".claim";
+
+        // Builds a claim filename encoding the owning World Builder process id
+        // (pidHex-randomHex.claim) so orphan scans can distinguish live work.
+        // If the path budget is too tight for the owner prefix it falls back to
+        // the legacy token-only name, which scans treat conservatively.
+        public static string CreateClaimPath(string mailboxPath)
+        {
             string directory = Path.GetDirectoryName(mailboxPath);
             if (string.IsNullOrEmpty(directory))
                 directory = ".";
@@ -408,28 +507,189 @@ namespace ToEE_World_Builder
                 fullDirectory = fullDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             if (fullDirectory.Length == 0)
                 fullDirectory = Path.DirectorySeparatorChar.ToString();
+            int maxPathLength = 259; // legacy .NET Framework limit leaves room for the terminating null
             int separatorLength = fullDirectory.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal) ? 0 : 1;
-            int maxTokenLength = 259 - (fullDirectory.Length + separatorLength) - ".claim".Length;
+            int availableForName = maxPathLength - (fullDirectory.Length + separatorLength);
+            int maxTokenLength = availableForName - ClaimExtension.Length;
             if (maxTokenLength < 1)
                 throw new IOException("Could not allocate a temporary sibling path for '" + mailboxPath + "'.");
-            int tokenLength = Math.Min(8, maxTokenLength);
+            string processIdHex = null;
+            int processId = GetCurrentProcessId();
+            if (processId > 0)
+                processIdHex = processId.ToString("X");
+            bool useProcessId = processIdHex != null && processIdHex.Length > 0
+                && maxTokenLength >= processIdHex.Length + 2;
+            int randomLength = useProcessId
+                ? Math.Min(8, maxTokenLength - processIdHex.Length - 1)
+                : Math.Min(8, maxTokenLength);
+            if (randomLength < 1)
+                throw new IOException("Could not allocate a temporary sibling path for '" + mailboxPath + "'.");
             for (int attempt = 0; attempt < 1000; attempt++)
             {
-                string token = Guid.NewGuid().ToString("N").Substring(0, tokenLength);
-                string candidate = Path.Combine(fullDirectory, token + ".claim");
+                string randomToken = Guid.NewGuid().ToString("N").Substring(0, randomLength);
+                string token = useProcessId ? processIdHex + "-" + randomToken : randomToken;
+                string candidate = Path.Combine(fullDirectory, token + ClaimExtension);
                 if (!File.Exists(candidate) && !Directory.Exists(candidate))
                     return candidate;
             }
             throw new IOException("Could not allocate a temporary sibling path for '" + mailboxPath + "'.");
         }
-    }
 
-    // Finds pre-existing private Bridge claim files in the mailbox directory.
-    // Returns full paths in deterministic sorted order. A missing directory is
-    // treated as having no claims; inspection errors are reported via error.
-    public static class BridgeClaimRecovery
-    {
+        private static int GetCurrentProcessId()
+        {
+            try { return System.Diagnostics.Process.GetCurrentProcess().Id; }
+            catch (Exception) { return -1; }
+        }
+
+        private static bool IsHexToken(string value, int minLength, int maxLength)
+        {
+            if (string.IsNullOrEmpty(value) || value.Length < minLength || value.Length > maxLength)
+                return false;
+            for (int i = 0; i < value.Length; i++)
+            {
+                char c = value[i];
+                bool isHex = (c >= '0' && c <= '9')
+                    || (c >= 'a' && c <= 'f')
+                    || (c >= 'A' && c <= 'F');
+                if (!isHex)
+                    return false;
+            }
+            return true;
+        }
+
+        private static bool TryParseGeneratedClaimName(string path, out bool legacy, out int ownerProcessId)
+        {
+            legacy = false;
+            ownerProcessId = 0;
+            string fileName = Path.GetFileName(path);
+            if (string.IsNullOrEmpty(fileName)
+                || !string.Equals(Path.GetExtension(fileName), ClaimExtension, StringComparison.OrdinalIgnoreCase))
+                return false;
+            string token = fileName.Substring(0, fileName.Length - ClaimExtension.Length);
+            if (token.Length == 0)
+                return false;
+            int dash = token.IndexOf('-');
+            if (dash >= 0)
+            {
+                if (token.IndexOf('-', dash + 1) >= 0)
+                    return false;
+                string pidPart = token.Substring(0, dash);
+                string randomPart = token.Substring(dash + 1);
+                if (!IsHexToken(pidPart, 1, 8) || !IsHexToken(randomPart, 1, 8))
+                    return false;
+                int pid;
+                if (!int.TryParse(pidPart, System.Globalization.NumberStyles.HexNumber,
+                        System.Globalization.CultureInfo.InvariantCulture, out pid)
+                    || pid <= 0)
+                    return false;
+                ownerProcessId = pid;
+                return true;
+            }
+            if (!IsHexToken(token, 1, 8))
+                return false;
+            legacy = true;
+            return true;
+        }
+
+        private static BridgeClaimOwnerStatus ProbeOwnerProcess(int processId, out string error)
+        {
+            error = null;
+            try
+            {
+                System.Diagnostics.Process current = System.Diagnostics.Process.GetCurrentProcess();
+                if (processId == current.Id)
+                    return BridgeClaimOwnerStatus.Live;
+                string currentName = current.ProcessName;
+                System.Diagnostics.Process candidate;
+                try
+                {
+                    candidate = System.Diagnostics.Process.GetProcessById(processId);
+                }
+                catch (ArgumentException)
+                {
+                    return BridgeClaimOwnerStatus.Dead;
+                }
+                catch (InvalidOperationException)
+                {
+                    return BridgeClaimOwnerStatus.Dead;
+                }
+                using (candidate)
+                {
+                    // A same-named live process is treated as the possible owner
+                    // even if another executable copy uses the shared bridge
+                    // directory; misclassifying live work as abandoned is worse
+                    // than leaving a dead claim for manual inspection.
+                    string candidateName = candidate.ProcessName;
+                    if (!string.Equals(candidateName, currentName, StringComparison.OrdinalIgnoreCase))
+                        return BridgeClaimOwnerStatus.Dead;
+                    return BridgeClaimOwnerStatus.Live;
+                }
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return BridgeClaimOwnerStatus.Indeterminate;
+            }
+        }
+
+        private static bool ProbeLegacyOwnerProcess(out bool anotherSameNameProcessRunning, out string error)
+        {
+            anotherSameNameProcessRunning = false;
+            error = null;
+            try
+            {
+                System.Diagnostics.Process current = System.Diagnostics.Process.GetCurrentProcess();
+                int currentId = current.Id;
+                string currentName = current.ProcessName;
+                System.Diagnostics.Process[] processes = System.Diagnostics.Process.GetProcessesByName(currentName);
+                bool probeFailed = false;
+                for (int i = 0; i < processes.Length; i++)
+                {
+                    System.Diagnostics.Process candidate = processes[i];
+                    try
+                    {
+                        if (candidate != null && candidate.Id != currentId)
+                            anotherSameNameProcessRunning = true;
+                    }
+                    catch (Exception ex)
+                    {
+                        error = ex.Message;
+                        probeFailed = true;
+                    }
+                    finally
+                    {
+                        if (candidate != null)
+                        {
+                            try { candidate.Close(); }
+                            catch (Exception) { }
+                        }
+                    }
+                }
+                if (probeFailed)
+                {
+                    anotherSameNameProcessRunning = false;
+                    return false;
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                anotherSameNameProcessRunning = false;
+                error = ex.Message;
+                return false;
+            }
+        }
+
         public static ArrayList FindOrphanedClaimFiles(string mailboxPath, out string error)
+        {
+            return FindOrphanedClaimFiles(mailboxPath, ProbeOwnerProcess, ProbeLegacyOwnerProcess, out error);
+        }
+
+        public static ArrayList FindOrphanedClaimFiles(
+            string mailboxPath,
+            BridgeClaimOwnerProbe ownerProbe,
+            BridgeClaimLegacyProcessProbe legacyProbe,
+            out string error)
         {
             ArrayList results = new ArrayList();
             error = null;
@@ -452,12 +712,48 @@ namespace ToEE_World_Builder
                 {
                     return results;
                 }
+                int currentProcessId = GetCurrentProcessId();
                 for (int i = 0; i < files.Length; i++)
                 {
                     string path = files[i];
                     if (string.IsNullOrEmpty(path))
                         continue;
-                    if (!string.Equals(Path.GetExtension(path), ".claim", StringComparison.OrdinalIgnoreCase))
+                    bool legacy;
+                    int ownerProcessId;
+                    if (!TryParseGeneratedClaimName(path, out legacy, out ownerProcessId))
+                        continue;
+                    if (legacy)
+                    {
+                        if (legacyProbe == null)
+                            continue;
+                        bool anotherRunning;
+                        string probeError;
+                        bool probed;
+                        try { probed = legacyProbe(out anotherRunning, out probeError); }
+                        catch (Exception)
+                        {
+                            probed = false;
+                            anotherRunning = false;
+                            probeError = null;
+                        }
+                        if (!probed || !string.IsNullOrEmpty(probeError) || anotherRunning)
+                            continue;
+                        results.Add(path);
+                        continue;
+                    }
+                    if (currentProcessId > 0 && ownerProcessId == currentProcessId)
+                        continue;
+                    if (ownerProbe == null)
+                        continue;
+                    string ownerProbeError;
+                    BridgeClaimOwnerStatus status;
+                    try { status = ownerProbe(ownerProcessId, out ownerProbeError); }
+                    catch (Exception)
+                    {
+                        status = BridgeClaimOwnerStatus.Indeterminate;
+                        ownerProbeError = null;
+                    }
+                    if (status != BridgeClaimOwnerStatus.Dead || !string.IsNullOrEmpty(ownerProbeError))
                         continue;
                     results.Add(path);
                 }
