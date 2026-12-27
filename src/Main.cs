@@ -1092,6 +1092,7 @@ namespace ToEE_World_Builder
 		public Worlded()
 		{
 			InitializeComponent();
+			Helper.WaypointObjectKeyProvider = new Helper.WaypointBridgeObjectKeyProvider(GetWaypointBridgeObjectKey);
 		}
 
 		protected override void Dispose( bool disposing )
@@ -25461,7 +25462,7 @@ namespace ToEE_World_Builder
 			if (replacements.Count > 0)
 			{
 				foreach (string replacement in replacements)
-					AddPendingRestoreClaim(replacement, false, null);
+					AddPendingRestoreClaim(replacement, false, BridgeRestoreBinding.ResolveReplacementObjectKey(Helper.TakeReplacementBridgeClaimObjectKey(replacement)));
 				SyncPendingBridgeRestoreState();
 			}
 			// Do not present an already queued restore ahead of an older unread claim

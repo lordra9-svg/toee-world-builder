@@ -270,6 +270,33 @@ public static class BridgePublicationTrackerTests
         }
     }
 
+    private static void TestReplacementRestoreRetainsClaimObjectKeyOrRejectsUnestablished()
+    {
+        string claimObjectKey = "npc-A|GUID-1|route-1";
+        string unestablished = BridgeRestoreBinding.ResolveReplacementObjectKey(null);
+        Assert(unestablished == BridgeRestoreBinding.UnestablishedWaypointObjectKey,
+            "missing claim-time object key should resolve to the unestablished sentinel");
+        Assert(!BridgeRestoreBinding.IsRestoredWaypointCompatible("WAYLOC", unestablished, claimObjectKey),
+            "replacement WAYLOC without a claim-time target must be rejected");
+        Assert(!BridgeRestoreBinding.IsRestoredWaypointCompatible("WAYLOCR", unestablished, claimObjectKey),
+            "replacement WAYLOCR without a claim-time target must be rejected");
+        Assert(BridgeRestoreBinding.IsRestoredWaypointCompatible("OBJLOC", unestablished, claimObjectKey),
+            "non-waypoint replacement commands do not use the waypoint object binding");
+
+        string resolved = BridgeRestoreBinding.ResolveReplacementObjectKey(claimObjectKey);
+        Assert(resolved == claimObjectKey, "claim-time object key should be preserved for replacements");
+        Assert(BridgeRestoreBinding.IsRestoredWaypointCompatible("WAYLOC", resolved, claimObjectKey),
+            "replacement WAYLOC should apply to the claim-time NPC");
+        Assert(BridgeRestoreBinding.IsRestoredWaypointCompatible("WAYLOCR", resolved, claimObjectKey),
+            "replacement WAYLOCR should apply to the claim-time NPC");
+        Assert(!BridgeRestoreBinding.IsRestoredWaypointCompatible("WAYLOC", resolved, "npc-B|GUID-2|route-1"),
+            "replacement WAYLOC must be rejected after an NPC switch");
+        Assert(!BridgeRestoreBinding.IsRestoredWaypointCompatible("WAYLOCR", resolved, "npc-B|GUID-2|route-1"),
+            "replacement WAYLOCR must be rejected after an NPC switch");
+        Assert(BridgeRestoreBinding.IsRestoredWaypointCompatible("OBJLOC", resolved, "npc-B|GUID-2|route-1"),
+            "non-waypoint replacement commands remain accepted after a switch");
+    }
+
     private static void TestUnreadDeferralRetainsRestoreObjectKey()
     {
         string currentKey = "npc-B|GUID-2|route-2";
@@ -624,6 +651,7 @@ public static class BridgePublicationTrackerTests
         TestPreservationPathAcknowledgesAndHoldsFreshCommand();
         TestIdentityFailureDoesNotBindOrProcess();
         TestWaypointRestoreKeepsClaimObjectKeyWithoutHardLink();
+        TestReplacementRestoreRetainsClaimObjectKeyOrRejectsUnestablished();
         TestUnreadDeferralRetainsRestoreObjectKey();
         TestMainClaimAcknowledgesPresentedConsumption();
         TestPresentedReclaimIdentityFailureStaysPending();

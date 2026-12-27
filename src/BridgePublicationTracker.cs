@@ -215,6 +215,13 @@ namespace ToEE_World_Builder
             return BridgePresentedOccupant.Different;
         }
 
+        public const string UnestablishedWaypointObjectKey = "!unestablished";
+
+        public static string ResolveReplacementObjectKey(string claimTimeObjectKey)
+        {
+            return string.IsNullOrEmpty(claimTimeObjectKey) ? UnestablishedWaypointObjectKey : claimTimeObjectKey;
+        }
+
         public static string ResolvePresentationObjectKey(string pendingObjectKey, bool keptPrivateClaim)
         {
             return pendingObjectKey;

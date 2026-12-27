@@ -102,7 +102,27 @@ namespace ToEE_World_Builder
         private static ArrayList ReplacementBridgeClaims = new ArrayList();
         private static ArrayList InvalidBridgeClaims = new ArrayList();
         private static Hashtable UnclassifiedBridgeClaims = new Hashtable(StringComparer.Ordinal);
+        private static Hashtable UnclassifiedBridgeClaimObjectKeys = new Hashtable(StringComparer.Ordinal);
+        private static Hashtable ReplacementBridgeClaimObjectKeys = new Hashtable(StringComparer.Ordinal);
         private static long BridgeDocumentGenerationCounter = 0;
+
+        public delegate string WaypointBridgeObjectKeyProvider();
+        public static WaypointBridgeObjectKeyProvider WaypointObjectKeyProvider;
+
+        private static string GetClaimTimeWaypointObjectKey()
+        {
+            try
+            {
+                WaypointBridgeObjectKeyProvider provider = WaypointObjectKeyProvider;
+                if (provider == null)
+                    return null;
+                return provider();
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
 
         public static void SetSarcMirror(string mirrorPath, uint validatedValue)
         {
@@ -309,11 +329,16 @@ namespace ToEE_World_Builder
                 // Keep presentation state so Main retries while recipient is inactive.
                 return;
             }
+            string claimTimeObjectKey = GetClaimTimeWaypointObjectKey();
             string movedKey = GetInteropPublicationKey(claimPath);
             if (movedKey == null)
             {
                 // Identity unavailable: retain unclassified until priority can be determined.
                 UnclassifiedBridgeClaims[claimPath] = expectedKey;
+                if (claimTimeObjectKey != null)
+                    UnclassifiedBridgeClaimObjectKeys[claimPath] = claimTimeObjectKey;
+                else
+                    UnclassifiedBridgeClaimObjectKeys.Remove(claimPath);
                 BridgeMailbox.PendingRestoreCount++;
                 BridgeMailbox.ClearPresentation();
                 return;
@@ -326,6 +351,10 @@ namespace ToEE_World_Builder
                 // Confirmed replacement: preserve behind existing restores, not as
                 // the exact presented restore's front-priority recovery claim.
                 ReplacementBridgeClaims.Add(claimPath);
+                if (claimTimeObjectKey != null)
+                    ReplacementBridgeClaimObjectKeys[claimPath] = claimTimeObjectKey;
+                else
+                    ReplacementBridgeClaimObjectKeys.Remove(claimPath);
                 BridgeMailbox.PendingRestoreCount++;
                 System.Windows.Forms.MessageBox.Show("A Bridge publication replaced the presented restore during editor close and could not be returned to the mailbox automatically. It was preserved and queued behind existing restores at:" + Environment.NewLine + Environment.NewLine + claimPath, "Bridge command preserved", System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Warning);
                 return;
@@ -350,6 +379,7 @@ namespace ToEE_World_Builder
                 if (!claimExists)
                 {
                     UnclassifiedBridgeClaims.Remove(path);
+                    UnclassifiedBridgeClaimObjectKeys.Remove(path);
                     if (BridgeMailbox.PendingRestoreCount > 0)
                         BridgeMailbox.PendingRestoreCount--;
                     continue;
@@ -362,16 +392,25 @@ namespace ToEE_World_Builder
                     if (!terminalRejected)
                         continue;
                     UnclassifiedBridgeClaims.Remove(path);
+                    UnclassifiedBridgeClaimObjectKeys.Remove(path);
                     InvalidBridgeClaims.Add(path);
                     if (BridgeMailbox.PendingRestoreCount > 0)
                         BridgeMailbox.PendingRestoreCount--;
                     continue;
                 }
                 UnclassifiedBridgeClaims.Remove(path);
+                string claimTimeObjectKey = UnclassifiedBridgeClaimObjectKeys[path] as string;
+                UnclassifiedBridgeClaimObjectKeys.Remove(path);
                 if (string.Equals(actualKey, expectedKey, StringComparison.Ordinal))
                     ReclaimedBridgeClaims.Add(path);
                 else
+                {
                     ReplacementBridgeClaims.Add(path);
+                    if (claimTimeObjectKey != null)
+                        ReplacementBridgeClaimObjectKeys[path] = claimTimeObjectKey;
+                    else
+                        ReplacementBridgeClaimObjectKeys.Remove(path);
+                }
             }
         }
 
@@ -404,6 +443,13 @@ namespace ToEE_World_Builder
             ArrayList result = ReplacementBridgeClaims;
             ReplacementBridgeClaims = new ArrayList();
             return result;
+        }
+
+        public static string TakeReplacementBridgeClaimObjectKey(string path)
+        {
+            string objectKey = ReplacementBridgeClaimObjectKeys[path] as string;
+            ReplacementBridgeClaimObjectKeys.Remove(path);
+            return objectKey;
         }
 
         public static ArrayList TakeInvalidReclaimedBridgeClaims()
