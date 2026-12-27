@@ -596,12 +596,14 @@ public static class BridgePublicationTrackerTests
         string invalidDir = Path.Combine(dir, "invalid");
         string evilDir = Path.Combine(dir, "evil");
         string existingNoExeDir = Path.Combine(dir, "existing-no-exe");
+        string unreadableDir = Path.Combine(dir, "unreadable");
         Directory.CreateDirectory(installDir);
         Directory.CreateDirectory(launchDir);
         Directory.CreateDirectory(copyDir);
         Directory.CreateDirectory(invalidDir);
         Directory.CreateDirectory(evilDir);
         Directory.CreateDirectory(existingNoExeDir);
+        Directory.CreateDirectory(unreadableDir);
         try
         {
             string allocatorPath = Path.Combine(installDir, "ToEE World Builder.sar");
@@ -609,6 +611,7 @@ public static class BridgePublicationTrackerTests
             File.WriteAllText(Path.Combine(launchDir, "ToEE World Builder.exe"), "");
             File.WriteAllText(Path.Combine(copyDir, "ToEE World Builder.exe"), "");
             File.WriteAllText(Path.Combine(invalidDir, "ToEE World Builder.exe"), "");
+            File.WriteAllText(Path.Combine(unreadableDir, "ToEE World Builder.exe"), "");
             string launchMirror = Path.Combine(launchDir, "ToEE World Builder.sar");
             string copyMirror = Path.Combine(copyDir, "ToEE World Builder.sar");
             File.WriteAllText(copyMirror, "SARC=6000" + Environment.NewLine + "[END INTERNAL PATCH]" + Environment.NewLine);
@@ -616,6 +619,8 @@ public static class BridgePublicationTrackerTests
             File.WriteAllText(existingNoExeMirror, "SARC=6000" + Environment.NewLine + "[END INTERNAL PATCH]" + Environment.NewLine);
             string invalidMirror = Path.Combine(invalidDir, "ToEE World Builder.sar");
             File.WriteAllText(invalidMirror, "not a valid allocator");
+            string unreadableMirror = Path.Combine(unreadableDir, "ToEE World Builder.sar");
+            Directory.CreateDirectory(unreadableMirror);
             string wrongName = Path.Combine(launchDir, "other.sar");
             string evilMirror = Path.Combine(evilDir, "ToEE World Builder.sar");
 
@@ -638,7 +643,6 @@ public static class BridgePublicationTrackerTests
             registry.Add(evilMirror);
             registry.Add(launchMirror);
             registry.Add(copyMirror);
-            registry.Add(existingNoExeMirror);
             registry.Add(wrongName);
             registry.Add(invalidMirror);
             registry.Add(allocatorPath);
@@ -653,6 +657,22 @@ public static class BridgePublicationTrackerTests
                 "filter should accept the existing mirror copy in a World Builder directory");
             Assert(SarcAllocator.FilterRegistryMirrorPaths(null, allocatorPath).Count == 0,
                 "null registry should filter to an empty list");
+
+            ArrayList missingExeRegistry = new ArrayList();
+            missingExeRegistry.Add(existingNoExeMirror);
+            bool missingExeThrew = false;
+            try { SarcAllocator.FilterRegistryMirrorPaths(missingExeRegistry, allocatorPath); }
+            catch (IOException) { missingExeThrew = true; }
+            Assert(missingExeThrew,
+                "previously registered mirror whose expected executable is missing must fail closed instead of being dropped");
+
+            ArrayList unreadableRegistry = new ArrayList();
+            unreadableRegistry.Add(unreadableMirror);
+            bool unreadableThrew = false;
+            try { SarcAllocator.FilterRegistryMirrorPaths(unreadableRegistry, allocatorPath); }
+            catch (IOException) { unreadableThrew = true; }
+            Assert(unreadableThrew,
+                "registered mirror that cannot be read must fail closed instead of being dropped");
         }
         finally
         {

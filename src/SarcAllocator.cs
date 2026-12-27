@@ -81,6 +81,76 @@ namespace ToEE_World_Builder
             return string.Equals(mirrorName, allocatorName, StringComparison.OrdinalIgnoreCase);
         }
 
+        private enum RegistryMirrorApproval
+        {
+            Rejected,
+            Approved,
+            InspectionFailed
+        }
+
+        // Classifies a registry-sourced mirror without discarding entries whose
+        // inspection failed. Rejected covers malformed or disallowed destinations;
+        // InspectionFailed means the destination could not be verified and must
+        // fail closed instead of being silently dropped from the registry.
+        private static RegistryMirrorApproval ClassifyRegistryMirrorPath(string mirrorPath, string allocatorPath, out string inspectionError)
+        {
+            inspectionError = null;
+            string mirrorFullPath = NormalizeMirrorPath(mirrorPath);
+            string allocatorFullPath = NormalizeMirrorPath(allocatorPath);
+            if (mirrorFullPath == null || allocatorFullPath == null)
+                return RegistryMirrorApproval.Rejected;
+            if (string.Equals(mirrorFullPath, allocatorFullPath, StringComparison.OrdinalIgnoreCase))
+                return RegistryMirrorApproval.Rejected;
+            if (!HasAllocatorMirrorFileName(mirrorFullPath, allocatorFullPath))
+                return RegistryMirrorApproval.Rejected;
+            string directory = Path.GetDirectoryName(mirrorFullPath);
+            if (string.IsNullOrEmpty(directory))
+                return RegistryMirrorApproval.Rejected;
+            string executableName = Path.GetFileNameWithoutExtension(Path.GetFileName(allocatorFullPath)) + ".exe";
+            if (executableName.Length <= 4)
+                return RegistryMirrorApproval.Rejected;
+            string mirrorProbeError;
+            bool mirrorExists = ProbeFileExists(mirrorFullPath, out mirrorProbeError);
+            if (mirrorProbeError != null)
+            {
+                inspectionError = "Could not inspect the registered mirror: " + mirrorProbeError;
+                return RegistryMirrorApproval.InspectionFailed;
+            }
+            string executableProbeError;
+            bool executableExists = ProbeFileExists(Path.Combine(directory, executableName), out executableProbeError);
+            if (executableProbeError != null)
+            {
+                inspectionError = "Could not inspect the expected World Builder executable: " + executableProbeError;
+                return RegistryMirrorApproval.InspectionFailed;
+            }
+            if (!executableExists)
+            {
+                // An absent mirror in an arbitrary directory is permanently
+                // rejected; an existing target is a previously registered
+                // directory that cannot be verified while its executable is
+                // missing, so startup must stop rather than drop the entry.
+                if (!mirrorExists)
+                    return RegistryMirrorApproval.Rejected;
+                inspectionError = "The expected World Builder executable '" + executableName + "' is missing from the registered mirror directory.";
+                return RegistryMirrorApproval.InspectionFailed;
+            }
+            if (!mirrorExists)
+                return RegistryMirrorApproval.Approved;
+            bool malformed = false;
+            try
+            {
+                ReadAllocatorValue(mirrorFullPath, out malformed);
+                return RegistryMirrorApproval.Approved;
+            }
+            catch (Exception ex)
+            {
+                if (malformed)
+                    return RegistryMirrorApproval.Rejected;
+                inspectionError = "Could not read the registered mirror: " + ex.Message;
+                return RegistryMirrorApproval.InspectionFailed;
+            }
+        }
+
         // Restricts registry-sourced mirrors to the allocator filename inside
         // a World Builder install/launch directory (identified by its
         // executable). Existing targets must also parse as a valid allocator
@@ -88,44 +158,8 @@ namespace ToEE_World_Builder
         // filesystem locations or creating arbitrary absent destinations.
         public static bool IsApprovedRegistryMirrorPath(string mirrorPath, string allocatorPath)
         {
-            string mirrorFullPath = NormalizeMirrorPath(mirrorPath);
-            string allocatorFullPath = NormalizeMirrorPath(allocatorPath);
-            if (mirrorFullPath == null || allocatorFullPath == null)
-                return false;
-            if (string.Equals(mirrorFullPath, allocatorFullPath, StringComparison.OrdinalIgnoreCase))
-                return false;
-            if (!HasAllocatorMirrorFileName(mirrorFullPath, allocatorFullPath))
-                return false;
-            string directory = Path.GetDirectoryName(mirrorFullPath);
-            if (string.IsNullOrEmpty(directory))
-                return false;
-            string executableName = Path.GetFileNameWithoutExtension(Path.GetFileName(allocatorFullPath)) + ".exe";
-            if (executableName.Length <= 4)
-                return false;
-            try
-            {
-                if (!File.Exists(Path.Combine(directory, executableName)))
-                    return false;
-            }
-            catch (Exception)
-            {
-                return false;
-            }
-            string mirrorProbeError;
-            bool mirrorExists = ProbeFileExists(mirrorFullPath, out mirrorProbeError);
-            if (mirrorProbeError != null)
-                return false;
-            if (!mirrorExists)
-                return true;
-            try
-            {
-                ReadAllocatorValue(mirrorFullPath);
-                return true;
-            }
-            catch (Exception)
-            {
-                return false;
-            }
+            string inspectionError;
+            return ClassifyRegistryMirrorPath(mirrorPath, allocatorPath, out inspectionError) == RegistryMirrorApproval.Approved;
         }
 
         public static ArrayList FilterRegistryMirrorPaths(ArrayList registeredPaths, string allocatorPath)
@@ -139,7 +173,11 @@ namespace ToEE_World_Builder
                 string normalizedPath = NormalizeMirrorPath(entry as string);
                 if (normalizedPath == null || seen.ContainsKey(normalizedPath))
                     continue;
-                if (!IsApprovedRegistryMirrorPath(normalizedPath, allocatorPath))
+                string inspectionError;
+                RegistryMirrorApproval approval = ClassifyRegistryMirrorPath(normalizedPath, allocatorPath, out inspectionError);
+                if (approval == RegistryMirrorApproval.InspectionFailed)
+                    throw new IOException("Could not verify the registered SARC allocator mirror at '" + normalizedPath + "': " + (inspectionError ?? "inspection failed"));
+                if (approval != RegistryMirrorApproval.Approved)
                     continue;
                 seen[normalizedPath] = true;
                 approved.Add(normalizedPath);
@@ -497,6 +535,15 @@ namespace ToEE_World_Builder
         // rules as the allocator read-modify-write path.
         public static uint ReadAllocatorValue(string path)
         {
+            bool malformed;
+            return ReadAllocatorValue(path, out malformed);
+        }
+
+        // Overload that distinguishes malformed content (permanent rejection)
+        // from an IO or sharing failure while opening or reading the file.
+        private static uint ReadAllocatorValue(string path, out bool malformed)
+        {
+            malformed = false;
             uint value = 0;
             bool foundSarcValue = false;
             bool foundEndMarker = false;
@@ -516,15 +563,24 @@ namespace ToEE_World_Builder
                         continue;
                     string[] parts = line.Split('=');
                     if (parts.Length < 2 || !UInt32.TryParse(parts[1], out value))
+                    {
+                        malformed = true;
                         throw new IOException("The SARC allocator file contains a malformed value.");
+                    }
                     if (parts[0] == "SARC")
                         foundSarcValue = true;
                 }
             }
             if (!foundEndMarker)
+            {
+                malformed = true;
                 throw new IOException("The SARC allocator file is missing its end marker.");
+            }
             if (!foundSarcValue)
+            {
+                malformed = true;
                 throw new IOException("The SARC allocator file has no SARC allocation entry.");
+            }
             return value;
         }
 
