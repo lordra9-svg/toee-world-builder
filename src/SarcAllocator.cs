@@ -427,16 +427,32 @@ namespace ToEE_World_Builder
                 throw new IOException("Could not inspect the " + description + " at '" + targetPath + "': " + probeError);
             if (content.Length == 0)
             {
-                if (!exists)
+                // Clear a stale backup before removing the current file so a
+                // failed backup removal never leaves the target missing beside
+                // a backup that makes later reads fail closed.
+                string backupProbeError;
+                bool backupExists = ProbeFileExists(backupPath, out backupProbeError);
+                if (backupProbeError != null)
+                    throw new IOException("Could not inspect the " + description + " backup at '" + backupPath + "': " + backupProbeError);
+                if (backupExists)
                 {
-                    string backupProbeError;
-                    bool backupExists = ProbeFileExists(backupPath, out backupProbeError);
-                    if (backupProbeError != null)
-                        throw new IOException("Could not inspect the " + description + " backup at '" + backupPath + "': " + backupProbeError);
-                    if (backupExists)
-                        throw new IOException("A previous " + description + " backup remains at '" + backupPath + "' and will not be discarded.");
-                    return;
+                    try
+                    {
+                        File.Delete(backupPath);
+                    }
+                    catch (Exception ex)
+                    {
+                        throw new IOException("Could not remove the previous " + description + " backup at '" + backupPath + "': " + ex.Message, ex);
+                    }
+                    string verifyProbeError;
+                    bool backupStillExists = ProbeFileExists(backupPath, out verifyProbeError);
+                    if (verifyProbeError != null)
+                        throw new IOException("Could not verify removal of the previous " + description + " backup at '" + backupPath + "': " + verifyProbeError);
+                    if (backupStillExists)
+                        throw new IOException("The previous " + description + " backup at '" + backupPath + "' could not be removed.");
                 }
+                if (!exists)
+                    return;
                 try
                 {
                     File.Delete(targetPath);
@@ -444,14 +460,6 @@ namespace ToEE_World_Builder
                 catch (Exception ex)
                 {
                     throw new IOException("Could not remove the " + description + " at '" + targetPath + "': " + ex.Message, ex);
-                }
-                try
-                {
-                    if (File.Exists(backupPath))
-                        File.Delete(backupPath);
-                }
-                catch (Exception)
-                {
                 }
                 return;
             }

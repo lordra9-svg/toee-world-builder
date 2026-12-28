@@ -12842,7 +12842,7 @@ namespace ToEE_World_Builder
 							throw new IOException("Could not read the install-directory SARC file: " + existingError);
 						if (!appExists)
 						{
-							if (launchDiffers)
+							if (launchAdmissible)
 							{
 								string probeError;
 								bool launchExists = ProbeSarcFileExists(launchSarc, out probeError);
@@ -13009,6 +13009,21 @@ namespace ToEE_World_Builder
 								{
 									// Publish the registry before changing the authoritative allocator so
 									// canceling a failed registry save leaves the previous history in place.
+									// If the allocator replacement then fails, restore the previous registry
+									// so a restart does not adopt a mirror over the unchanged install file.
+									string priorRegistryProbeError;
+									bool priorRegistryExists = SarcAllocator.ProbeFileExists(registryPath, out priorRegistryProbeError);
+									if (priorRegistryProbeError != null)
+										throw new IOException("Could not inspect the SARC allocator mirror list at '" + registryPath + "': " + priorRegistryProbeError);
+									string priorRegistryText = null;
+									if (priorRegistryExists)
+									{
+										try { priorRegistryText = File.ReadAllText(registryPath); }
+										catch (Exception priorReadError)
+										{
+											throw new IOException("Could not read the SARC allocator mirror list at '" + registryPath + "': " + priorReadError.Message, priorReadError);
+										}
+									}
 									Hashtable yesRegistrySeen = new Hashtable(StringComparer.OrdinalIgnoreCase);
 									yesRegistrySeen[appSarcFull] = true;
 									ArrayList yesRegistryEntries = new ArrayList();
@@ -13018,7 +13033,27 @@ namespace ToEE_World_Builder
 										AddMirrorCandidate(yesRegistryEntries, yesRegistrySeen, launchSarc);
 									SarcAllocator.WriteMirrorRegistry(registryPath, yesRegistryEntries);
 									string appTemp = Helper.GetSiblingTempPath(appSarc, ".tmp");
-									SarcAllocator.WriteAllocatorFile(appSarc, guardedMirrorText, appTemp, SarcAllocator.GetBackupPath(appSarc), null);
+									try
+									{
+										SarcAllocator.WriteAllocatorFile(appSarc, guardedMirrorText, appTemp, SarcAllocator.GetBackupPath(appSarc), null);
+									}
+									catch (Exception allocatorReplaceError)
+									{
+										try
+										{
+											ArrayList priorRegistryEntries = priorRegistryExists
+												? SarcAllocator.ParseMirrorPaths(priorRegistryText)
+												: new ArrayList();
+											SarcAllocator.WriteMirrorRegistry(registryPath, priorRegistryEntries);
+										}
+										catch (Exception registryRollbackError)
+										{
+											throw new IOException("The SARC allocator replacement failed and the previous mirror list could not be restored. Replacement error: " + allocatorReplaceError.Message + " Restore error: " + registryRollbackError.Message, allocatorReplaceError);
+										}
+										if (allocatorReplaceError is IOException)
+											throw;
+										throw new IOException("The SARC allocator replacement failed; the previous mirror list was restored. " + allocatorReplaceError.Message, allocatorReplaceError);
+									}
 								}
 								else
 								{
@@ -13095,6 +13130,30 @@ namespace ToEE_World_Builder
 								MessageBoxButtons.RetryCancel,
 								MessageBoxIcon.Warning);
 							if (registryChoice != DialogResult.Retry)
+								return false;
+							continue;
+						}
+						string mirrorValuesPath = SarcAllocator.GetMirrorValidatedValuesPath(appSarc);
+						try
+						{
+							SarcAllocator.ReadMirrorValidatedValues(appSarc);
+						}
+						catch (Exception mirrorValuesError)
+						{
+							if (lockTaken)
+							{
+								allocatorLock.ReleaseMutex();
+								lockTaken = false;
+							}
+							DialogResult mirrorValuesChoice = MessageBox.Show(
+								"The SARC mirror validated value list could not be read:" + Environment.NewLine + Environment.NewLine +
+								mirrorValuesPath + Environment.NewLine + Environment.NewLine +
+								mirrorValuesError.Message + Environment.NewLine + Environment.NewLine +
+								"Startup cannot continue without a valid mirror value list. The file has been left unmodified. Choose Retry to check it again. Choose Cancel to stop startup.",
+								"SARC mirror value list not readable",
+								MessageBoxButtons.RetryCancel,
+								MessageBoxIcon.Warning);
+							if (mirrorValuesChoice != DialogResult.Retry)
 								return false;
 							continue;
 						}
@@ -25791,9 +25850,29 @@ namespace ToEE_World_Builder
 						string candidatePath = (string)PENDING_BRIDGE_RESTORE_PATHS[i];
 						string candidateRecipient;
 						BridgeClaimClassification candidateKind = ClassifyBridgeClaim(candidatePath, out candidateRecipient);
+						bool candidateUnread = candidateKind == BridgeClaimClassification.ReadFailed;
+						bool candidateConfirmedAbsent = false;
+						if (candidateUnread)
+						{
+							string candidateProbeError;
+							bool candidateExists = ProbeBridgePath(candidatePath, out candidateProbeError);
+							candidateConfirmedAbsent = !candidateExists && candidateProbeError == null;
+						}
 						BridgeBypassCandidateAction candidateAction = BridgeRestoreBinding.DecideBypassCandidate(
 							candidateKind == BridgeClaimClassification.Main,
-							candidateKind == BridgeClaimClassification.ReadFailed);
+							candidateUnread,
+							candidateConfirmedAbsent);
+						if (candidateAction == BridgeBypassCandidateAction.SkipMissing)
+						{
+							// The claim was confirmed absent, so like the head of the
+							// queue it cannot be delivered and is dropped from the scan.
+							PENDING_BRIDGE_RESTORE_PATHS.RemoveAt(i);
+							RESTORE_CLAIM_OBJECT_KEYS.Remove(candidatePath);
+							SyncPendingBridgeRestoreState();
+							ResetBlockedBridgeRestore();
+							i--;
+							continue;
+						}
 						if (candidateAction == BridgeBypassCandidateAction.BlockOnUnread)
 						{
 							// An unreadable claim keeps its place in the order; hold

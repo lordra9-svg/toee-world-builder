@@ -236,7 +236,10 @@ namespace ToEE_World_Builder
     {
         Continue,
         SelectMain,
-        BlockOnUnread
+        BlockOnUnread,
+        // Only for a ReadFailed candidate the filesystem confirms is absent:
+        // drop it from the queue and keep scanning instead of blocking.
+        SkipMissing
     }
 
     // Carries claim-time waypoint bindings through Main's presented-restore
@@ -271,8 +274,17 @@ namespace ToEE_World_Builder
         // (Invalid/TerminallyRejected) and Secondary claims may be skipped.
         public static BridgeBypassCandidateAction DecideBypassCandidate(bool isMain, bool isUnverifiableRead)
         {
+            return DecideBypassCandidate(isMain, isUnverifiableRead, false);
+        }
+
+        // Same decision with the confirmed-absence probe result for a claim
+        // whose read failed. Only a probe that confirmed absence (missing with
+        // no probe error) lets the scan drop the entry; an unconfirmed read
+        // failure (probe error or existing-but-unreadable) stays a barrier.
+        public static BridgeBypassCandidateAction DecideBypassCandidate(bool isMain, bool isUnverifiableRead, bool confirmedAbsent)
+        {
             if (isUnverifiableRead)
-                return BridgeBypassCandidateAction.BlockOnUnread;
+                return confirmedAbsent ? BridgeBypassCandidateAction.SkipMissing : BridgeBypassCandidateAction.BlockOnUnread;
             if (isMain)
                 return BridgeBypassCandidateAction.SelectMain;
             return BridgeBypassCandidateAction.Continue;

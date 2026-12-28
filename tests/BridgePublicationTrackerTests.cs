@@ -463,6 +463,14 @@ public static class BridgePublicationTrackerTests
             "Secondary, Invalid and TerminallyRejected candidates must not block the bypass scan");
         Assert(BridgeRestoreBinding.DecideBypassCandidate(true, true) == BridgeBypassCandidateAction.BlockOnUnread,
             "an unreadable claim must block even before its kind is known");
+        Assert(BridgeRestoreBinding.DecideBypassCandidate(true, true, false) == BridgeBypassCandidateAction.BlockOnUnread,
+            "an unreadable claim without a confirmed-absence probe must still block");
+        Assert(BridgeRestoreBinding.DecideBypassCandidate(false, true, false) == BridgeBypassCandidateAction.BlockOnUnread,
+            "a probe error keeps an unreadable secondary candidate as a barrier");
+        Assert(BridgeRestoreBinding.DecideBypassCandidate(false, true, true) == BridgeBypassCandidateAction.SkipMissing,
+            "a ReadFailed candidate confirmed absent is skipped by the bypass scan");
+        Assert(BridgeRestoreBinding.DecideBypassCandidate(true, true, true) == BridgeBypassCandidateAction.SkipMissing,
+            "a confirmed-absent unread candidate is skipped instead of selected or blocked");
     }
 
     private static void TestPresentedReclaimIdentityFailureStaysPending()
@@ -1181,6 +1189,29 @@ public static class BridgePublicationTrackerTests
             catch (IOException) { threw = true; }
             Assert(threw, "creating a registry over a stale backup must throw IOException");
             File.Delete(backupAfterWrite);
+
+            // Clearing the registry must remove a stale backup before deleting
+            // the current file; if the backup cannot be removed the current
+            // file must stay intact so reads do not fail closed.
+            SarcAllocator.WriteMirrorRegistry(registryPath, parsed);
+            Directory.CreateDirectory(backupAfterWrite);
+            File.WriteAllText(Path.Combine(backupAfterWrite, "busy"), "busy");
+            threw = false;
+            try { SarcAllocator.WriteMirrorRegistry(registryPath, new ArrayList()); }
+            catch (IOException) { threw = true; }
+            Assert(threw, "clearing a registry with an unremovable stale backup must throw IOException");
+            Assert(File.Exists(registryPath), "failed backup removal must leave the current registry intact");
+            Assert(SarcAllocator.ReadMirrorRegistry(registryPath).Count == 2,
+                "failed backup removal must keep the registry readable");
+            Directory.Delete(backupAfterWrite, true);
+            SarcAllocator.WriteMirrorRegistry(registryPath, new ArrayList());
+            Assert(!File.Exists(registryPath), "clearing the registry should delete it once the backup is gone");
+            Assert(!File.Exists(backupAfterWrite), "clearing the registry must not leave a backup");
+            SarcAllocator.WriteMirrorRegistry(registryPath, parsed);
+            File.WriteAllText(backupAfterWrite, "stale backup");
+            SarcAllocator.WriteMirrorRegistry(registryPath, new ArrayList());
+            Assert(!File.Exists(registryPath), "clearing the registry should remove the current file");
+            Assert(!File.Exists(backupAfterWrite), "clearing the registry should remove the stale backup first");
         }
         finally
         {
