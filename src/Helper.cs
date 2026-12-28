@@ -1145,6 +1145,10 @@ namespace ToEE_World_Builder
                         ArrayList registeredMirrors = SarcAllocator.FilterRegistryMirrorPaths(SarcAllocator.ReadMirrorRegistry(SarcAllocator.GetMirrorRegistryPath(allocatorPath)), allocatorPath);
                         ArrayList activeMirrors = SarcAllocator.MergeMirrorPaths(SarcMirrorPaths, registeredMirrors, allocatorPath);
                         SarcMirrorPaths = activeMirrors;
+                        // Merge the session's cached snapshots with the shared on-disk
+                        // mirror value list so a validated stale mirror written by another
+                        // session is not mistaken for an independently changed one.
+                        Hashtable validatedMirrorValues = SarcAllocator.MergeMirrorValidatedValues(SarcMirrorValidatedValues, SarcAllocator.ReadMirrorValidatedValues(allocatorPath));
                         // Open share-deny-write guards for every existing mirror
                         // before validation and hold them through replacement so an
                         // older editor cannot advance a mirror in between.
@@ -1168,13 +1172,13 @@ namespace ToEE_World_Builder
                             if (!guardedMirrors.ContainsKey(mirrorPath))
                                 continue;
                             UInt32 mirrorValue = SarcAllocator.ReadAllocatorValue(mirrorPath);
-                            SarcMirrorSyncState mirrorState = SarcAllocator.ClassifyMirrorState(SarcMirrorValidatedValues, mirrorPath, sa_mem_index, mirrorValue);
+                            SarcMirrorSyncState mirrorState = SarcAllocator.ClassifyMirrorState(validatedMirrorValues, mirrorPath, sa_mem_index, mirrorValue);
                             if (mirrorState == SarcMirrorSyncState.Divergent)
                                 throw new IOException("The SARC allocator mirror at '" + mirrorPath + "' has SARC=" + mirrorValue.ToString() + " but the active allocator at '" + allocatorPath + "' has SARC=" + sa_mem_index.ToString() + "; the mirror changed independently of the active allocation history, refusing to allocate.");
                             // Record the accepted value before the allocator advances so a
                             // failed mirror write can be recovered as a validated stale
                             // snapshot on the next allocation instead of looking divergent.
-                            SarcAllocator.RecordValidatedMirrorValue(SarcMirrorValidatedValues, mirrorPath, mirrorValue);
+                            SarcAllocator.RecordValidatedMirrorValue(validatedMirrorValues, mirrorPath, mirrorValue);
                         }
                         UInt32 sa_mem_indexA = SarcAllocator.NextIndex(sa_mem_index, NewRandom().Next(5, 8));
                         string sarcContent = "// FOR THE SAKE OF YOUR OWN SANITY, DO **NOT** MODIFY THIS FILE!!!" + Environment.NewLine +
@@ -1182,14 +1186,19 @@ namespace ToEE_World_Builder
                             Environment.NewLine + "SARC=" + sa_mem_indexA.ToString() + Environment.NewLine + "[END INTERNAL PATCH]" + Environment.NewLine;
                         string allocatorTemp = GetSiblingTempPath(allocatorPath, ".tmp");
                         string allocatorBackup = SarcAllocator.GetBackupPath(allocatorPath);
+                        // Persist the accepted snapshots before the authoritative allocator
+                        // advances so a later session can recognize a failed mirror write as
+                        // a validated stale mirror rather than an independent divergence.
+                        SarcAllocator.WriteMirrorValidatedValues(allocatorPath, validatedMirrorValues);
                         SarcAllocator.WriteAllocatorFile(allocatorPath, sarcContent, allocatorTemp, allocatorBackup, null);
                         foreach (object entry in activeMirrors)
                         {
                             string mirrorPath = (string)entry;
                             string mirrorTemp = GetSiblingTempPath(mirrorPath, ".tmp");
                             SarcAllocator.WriteMirrorAllocatorFile(mirrorPath, sarcContent, mirrorTemp);
-                            SarcAllocator.RecordValidatedMirrorValue(SarcMirrorValidatedValues, mirrorPath, sa_mem_indexA);
+                            SarcAllocator.RecordValidatedMirrorValue(validatedMirrorValues, mirrorPath, sa_mem_indexA);
                         }
+                        SarcMirrorValidatedValues = validatedMirrorValues;
                         return sa_mem_index;
                     }
                     finally

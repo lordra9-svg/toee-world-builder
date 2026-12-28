@@ -1476,6 +1476,175 @@ public static class BridgePublicationTrackerTests
             "null copy key must be ignored by registration");
     }
 
+    private static void TestMirrorValidatedValuesSidecar()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "wb-mirror-values-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string allocatorPath = Path.Combine(dir, "ToEE World Builder.sar");
+            string sidecarPath = SarcAllocator.GetMirrorValidatedValuesPath(allocatorPath);
+            Assert(Path.GetDirectoryName(sidecarPath) == dir, "mirror value list should be a sibling of the allocator");
+            Assert(Path.GetFileName(sidecarPath) == ".toee-wb-sar.mirror-values", "mirror value list should use the fixed sibling name");
+
+            Hashtable missing = SarcAllocator.ReadMirrorValidatedValues(allocatorPath);
+            Assert(missing != null && missing.Count == 0, "missing mirror value list should read as empty");
+
+            string firstMirror = Path.Combine(dir, "A.sar");
+            string secondMirror = Path.Combine(dir, "b.sar");
+            string formatted = SarcAllocator.FormatMirrorValidatedValues(BuildMirrorValues(firstMirror, 6000, secondMirror, 5730));
+            string tab = ((char)9).ToString();
+            Assert(formatted == "6000" + tab + firstMirror + Environment.NewLine + "5730" + tab + secondMirror,
+                "formatter should emit sorted value/path entries separated by newlines");
+            Assert(SarcAllocator.FormatMirrorValidatedValues(null) == "", "null mirror values should format to empty");
+            Assert(SarcAllocator.FormatMirrorValidatedValues(new Hashtable()) == "", "empty mirror values should format to empty");
+
+            string nl = Environment.NewLine;
+            string messy = nl + nl + " 6000 " + tab + " " + firstMirror + " " + nl + "5730" + tab + secondMirror + nl + "6001" + tab + firstMirror.ToUpperInvariant() + nl + nl;
+            Hashtable parsed = SarcAllocator.ParseMirrorValidatedValues(messy);
+            Assert(parsed.Count == 2, "parser should ignore blanks and dedupe paths case-insensitively");
+            Assert(Convert.ToUInt32(parsed[firstMirror]) == 6001, "duplicate path should keep the last value");
+            Assert(Convert.ToUInt32(parsed[secondMirror.ToUpperInvariant()]) == 5730, "parser keys should be normalized and case-insensitive");
+
+            Hashtable values = BuildMirrorValues(firstMirror, 6000, secondMirror, 5730);
+            values[""] = (uint)1;
+            values["   "] = (uint)2;
+            SarcAllocator.WriteMirrorValidatedValues(allocatorPath, values);
+            Hashtable loaded = SarcAllocator.ReadMirrorValidatedValues(allocatorPath);
+            Assert(loaded.Count == 2, "written mirror value list should round-trip only valid entries");
+            Assert(Convert.ToUInt32(loaded[firstMirror]) == 6000 && Convert.ToUInt32(loaded[secondMirror]) == 5730,
+                "round-tripped mirror value list should preserve values");
+
+            Assert(Path.GetDirectoryName(SarcAllocator.GetMirrorValidatedValuesPath(Path.Combine(dir, "nested-name-that-is-fine.sar"))) == dir,
+                "sidecar path should resolve next to the allocator");
+            File.WriteAllText(sidecarPath, "not-a-number" + tab + firstMirror + Environment.NewLine);
+            bool threw = false;
+            try { SarcAllocator.ReadMirrorValidatedValues(allocatorPath); }
+            catch (IOException) { threw = true; }
+            Assert(threw, "malformed mirror value line should throw IOException");
+            File.WriteAllText(sidecarPath, firstMirror + Environment.NewLine);
+            threw = false;
+            try { SarcAllocator.ReadMirrorValidatedValues(allocatorPath); }
+            catch (IOException) { threw = true; }
+            Assert(threw, "line without value/path separator should throw IOException");
+
+            File.Delete(sidecarPath);
+            Directory.CreateDirectory(sidecarPath);
+            threw = false;
+            try { SarcAllocator.ReadMirrorValidatedValues(allocatorPath); }
+            catch (IOException) { threw = true; }
+            Assert(threw, "directory mirror value list path should throw IOException on read");
+            threw = false;
+            try { SarcAllocator.WriteMirrorValidatedValues(allocatorPath, BuildMirrorValues(firstMirror, 6000)); }
+            catch (IOException) { threw = true; }
+            Assert(threw, "writing to a directory mirror value list path should throw IOException");
+            Directory.Delete(sidecarPath, true);
+
+            SarcAllocator.WriteMirrorValidatedValues(allocatorPath, BuildMirrorValues(firstMirror, 6000));
+            Assert(File.Exists(sidecarPath), "writing mirror values should create the sidecar");
+            SarcAllocator.WriteMirrorValidatedValues(allocatorPath, new Hashtable());
+            Assert(!File.Exists(sidecarPath), "writing an empty mirror value list should delete the sidecar");
+            SarcAllocator.WriteMirrorValidatedValues(allocatorPath, new Hashtable());
+            Assert(!File.Exists(sidecarPath), "removing a missing mirror value list should be a no-op");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch (Exception) { }
+        }
+    }
+
+    private static void TestMergeMirrorValidatedValuesPrecedence()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "wb-mirror-merge-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string firstMirror = Path.Combine(dir, "One.sar");
+            string secondMirror = Path.Combine(dir, "Two.sar");
+            string thirdMirror = Path.Combine(dir, "Three.sar");
+            Hashtable local = new Hashtable(StringComparer.OrdinalIgnoreCase);
+            local[firstMirror] = (uint)100;
+            local[secondMirror] = (uint)200;
+            Hashtable persisted = new Hashtable(StringComparer.OrdinalIgnoreCase);
+            persisted[firstMirror.ToUpperInvariant()] = (uint)101;
+            persisted[thirdMirror] = (uint)300;
+
+            Hashtable merged = SarcAllocator.MergeMirrorValidatedValues(local, persisted);
+            Assert(merged.Count == 3, "merge should contain local and persisted entries");
+            Assert(Convert.ToUInt32(merged[firstMirror]) == 101, "persisted value should override the local default");
+            Assert(Convert.ToUInt32(merged[secondMirror]) == 200, "local default should remain when persisted lacks the key");
+            Assert(Convert.ToUInt32(merged[thirdMirror]) == 300, "persisted-only entry should be merged");
+            Assert(Convert.ToUInt32(merged[firstMirror.ToUpperInvariant()]) == 101, "merged keys should be case-insensitive");
+            Assert(Convert.ToUInt32(local[firstMirror]) == 100, "merge must not mutate local defaults");
+            Assert(Convert.ToUInt32(persisted[firstMirror.ToUpperInvariant()]) == 101, "merge must not mutate persisted values");
+            Assert(SarcAllocator.MergeMirrorValidatedValues(local, null).Count == 2, "null persisted map should keep local defaults");
+            Assert(SarcAllocator.MergeMirrorValidatedValues(null, persisted).Count == 2, "null local map should keep persisted values");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch (Exception) { }
+        }
+    }
+
+    private static void TestPersistedMirrorSnapshotSurvivesAcrossSessions()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "wb-mirror-session-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string allocatorPath = Path.Combine(dir, "ToEE World Builder.sar");
+            string mirrorPath = Path.Combine(dir, "mirror", "ToEE World Builder.sar");
+            Directory.CreateDirectory(Path.GetDirectoryName(mirrorPath));
+            File.WriteAllText(allocatorPath, "SARC=6000" + Environment.NewLine + "[END INTERNAL PATCH]" + Environment.NewLine);
+            File.WriteAllText(mirrorPath, "SARC=6000" + Environment.NewLine + "[END INTERNAL PATCH]" + Environment.NewLine);
+
+            // Session B: fresh local snapshot, accepts and records the mirror value,
+            // persists the sidecar, then advances the allocator while the mirror write fails.
+            Hashtable sessionBLocal = new Hashtable(StringComparer.OrdinalIgnoreCase);
+            sessionBLocal[mirrorPath] = (uint)6000;
+            Hashtable sessionBValidated = SarcAllocator.MergeMirrorValidatedValues(sessionBLocal, SarcAllocator.ReadMirrorValidatedValues(allocatorPath));
+            uint mirrorValue = SarcAllocator.ReadAllocatorValue(mirrorPath);
+            Assert(SarcAllocator.ClassifyMirrorState(sessionBValidated, mirrorPath, SarcAllocator.ReadAllocatorValue(allocatorPath), mirrorValue) == SarcMirrorSyncState.UpToDate,
+                "session B should accept a mirror matching the authoritative value");
+            SarcAllocator.RecordValidatedMirrorValue(sessionBValidated, mirrorPath, mirrorValue);
+            SarcAllocator.WriteMirrorValidatedValues(allocatorPath, sessionBValidated);
+            File.WriteAllText(allocatorPath, "SARC=6010" + Environment.NewLine + "[END INTERNAL PATCH]" + Environment.NewLine);
+            bool writeFailed = false;
+            try
+            {
+                SarcAllocator.WriteMirrorAllocatorFile(mirrorPath, "SARC=6010" + Environment.NewLine + "[END INTERNAL PATCH]" + Environment.NewLine, Path.Combine(dir, "missing-temp-dir", "mirror.tmp"));
+            }
+            catch (IOException) { writeFailed = true; }
+            Assert(writeFailed, "simulated mirror write failure should throw");
+            Assert(SarcAllocator.ReadAllocatorValue(mirrorPath) == 6000, "failed mirror write should leave the mirror unchanged");
+
+            // Session A: fresh local snapshot at the advanced allocator value, reads
+            // shared state and must recognize the stale mirror as validated.
+            Hashtable sessionALocal = new Hashtable(StringComparer.OrdinalIgnoreCase);
+            sessionALocal[mirrorPath] = (uint)6010;
+            Hashtable sessionAValidated = SarcAllocator.MergeMirrorValidatedValues(sessionALocal, SarcAllocator.ReadMirrorValidatedValues(allocatorPath));
+            Assert(SarcAllocator.ClassifyMirrorState(sessionAValidated, mirrorPath, 6010, 6000) == SarcMirrorSyncState.StaleValidated,
+                "another session should classify the failed mirror write as validated stale");
+            Assert(SarcAllocator.ClassifyMirrorState(sessionAValidated, mirrorPath, 6010, 6015) == SarcMirrorSyncState.Divergent,
+                "an independently changed mirror must still be classified as divergent");
+            Assert(SarcAllocator.ClassifyMirrorState(sessionAValidated, mirrorPath, 6010, 6010) == SarcMirrorSyncState.UpToDate,
+                "a caught-up mirror should remain up to date");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch (Exception) { }
+        }
+    }
+
+    private static Hashtable BuildMirrorValues(string firstPath, uint firstValue, params object[] rest)
+    {
+        Hashtable values = new Hashtable(StringComparer.OrdinalIgnoreCase);
+        values[firstPath] = firstValue;
+        for (int i = 0; i + 1 < rest.Length; i += 2)
+            values[(string)rest[i]] = Convert.ToUInt32(rest[i + 1]);
+        return values;
+    }
+
     public static int Main()
     {
         TestClaimPathCreationEncodesOwnerProcessId();
@@ -1486,6 +1655,9 @@ public static class BridgePublicationTrackerTests
         TestCopyFallbackReclaimMatchesPresentedCopyIdentity();
         TestFileIdentityHelper();
         TestMirrorRegistry();
+        TestMirrorValidatedValuesSidecar();
+        TestMergeMirrorValidatedValuesPrecedence();
+        TestPersistedMirrorSnapshotSurvivesAcrossSessions();
         TestAllocatorAuthoritativePathAndWrap();
         TestProbeFileExists();
         TestReadAllocatorValue();

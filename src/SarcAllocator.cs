@@ -386,6 +386,148 @@ namespace ToEE_World_Builder
             }
         }
 
+        public static string GetMirrorValidatedValuesPath(string allocatorPath)
+        {
+            return GetFixedSiblingPath(allocatorPath, ".toee-wb-sar.mirror-values", ".mirror-values", "mirror value list");
+        }
+
+        public static Hashtable ParseMirrorValidatedValues(string text)
+        {
+            Hashtable values = new Hashtable(StringComparer.OrdinalIgnoreCase);
+            if (string.IsNullOrEmpty(text))
+                return values;
+            string[] lines = text.Split(new char[] { '\r', '\n' });
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string line = lines[i].Trim();
+                if (line.Length == 0)
+                    continue;
+                int tab = line.IndexOf((char)9);
+                if (tab <= 0)
+                    throw new FormatException("Malformed SARC mirror value entry: missing value/path separator.");
+                string valueText = line.Substring(0, tab).Trim();
+                string pathText = line.Substring(tab + 1).Trim();
+                if (pathText.Length == 0)
+                    throw new FormatException("Malformed SARC mirror value entry: missing mirror path.");
+                uint value;
+                if (!uint.TryParse(valueText, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out value))
+                    throw new FormatException("Malformed SARC mirror value entry: invalid value '" + valueText + "'.");
+                string normalizedPath = NormalizeMirrorPath(pathText);
+                if (normalizedPath == null)
+                    throw new FormatException("Malformed SARC mirror value entry: invalid mirror path.");
+                values[normalizedPath] = value;
+            }
+            return values;
+        }
+
+        public static string FormatMirrorValidatedValues(Hashtable values)
+        {
+            if (values == null || values.Count == 0)
+                return "";
+            Hashtable normalized = new Hashtable(StringComparer.OrdinalIgnoreCase);
+            foreach (DictionaryEntry entry in values)
+            {
+                string normalizedPath = NormalizeMirrorPath(entry.Key as string);
+                if (normalizedPath == null)
+                    continue;
+                normalized[normalizedPath] = Convert.ToUInt32(entry.Value);
+            }
+            if (normalized.Count == 0)
+                return "";
+            string[] paths = new string[normalized.Count];
+            normalized.Keys.CopyTo(paths, 0);
+            Array.Sort(paths, StringComparer.OrdinalIgnoreCase);
+            string[] lines = new string[paths.Length];
+            for (int i = 0; i < paths.Length; i++)
+                lines[i] = Convert.ToUInt32(normalized[paths[i]]).ToString(System.Globalization.CultureInfo.InvariantCulture) + ((char)9).ToString() + paths[i];
+            return string.Join(Environment.NewLine, lines);
+        }
+
+        public static Hashtable ReadMirrorValidatedValues(string allocatorPath)
+        {
+            string sidecarPath = GetMirrorValidatedValuesPath(allocatorPath);
+            string probeError;
+            bool exists = ProbeFileExists(sidecarPath, out probeError);
+            if (probeError != null)
+                throw new IOException("Could not inspect the SARC mirror value list at '" + sidecarPath + "': " + probeError);
+            if (!exists)
+                return new Hashtable(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                return ParseMirrorValidatedValues(File.ReadAllText(sidecarPath));
+            }
+            catch (Exception ex)
+            {
+                throw new IOException("Could not read the SARC mirror value list at '" + sidecarPath + "': " + ex.Message, ex);
+            }
+        }
+
+        public static void WriteMirrorValidatedValues(string allocatorPath, Hashtable values)
+        {
+            string sidecarPath = GetMirrorValidatedValuesPath(allocatorPath);
+            string content = FormatMirrorValidatedValues(values);
+            string probeError;
+            bool exists = ProbeFileExists(sidecarPath, out probeError);
+            if (probeError != null)
+                throw new IOException("Could not inspect the SARC mirror value list at '" + sidecarPath + "': " + probeError);
+            if (content.Length == 0)
+            {
+                if (!exists)
+                    return;
+                try
+                {
+                    File.Delete(sidecarPath);
+                }
+                catch (Exception ex)
+                {
+                    throw new IOException("Could not remove the SARC mirror value list at '" + sidecarPath + "': " + ex.Message, ex);
+                }
+                return;
+            }
+            string tempPath = GetFixedSiblingPath(sidecarPath, ".toee-wb-sar-mirror-values.tmp", ".mirror-values.tmp", "mirror value list temporary");
+            try
+            {
+                File.WriteAllText(tempPath, content);
+                if (exists)
+                    File.Replace(tempPath, sidecarPath, null);
+                else
+                    File.Move(tempPath, sidecarPath);
+            }
+            catch (Exception ex)
+            {
+                try
+                {
+                    if (File.Exists(tempPath))
+                        File.Delete(tempPath);
+                }
+                catch (Exception)
+                {
+                }
+                throw new IOException("Could not update the SARC mirror value list at '" + sidecarPath + "': " + ex.Message, ex);
+            }
+        }
+
+        public static Hashtable MergeMirrorValidatedValues(Hashtable localDefaults, Hashtable persisted)
+        {
+            Hashtable merged = new Hashtable(StringComparer.OrdinalIgnoreCase);
+            AddMirrorValidatedValues(merged, localDefaults);
+            AddMirrorValidatedValues(merged, persisted);
+            return merged;
+        }
+
+        private static void AddMirrorValidatedValues(Hashtable destination, Hashtable source)
+        {
+            if (source == null)
+                return;
+            foreach (DictionaryEntry entry in source)
+            {
+                string normalizedPath = NormalizeMirrorPath(entry.Key as string);
+                if (normalizedPath == null)
+                    continue;
+                destination[normalizedPath] = Convert.ToUInt32(entry.Value);
+            }
+        }
+
         // Error-aware existence probe so startup can distinguish a genuinely
         // missing allocator or backup from one that could not be inspected.
         public static bool ProbeFileExists(string path, out string error)
