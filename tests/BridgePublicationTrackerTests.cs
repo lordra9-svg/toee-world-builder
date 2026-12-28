@@ -1150,6 +1150,93 @@ public static class BridgePublicationTrackerTests
         }
     }
 
+    private static string CreateExactLengthTempDirectory(string prefix, int length)
+    {
+        string candidate = Path.Combine(Path.GetFullPath(Path.GetTempPath()), prefix + Guid.NewGuid().ToString("N"));
+        if (candidate.Length >= length)
+            throw new InvalidOperationException("temporary path is too long for the requested length");
+        candidate += new string('x', length - candidate.Length);
+        Directory.CreateDirectory(candidate);
+        return candidate;
+    }
+
+    private static bool IsHexString(string value)
+    {
+        if (string.IsNullOrEmpty(value))
+            return false;
+        for (int i = 0; i < value.Length; i++)
+        {
+            char c = value[i];
+            bool isHex = (c >= '0' && c <= '9')
+                || (c >= 'a' && c <= 'f')
+                || (c >= 'A' && c <= 'F');
+            if (!isHex)
+                return false;
+        }
+        return true;
+    }
+
+    private static void TestClaimPathFallsBackToLegacyWhenRandomBudgetIsTight()
+    {
+        const int maxPathLength = 259;
+        string pidHex = System.Diagnostics.Process.GetCurrentProcess().Id.ToString("X");
+        // Leave one random hex character short of the minimum budget for the PID prefix.
+        int tightTokenBudget = pidHex.Length + 1 + 3;
+        // Leave exactly the minimum budget (PID prefix plus four random hex characters).
+        int fittingTokenBudget = pidHex.Length + 1 + 4;
+        string tightDir = null;
+        string fittingDir = null;
+        try
+        {
+            tightDir = CreateExactLengthTempDirectory("wb-claim-tight-",
+                maxPathLength - 1 - (tightTokenBudget + BridgeClaimRecovery.ClaimExtension.Length));
+            string tightMailbox = Path.Combine(tightDir, "wb200_il.lri");
+            string tightClaim = BridgeClaimRecovery.CreateClaimPath(tightMailbox);
+            string tightName = Path.GetFileName(tightClaim);
+            string tightToken = tightName.Substring(0, tightName.Length - BridgeClaimRecovery.ClaimExtension.Length);
+            Assert(Path.GetDirectoryName(tightClaim) == Path.GetFullPath(tightDir),
+                "fallback claim paths should be siblings of the mailbox");
+            Assert(tightName.EndsWith(BridgeClaimRecovery.ClaimExtension, StringComparison.OrdinalIgnoreCase),
+                "fallback claim paths should retain the .claim extension");
+            Assert(tightToken.IndexOf('-') < 0,
+                "tight path budgets should fall back to a legacy token-only claim filename");
+            Assert(IsHexString(tightToken),
+                "legacy fallback claim tokens should be hex");
+            Assert(tightToken.Length >= 1 && tightToken.Length <= tightTokenBudget,
+                "legacy fallback claim tokens should fit the remaining token budget");
+            Assert(tightClaim.Length <= maxPathLength,
+                "fallback claim paths should stay within the legacy path budget");
+            Assert(!File.Exists(tightClaim), "claim path allocation should not create the file");
+
+            fittingDir = CreateExactLengthTempDirectory("wb-claim-fit-",
+                maxPathLength - 1 - (fittingTokenBudget + BridgeClaimRecovery.ClaimExtension.Length));
+            string fittingMailbox = Path.Combine(fittingDir, "wb200_il.lri");
+            string fittingClaim = BridgeClaimRecovery.CreateClaimPath(fittingMailbox);
+            string fittingName = Path.GetFileName(fittingClaim);
+            string fittingToken = fittingName.Substring(0, fittingName.Length - BridgeClaimRecovery.ClaimExtension.Length);
+            Assert(fittingName.StartsWith(pidHex + "-", StringComparison.OrdinalIgnoreCase),
+                "paths with the minimum random budget should still encode the owning process id");
+            string randomPart = fittingToken.Substring(pidHex.Length + 1);
+            Assert(IsHexString(randomPart) && randomPart.Length >= 4,
+                "PID-prefixed claim names should retain at least four random hex characters");
+            Assert(fittingToken.Length <= fittingTokenBudget,
+                "PID-prefixed claim tokens should fit the remaining token budget");
+            Assert(fittingClaim.Length <= maxPathLength,
+                "PID-prefixed claim paths should stay within the legacy path budget");
+        }
+        finally
+        {
+            if (tightDir != null)
+            {
+                try { Directory.Delete(tightDir, true); } catch (Exception) { }
+            }
+            if (fittingDir != null)
+            {
+                try { Directory.Delete(fittingDir, true); } catch (Exception) { }
+            }
+        }
+    }
+
     private static void TestFindOrphanedClaimFiles()
     {
         string dir = Path.Combine(Path.GetTempPath(), "wb-claim-scan-" + Guid.NewGuid().ToString("N"));
@@ -1392,6 +1479,7 @@ public static class BridgePublicationTrackerTests
     public static int Main()
     {
         TestClaimPathCreationEncodesOwnerProcessId();
+        TestClaimPathFallsBackToLegacyWhenRandomBudgetIsTight();
         TestFindOrphanedClaimFiles();
         TestCopyFallbackPresentationRetainsRecoveryUntilAck();
         TestCopyFallbackReplacementRePresentsRecovery();

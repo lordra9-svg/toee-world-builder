@@ -657,6 +657,11 @@ namespace ToEE_World_Builder
     {
         public const string ClaimExtension = ".claim";
 
+        // Minimum random hex characters required in a PID-prefixed claim name.
+        // Four hex characters provide 65,536 distinct names; tighter paths fall
+        // back to the legacy token-only name so deferred claims cannot exhaust it.
+        private const int MinRandomHexLength = 4;
+
         // Builds a claim filename encoding the owning World Builder process id
         // (pidHex-randomHex.claim) so orphan scans can distinguish live work.
         // If the path budget is too tight for the owner prefix it falls back to
@@ -685,7 +690,7 @@ namespace ToEE_World_Builder
             if (processId > 0)
                 processIdHex = processId.ToString("X");
             bool useProcessId = processIdHex != null && processIdHex.Length > 0
-                && maxTokenLength >= processIdHex.Length + 2;
+                && maxTokenLength - processIdHex.Length - 1 >= MinRandomHexLength;
             int randomLength = useProcessId
                 ? Math.Min(8, maxTokenLength - processIdHex.Length - 1)
                 : Math.Min(8, maxTokenLength);
