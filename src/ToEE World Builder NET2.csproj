@@ -96,6 +96,12 @@
     <Compile Include="AssemblyInfo.cs">
       <SubType>Code</SubType>
     </Compile>
+    <Compile Include="BridgePublicationTracker.cs">
+      <SubType>Code</SubType>
+    </Compile>
+    <Compile Include="SarcAllocator.cs">
+      <SubType>Code</SubType>
+    </Compile>
     <Compile Include="CreateNewSector.cs">
       <SubType>Form</SubType>
     </Compile>
