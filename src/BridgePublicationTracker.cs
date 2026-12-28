@@ -43,6 +43,60 @@ namespace ToEE_World_Builder
         }
     }
 
+    // Maps the physical publication key of a verified copied presentation to
+    // the logical identity of the original private Bridge claim. Resolving a
+    // key follows the canonical logical identity so reclaim and re-copy chains
+    // keep the same binding target. Thread-safe because editors and Main share
+    // the in-process resolver.
+    public static class BridgePublicationAliases
+    {
+        private static readonly object syncRoot = new object();
+        private static readonly Hashtable aliases = new Hashtable(StringComparer.Ordinal);
+
+        public static string Resolve(string physicalPublicationKey)
+        {
+            if (string.IsNullOrEmpty(physicalPublicationKey))
+                return physicalPublicationKey;
+            lock (syncRoot)
+            {
+                return ResolveUnlocked(physicalPublicationKey);
+            }
+        }
+
+        private static string ResolveUnlocked(string physicalPublicationKey)
+        {
+            string current = physicalPublicationKey;
+            int remaining = aliases.Count + 1;
+            while (remaining-- > 0)
+            {
+                string next = aliases[current] as string;
+                if (string.IsNullOrEmpty(next) || string.Equals(next, current, StringComparison.Ordinal))
+                    return current;
+                current = next;
+            }
+            return current;
+        }
+
+        public static bool RegisterCopy(string sourcePhysicalKey, string copyPhysicalKey)
+        {
+            if (string.IsNullOrEmpty(sourcePhysicalKey) || string.IsNullOrEmpty(copyPhysicalKey))
+                return false;
+            if (string.Equals(sourcePhysicalKey, copyPhysicalKey, StringComparison.Ordinal))
+                return false;
+            lock (syncRoot)
+            {
+                string logicalIdentity = ResolveUnlocked(sourcePhysicalKey);
+                if (string.Equals(logicalIdentity, copyPhysicalKey, StringComparison.Ordinal))
+                    return false;
+                string existing = aliases[copyPhysicalKey] as string;
+                if (existing != null)
+                    return string.Equals(existing, logicalIdentity, StringComparison.Ordinal);
+                aliases[copyPhysicalKey] = logicalIdentity;
+                return true;
+            }
+        }
+    }
+
     // Coordinates Main's restore queue with secondary editors. A fresh public
     // publication may only be consumed when no older restore is pending, or
     // when it is the exact physical publication Main just presented.

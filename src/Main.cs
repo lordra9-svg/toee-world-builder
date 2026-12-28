@@ -25845,6 +25845,8 @@ namespace ToEE_World_Builder
 						string backupKeyAfterCopy = Helper.GetInteropPublicationKey(oldest);
 						if (!string.Equals(backupKeyAfterCopy, oldestPublicationKey, StringComparison.Ordinal))
 							throw new IOException("The pending Bridge claim changed while it was being copied.");
+						if (!Helper.RegisterCopiedBridgePublication(oldestPublicationKey, stagedPublicationKey))
+							throw new IOException("Could not bind the copied Bridge publication to the pending claim.");
 						DateTime stagedWriteTime;
 						long stagedLength;
 						string stagedHash;

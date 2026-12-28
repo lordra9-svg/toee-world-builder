@@ -882,15 +882,16 @@ namespace ToEE_World_Builder
         {
             string targetKey = GetBridgeTargetKey();
             string boundTarget;
-            pendingBridgePublicationKey = publicationKey;
-            if (bridgeCommandTracker.TryBind(publicationKey, targetKey, out boundTarget))
+            string logicalPublicationKey = Helper.ResolveBridgePublicationIdentity(publicationKey);
+            pendingBridgePublicationKey = logicalPublicationKey;
+            if (bridgeCommandTracker.TryBind(logicalPublicationKey, targetKey, out boundTarget))
                 return true;
 
             string preserveError;
             bool mailboxChanged;
             string preservedPath = Helper.PreserveInteropFile(message, publicationKey, out preserveError, out mailboxChanged);
             if (preservedPath != null)
-                bridgeCommandTracker.Remove(publicationKey);
+                bridgeCommandTracker.Remove(logicalPublicationKey);
             pendingBridgePublicationKey = null;
             if (preservedPath != null)
                 MessageBox.Show("A pending ToEE-to-WB Bridge command was not applied because the active sector or light changed before the mailbox file could be cleared.\n\nThe command was preserved outside the polling mailbox at:\n\n" + preservedPath, "Bridge command preserved", MessageBoxButtons.OK, MessageBoxIcon.Warning);

@@ -1339,6 +1339,56 @@ public static class BridgePublicationTrackerTests
             "verified reclaim ownership transfer should permit recovery backup cleanup");
     }
 
+    private static void TestCopiedPresentationAliasKeepsLogicalTargetBinding()
+    {
+        BridgePublicationTracker tracker = new BridgePublicationTracker();
+        string originalKey = "fh:00000001:00000010:00000010:100:12:PNDLOC 1 2";
+        string copyKey = "fh:00000001:00000020:00000020:100:12:PNDLOC 1 2";
+        string otherKey = "fh:00000001:00000030:00000030:100:12:PNDLOC 1 2";
+        string bound;
+
+        Assert(tracker.TryBind(originalKey, "document-A", out bound), "original publication should bind to document A");
+        Assert(Helper.RegisterCopiedBridgePublication(originalKey, copyKey),
+            "verified copied presentation should register an alias to the original claim");
+        Assert(BridgePublicationAliases.Resolve(copyKey) == originalKey,
+            "copied key should resolve to the original logical publication identity");
+        Assert(Helper.ResolveBridgePublicationIdentity(copyKey) == originalKey,
+            "Helper resolver should follow the registered alias");
+
+        // Copy presentation resolves to the same logical binding and keeps target A.
+        Assert(tracker.TryBind(BridgePublicationAliases.Resolve(copyKey), "document-A", out bound) && bound == "document-A",
+            "copy presentation should resolve to the original binding for target A");
+        Assert(!tracker.TryBind(BridgePublicationAliases.Resolve(copyKey), "document-B", out bound) && bound == "document-A",
+            "copy presentation must refuse binding to target B");
+        Assert(tracker.Count == 1, "copy alias must not create a second tracker binding");
+
+        // A distinct publication with identical text is not aliased.
+        Assert(BridgePublicationAliases.Resolve(otherKey) == otherKey,
+            "distinct publication with identical text must not alias the copied presentation");
+        Assert(tracker.TryBind(otherKey, "document-B", out bound) && bound == "document-B",
+            "distinct publication with identical text must bind independently to target B");
+        Assert(tracker.Count == 2, "distinct same-text publication should keep its own binding");
+
+        // Reclaim/re-copy chain resolves to the original logical identity.
+        string recopiedKey = "fh:00000001:00000040:00000040:100:12:PNDLOC 1 2";
+        Assert(Helper.RegisterCopiedBridgePublication(copyKey, recopiedKey),
+            "re-copy of a copied presentation should register its alias");
+        Assert(BridgePublicationAliases.Resolve(recopiedKey) == originalKey,
+            "re-copy chain must resolve to the original logical publication identity");
+
+        // Conflicting registration must fail rather than overwrite.
+        Assert(!BridgePublicationAliases.RegisterCopy(otherKey, copyKey),
+            "conflicting alias registration must be refused");
+        Assert(BridgePublicationAliases.Resolve(copyKey) == originalKey,
+            "refused alias registration must not overwrite the existing mapping");
+        Assert(!BridgePublicationAliases.RegisterCopy(originalKey, originalKey),
+            "equal keys must be ignored by registration");
+        Assert(!BridgePublicationAliases.RegisterCopy("", copyKey),
+            "empty source key must be ignored by registration");
+        Assert(!BridgePublicationAliases.RegisterCopy(originalKey, null),
+            "null copy key must be ignored by registration");
+    }
+
     public static int Main()
     {
         TestClaimPathCreationEncodesOwnerProcessId();
@@ -1375,6 +1425,7 @@ public static class BridgePublicationTrackerTests
         TestPerMirrorPartialWriteRecoveryAndDivergence();
         TestNewlyRegisteredMirrorSnapshotSurvivesWriteFailure();
         TestClassifyMirrorValue();
+        TestCopiedPresentationAliasKeepsLogicalTargetBinding();
         TestDefaultAllocatorValidationRejectsMalformedExistingTarget();
         Console.WriteLine("BridgePublicationTracker tests passed");
         return 0;

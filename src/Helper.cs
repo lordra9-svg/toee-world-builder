@@ -354,6 +354,20 @@ namespace ToEE_World_Builder
             return key;
         }
 
+        // Returns the logical Bridge publication identity for a physical key.
+        // Physical mailbox ownership checks must keep using the physical key.
+        public static string ResolveBridgePublicationIdentity(string publicationKey)
+        {
+            return BridgePublicationAliases.Resolve(publicationKey);
+        }
+
+        // Registers a verified copied presentation as an alias of the original
+        // private claim's logical identity. Returns false if the alias conflicts.
+        public static bool RegisterCopiedBridgePublication(string sourcePhysicalKey, string copyPhysicalKey)
+        {
+            return BridgePublicationAliases.RegisterCopy(sourcePhysicalKey, copyPhysicalKey);
+        }
+
         // If an editor closes while Main has presented its restore, move that
         // exact publication back to a private claim so Main can re-queue it.
         public static void ReclaimPresentedInteropPublication(string closingRecipient)
