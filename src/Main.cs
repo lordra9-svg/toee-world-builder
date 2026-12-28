@@ -13068,7 +13068,17 @@ namespace ToEE_World_Builder
 								allocatorLock.ReleaseMutex();
 								lockTaken = false;
 							}
-							MessageBox.Show("The SARC allocator mirror list could not be saved:" + Environment.NewLine + Environment.NewLine + registryPath + Environment.NewLine + Environment.NewLine + registryError.Message + Environment.NewLine + Environment.NewLine + "Startup will continue; known allocator mirrors will be rediscovered from the launch directory on the next start.", "SARC allocator mirror list not saved", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+							DialogResult registryChoice = MessageBox.Show(
+								"The SARC allocator mirror list could not be saved:" + Environment.NewLine + Environment.NewLine +
+								registryPath + Environment.NewLine + Environment.NewLine +
+								registryError.Message + Environment.NewLine + Environment.NewLine +
+								"Startup cannot continue without saving the mirror list. Choose Retry to try saving it again. Choose Cancel to stop startup.",
+								"SARC allocator mirror list not saved",
+								MessageBoxButtons.RetryCancel,
+								MessageBoxIcon.Warning);
+							if (registryChoice != DialogResult.Retry)
+								return false;
+							continue;
 						}
 						Helper.SarcAllocatorPath = SarcAllocator.SelectAuthoritativePath(appSarc, launchSarc, true);
 						return true;
