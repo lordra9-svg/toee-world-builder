@@ -25788,9 +25788,20 @@ namespace ToEE_World_Builder
 					// secondary work; only a later Main command may proceed.
 					for (int i = 1; i < PENDING_BRIDGE_RESTORE_PATHS.Count; i++)
 					{
+						string candidatePath = (string)PENDING_BRIDGE_RESTORE_PATHS[i];
 						string candidateRecipient;
-						BridgeClaimClassification candidateKind = ClassifyBridgeClaim((string)PENDING_BRIDGE_RESTORE_PATHS[i], out candidateRecipient);
-						if (candidateKind == BridgeClaimClassification.Main)
+						BridgeClaimClassification candidateKind = ClassifyBridgeClaim(candidatePath, out candidateRecipient);
+						BridgeBypassCandidateAction candidateAction = BridgeRestoreBinding.DecideBypassCandidate(
+							candidateKind == BridgeClaimClassification.Main,
+							candidateKind == BridgeClaimClassification.ReadFailed);
+						if (candidateAction == BridgeBypassCandidateAction.BlockOnUnread)
+						{
+							// An unreadable claim keeps its place in the order; hold
+							// newer work and retry the scan on a later tick.
+							ReportBlockedBridgeRestore(candidatePath, "A newer pending Bridge claim could not be read, so newer commands are held to preserve order.");
+							return;
+						}
+						if (candidateAction == BridgeBypassCandidateAction.SelectMain)
 						{
 							deliverIndex = i;
 							chosenRecipient = "MAIN";

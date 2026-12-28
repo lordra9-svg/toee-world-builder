@@ -453,6 +453,18 @@ public static class BridgePublicationTrackerTests
         Assert(!mailbox.AwaitingConsumption, "Main completion must clear awaiting-consumption state");
     }
 
+    private static void TestBypassScanStopsAtUnreadCandidate()
+    {
+        Assert(BridgeRestoreBinding.DecideBypassCandidate(true, false) == BridgeBypassCandidateAction.SelectMain,
+            "readable Main candidate should be selected by the bypass scan");
+        Assert(BridgeRestoreBinding.DecideBypassCandidate(false, true) == BridgeBypassCandidateAction.BlockOnUnread,
+            "temporarily unread claim must block the bypass scan");
+        Assert(BridgeRestoreBinding.DecideBypassCandidate(false, false) == BridgeBypassCandidateAction.Continue,
+            "Secondary, Invalid and TerminallyRejected candidates must not block the bypass scan");
+        Assert(BridgeRestoreBinding.DecideBypassCandidate(true, true) == BridgeBypassCandidateAction.BlockOnUnread,
+            "an unreadable claim must block even before its kind is known");
+    }
+
     private static void TestPresentedReclaimIdentityFailureStaysPending()
     {
         Assert(BridgeRestoreBinding.ClassifyPresentedReclaim("backup-key", null) == BridgeReclaimOwnership.IdentityUnavailable,
@@ -1792,6 +1804,7 @@ public static class BridgePublicationTrackerTests
         TestUnreadDeferralRetainsRestoreObjectKey();
         TestUnreadWaypointClaimDeferredThenPreservedAfterNpcSwitch();
         TestMainClaimAcknowledgesPresentedConsumption();
+        TestBypassScanStopsAtUnreadCandidate();
         TestPresentedReclaimIdentityFailureStaysPending();
         TestPresentedOccupantIdentityFailureStaysPresented();
         TestDeliveryClaimIdentityFailureIsRetryable();

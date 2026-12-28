@@ -232,6 +232,13 @@ namespace ToEE_World_Builder
         TerminalRejected
     }
 
+    public enum BridgeBypassCandidateAction
+    {
+        Continue,
+        SelectMain,
+        BlockOnUnread
+    }
+
     // Carries claim-time waypoint bindings through Main's presented-restore
     // lifecycle, including the hard-link fallback path.
     public static class BridgeRestoreBinding
@@ -256,6 +263,19 @@ namespace ToEE_World_Builder
             if (!string.IsNullOrEmpty(expectedKey) && string.Equals(claimKey, expectedKey, StringComparison.Ordinal))
                 return backupExists ? BridgeUnverifiedClaimResolution.DuplicateOfBackup : BridgeUnverifiedClaimResolution.PresentedOriginal;
             return BridgeUnverifiedClaimResolution.Replacement;
+        }
+
+        // Decides how Main's bypass scan treats a later queued claim when the
+        // oldest claim targets an inactive secondary editor. A temporarily
+        // unreadable claim is an ordering barrier; terminally invalid claims
+        // (Invalid/TerminallyRejected) and Secondary claims may be skipped.
+        public static BridgeBypassCandidateAction DecideBypassCandidate(bool isMain, bool isUnverifiableRead)
+        {
+            if (isUnverifiableRead)
+                return BridgeBypassCandidateAction.BlockOnUnread;
+            if (isMain)
+                return BridgeBypassCandidateAction.SelectMain;
+            return BridgeBypassCandidateAction.Continue;
         }
 
         public static BridgePresentedOccupant ClassifyPresentedOccupant(bool mailboxExists, string currentKey, bool terminalRejected, string expectedKey)
