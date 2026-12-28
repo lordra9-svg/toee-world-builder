@@ -12796,13 +12796,14 @@ namespace ToEE_World_Builder
 						launchSarc = Path.Combine(launchDir, "ToEE World Builder.sar");
 						string appSarc = Path.Combine(appDir, "ToEE World Builder.sar");
 						bool launchDiffers = !string.Equals(launchFull, appFull, StringComparison.OrdinalIgnoreCase);
+						bool launchAdmissible = SarcAllocator.IsAdmissibleLaunchMirror(launchSarc, appSarc, launchDiffers);
 						string appSarcFull = Path.GetFullPath(appSarc);
 						string registryPath = SarcAllocator.GetMirrorRegistryPath(appSarc);
 						ArrayList registryMirrors = SarcAllocator.FilterRegistryMirrorPaths(SarcAllocator.ReadMirrorRegistry(registryPath), appSarc);
 						Hashtable candidateSeen = new Hashtable(StringComparer.OrdinalIgnoreCase);
 						candidateSeen[appSarcFull] = true;
 						ArrayList candidateMirrors = new ArrayList();
-						if (launchDiffers)
+						if (launchAdmissible)
 							AddMirrorCandidate(candidateMirrors, candidateSeen, launchSarc);
 						foreach (object registryEntry in registryMirrors)
 							AddMirrorCandidate(candidateMirrors, candidateSeen, registryEntry as string);
@@ -12893,8 +12894,15 @@ namespace ToEE_World_Builder
 							}
 							if (copiedMirror)
 								continue;
-							Helper.SarcAllocatorPath = appSarc;
-							return true;
+							// Initialize the default allocator under the mutex already held,
+							// then continue so the normal path records mirrors and the registry.
+							SarcAllocator.EnsureDefaultAllocatorLocked(appSarc, SarcAllocator.DefaultAllocatorContent,
+								delegate(string path, out string validationError)
+								{
+									bool readFailed;
+									return IsValidSarcFile(path, out readFailed, out validationError);
+								});
+							continue;
 						}
 						if (!appValid)
 						{
@@ -12999,6 +13007,16 @@ namespace ToEE_World_Builder
 									throw new IOException("The SARC allocator mirror at '" + conflictMirrorPath + "' changed while the conflict decision was pending; startup will stop to avoid mixing allocation histories.");
 								if (pendingConflictChoice == DialogResult.Yes)
 								{
+									// Publish the registry before changing the authoritative allocator so
+									// canceling a failed registry save leaves the previous history in place.
+									Hashtable yesRegistrySeen = new Hashtable(StringComparer.OrdinalIgnoreCase);
+									yesRegistrySeen[appSarcFull] = true;
+									ArrayList yesRegistryEntries = new ArrayList();
+									foreach (object registryEntry in registryMirrors)
+										AddMirrorCandidate(yesRegistryEntries, yesRegistrySeen, registryEntry as string);
+									if (launchAdmissible)
+										AddMirrorCandidate(yesRegistryEntries, yesRegistrySeen, launchSarc);
+									SarcAllocator.WriteMirrorRegistry(registryPath, yesRegistryEntries);
 									string appTemp = Helper.GetSiblingTempPath(appSarc, ".tmp");
 									SarcAllocator.WriteAllocatorFile(appSarc, guardedMirrorText, appTemp, SarcAllocator.GetBackupPath(appSarc), null);
 								}
@@ -13055,7 +13073,7 @@ namespace ToEE_World_Builder
 						ArrayList registryEntries = new ArrayList();
 						foreach (object registryEntry in registryMirrors)
 							AddMirrorCandidate(registryEntries, registrySeen, registryEntry as string);
-						if (launchDiffers)
+						if (launchAdmissible)
 							AddMirrorCandidate(registryEntries, registrySeen, launchSarc);
 						try
 						{
@@ -13180,12 +13198,7 @@ namespace ToEE_World_Builder
 			string allocatorPath = string.IsNullOrEmpty(Helper.SarcAllocatorPath) ? "ToEE World Builder.sar" : Helper.SarcAllocatorPath;
 			try
 			{
-				string defaultAllocator = "// FOR THE SAKE OF YOUR OWN SANITY, DO **NOT** MODIFY THIS FILE!!!" + Environment.NewLine
-					+ "// MODIFYING THIS FILE CAN CAUSE FATAL ERRORS WHILE SAVING BACK MOBILE OBJECTS !" + Environment.NewLine
-					+ Environment.NewLine
-					+ "SARC=5729" + Environment.NewLine
-					+ "[END INTERNAL PATCH]" + Environment.NewLine;
-				SarcAllocator.EnsureDefaultAllocator(allocatorPath, defaultAllocator,
+				SarcAllocator.EnsureDefaultAllocator(allocatorPath, SarcAllocator.DefaultAllocatorContent,
 					delegate(string path, out string validationError)
 					{
 						bool readFailed;

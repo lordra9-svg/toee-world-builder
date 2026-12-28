@@ -21,6 +21,11 @@ namespace ToEE_World_Builder
         public const uint WrapThreshold = 0x1BFF;
         public const uint WrapValue = 0x1661;
         public const string MutexName = "ToEE World Builder SARC Allocator";
+        public static readonly string DefaultAllocatorContent = "// FOR THE SAKE OF YOUR OWN SANITY, DO **NOT** MODIFY THIS FILE!!!" + Environment.NewLine
+            + "// MODIFYING THIS FILE CAN CAUSE FATAL ERRORS WHILE SAVING BACK MOBILE OBJECTS !" + Environment.NewLine
+            + Environment.NewLine
+            + "SARC=5729" + Environment.NewLine
+            + "[END INTERNAL PATCH]" + Environment.NewLine;
 
         // Classifies the mirror against the authoritative allocator. A mirror
         // holding the last validated value is stale rather than divergent and
@@ -162,6 +167,42 @@ namespace ToEE_World_Builder
             return ClassifyRegistryMirrorPath(mirrorPath, allocatorPath, out inspectionError) == RegistryMirrorApproval.Approved;
         }
 
+        // Admits a distinct launch-directory mirror for startup registration
+        // using the same destination checks as the registry. A launch directory
+        // without the expected executable is skipped instead of being retained
+        // as an active or registered mirror that would fail the next allocation;
+        // inspection errors still fail closed.
+        public static bool IsAdmissibleLaunchMirror(string launchMirrorPath, string allocatorPath, bool launchDiffers)
+        {
+            if (!launchDiffers)
+                return false;
+            string mirrorFullPath = NormalizeMirrorPath(launchMirrorPath);
+            string allocatorFullPath = NormalizeMirrorPath(allocatorPath);
+            if (mirrorFullPath == null || allocatorFullPath == null)
+                return false;
+            if (string.Equals(mirrorFullPath, allocatorFullPath, StringComparison.OrdinalIgnoreCase))
+                return false;
+            if (!HasAllocatorMirrorFileName(mirrorFullPath, allocatorFullPath))
+                return false;
+            string directory = Path.GetDirectoryName(mirrorFullPath);
+            if (string.IsNullOrEmpty(directory))
+                return false;
+            string executableName = Path.GetFileNameWithoutExtension(Path.GetFileName(allocatorFullPath)) + ".exe";
+            if (executableName.Length <= 4)
+                return false;
+            string executableProbeError;
+            bool executableExists = ProbeFileExists(Path.Combine(directory, executableName), out executableProbeError);
+            if (executableProbeError != null)
+                throw new IOException("Could not inspect the expected World Builder executable: " + executableProbeError);
+            if (!executableExists)
+                return false;
+            string inspectionError;
+            RegistryMirrorApproval approval = ClassifyRegistryMirrorPath(mirrorFullPath, allocatorFullPath, out inspectionError);
+            if (approval == RegistryMirrorApproval.InspectionFailed)
+                throw new IOException("Could not verify the launch-directory SARC allocator mirror at '" + mirrorFullPath + "': " + (inspectionError ?? "inspection failed"));
+            return approval == RegistryMirrorApproval.Approved;
+        }
+
         public static ArrayList FilterRegistryMirrorPaths(ArrayList registeredPaths, string allocatorPath)
         {
             ArrayList approved = new ArrayList();
@@ -198,8 +239,15 @@ namespace ToEE_World_Builder
                     continue;
                 if (seen.ContainsKey(normalizedPath))
                     continue;
-                if (restrictToApprovedRegistry && !IsApprovedRegistryMirrorPath(normalizedPath, allocatorFullPath))
-                    continue;
+                if (restrictToApprovedRegistry)
+                {
+                    string inspectionError;
+                    RegistryMirrorApproval approval = ClassifyRegistryMirrorPath(normalizedPath, allocatorFullPath, out inspectionError);
+                    if (approval == RegistryMirrorApproval.InspectionFailed)
+                        throw new IOException("Could not verify the registered SARC allocator mirror at '" + normalizedPath + "': " + (inspectionError ?? "inspection failed"));
+                    if (approval != RegistryMirrorApproval.Approved)
+                        continue;
+                }
                 seen[normalizedPath] = true;
                 destination.Add(normalizedPath);
             }
@@ -280,6 +328,23 @@ namespace ToEE_World_Builder
             return GetFixedSiblingPath(allocatorPath, ".toee-wb-sar.mirrors", ".mirrors", "mirror list");
         }
 
+        // Fixed sibling backup for the mirror registry so an interrupted
+        // replacement remains recoverable instead of reading as first-run.
+        public static string GetMirrorRegistryBackupPath(string allocatorPath)
+        {
+            return GetFixedSiblingPath(allocatorPath, ".toee-wb-sar.mirrors.bak", ".mirrors.bak", "mirror list backup");
+        }
+
+        private static string GetMirrorRegistryBackupSiblingPath(string registryPath)
+        {
+            return GetFixedSiblingPath(registryPath, ".toee-wb-sar.mirrors.bak", ".mirrors.bak", "mirror list backup");
+        }
+
+        private static string GetMirrorRegistryTempPath(string registryPath)
+        {
+            return GetFixedSiblingPath(registryPath, ".toee-wb-sar-mirrors.tmp", ".mirrors.tmp", "mirror list temporary");
+        }
+
         public static ArrayList ParseMirrorPaths(string text)
         {
             ArrayList paths = new ArrayList();
@@ -331,7 +396,19 @@ namespace ToEE_World_Builder
             if (probeError != null)
                 throw new IOException("Could not inspect the SARC allocator mirror list at '" + registryPath + "': " + probeError);
             if (!exists)
+            {
+                // A missing mirror list with a pending backup means a previous
+                // replacement was interrupted; fail closed instead of treating
+                // it as first-run initialization and dropping registrations.
+                string backupPath = GetMirrorRegistryBackupSiblingPath(registryPath);
+                string backupProbeError;
+                bool backupExists = ProbeFileExists(backupPath, out backupProbeError);
+                if (backupProbeError != null)
+                    throw new IOException("Could not inspect the SARC allocator mirror list backup at '" + backupPath + "': " + backupProbeError);
+                if (backupExists)
+                    throw new IOException("The SARC allocator mirror list at '" + registryPath + "' is missing but a previous backup remains at '" + backupPath + "'; startup will not treat the registry as empty.");
                 return new ArrayList();
+            }
             try
             {
                 return ParseMirrorPaths(File.ReadAllText(registryPath));
@@ -342,35 +419,87 @@ namespace ToEE_World_Builder
             }
         }
 
-        public static void WriteMirrorRegistry(string registryPath, ArrayList paths)
+        private static void WriteTextFileWithBackup(string targetPath, string content, string tempPath, string backupPath, string description, SarcAllocatorReplaceOperation replace)
         {
-            string content = FormatMirrorPaths(paths);
             string probeError;
-            bool exists = ProbeFileExists(registryPath, out probeError);
+            bool exists = ProbeFileExists(targetPath, out probeError);
             if (probeError != null)
-                throw new IOException("Could not inspect the SARC allocator mirror list at '" + registryPath + "': " + probeError);
+                throw new IOException("Could not inspect the " + description + " at '" + targetPath + "': " + probeError);
             if (content.Length == 0)
             {
                 if (!exists)
+                {
+                    string backupProbeError;
+                    bool backupExists = ProbeFileExists(backupPath, out backupProbeError);
+                    if (backupProbeError != null)
+                        throw new IOException("Could not inspect the " + description + " backup at '" + backupPath + "': " + backupProbeError);
+                    if (backupExists)
+                        throw new IOException("A previous " + description + " backup remains at '" + backupPath + "' and will not be discarded.");
                     return;
+                }
                 try
                 {
-                    File.Delete(registryPath);
+                    File.Delete(targetPath);
                 }
                 catch (Exception ex)
                 {
-                    throw new IOException("Could not remove the SARC allocator mirror list at '" + registryPath + "': " + ex.Message, ex);
+                    throw new IOException("Could not remove the " + description + " at '" + targetPath + "': " + ex.Message, ex);
+                }
+                try
+                {
+                    if (File.Exists(backupPath))
+                        File.Delete(backupPath);
+                }
+                catch (Exception)
+                {
                 }
                 return;
             }
-            string tempPath = GetFixedSiblingPath(registryPath, ".toee-wb-sar-mirrors.tmp", ".mirrors.tmp", "mirror list temporary");
             try
             {
                 File.WriteAllText(tempPath, content);
                 if (exists)
-                    File.Replace(tempPath, registryPath, null);
+                {
+                    try
+                    {
+                        if (replace != null)
+                            replace(tempPath, targetPath, backupPath);
+                        else
+                            File.Replace(tempPath, targetPath, backupPath);
+                    }
+                    catch (Exception replaceError)
+                    {
+                        if (File.Exists(backupPath) && !File.Exists(targetPath))
+                        {
+                            try
+                            {
+                                File.Move(backupPath, targetPath);
+                            }
+                            catch (Exception restoreError)
+                            {
+                                throw new IOException("The " + description + " replacement failed and the previous backup at '" + backupPath + "' could not be restored to '" + targetPath + "'. Replacement error: " + replaceError.Message + " Restore error: " + restoreError.Message, replaceError);
+                            }
+                            throw new IOException("The " + description + " replacement failed; the previous file was restored from the backup at '" + backupPath + "'. " + replaceError.Message, replaceError);
+                        }
+                        if (File.Exists(backupPath))
+                            throw new IOException("The " + description + " replacement failed; the previous backup remains at '" + backupPath + "'. " + replaceError.Message, replaceError);
+                        throw new IOException("Could not update the " + description + " at '" + targetPath + "': " + replaceError.Message, replaceError);
+                    }
+                    try
+                    {
+                        if (File.Exists(backupPath))
+                            File.Delete(backupPath);
+                    }
+                    catch (Exception)
+                    {
+                    }
+                }
                 else
-                    File.Move(tempPath, registryPath);
+                {
+                    if (File.Exists(backupPath))
+                        throw new IOException("A previous " + description + " backup remains at '" + backupPath + "' and will not be overwritten.");
+                    File.Move(tempPath, targetPath);
+                }
             }
             catch (Exception ex)
             {
@@ -382,8 +511,23 @@ namespace ToEE_World_Builder
                 catch (Exception)
                 {
                 }
-                throw new IOException("Could not update the SARC allocator mirror list at '" + registryPath + "': " + ex.Message, ex);
+                if (ex is IOException)
+                    throw;
+                throw new IOException("Could not update the " + description + " at '" + targetPath + "': " + ex.Message, ex);
             }
+        }
+
+        public static void WriteMirrorRegistry(string registryPath, ArrayList paths)
+        {
+            WriteMirrorRegistry(registryPath, paths, null);
+        }
+
+        public static void WriteMirrorRegistry(string registryPath, ArrayList paths, SarcAllocatorReplaceOperation replace)
+        {
+            string content = FormatMirrorPaths(paths);
+            string tempPath = GetMirrorRegistryTempPath(registryPath);
+            string backupPath = GetMirrorRegistryBackupSiblingPath(registryPath);
+            WriteTextFileWithBackup(registryPath, content, tempPath, backupPath, "SARC allocator mirror list", replace);
         }
 
         public static string GetMirrorValidatedValuesPath(string allocatorPath)
@@ -451,7 +595,16 @@ namespace ToEE_World_Builder
             if (probeError != null)
                 throw new IOException("Could not inspect the SARC mirror value list at '" + sidecarPath + "': " + probeError);
             if (!exists)
+            {
+                string backupPath = GetMirrorValidatedValuesBackupPath(allocatorPath);
+                string backupProbeError;
+                bool backupExists = ProbeFileExists(backupPath, out backupProbeError);
+                if (backupProbeError != null)
+                    throw new IOException("Could not inspect the SARC mirror value list backup at '" + backupPath + "': " + backupProbeError);
+                if (backupExists)
+                    throw new IOException("The SARC mirror value list at '" + sidecarPath + "' is missing but a previous backup remains at '" + backupPath + "'; startup will not treat it as empty.");
                 return new Hashtable(StringComparer.OrdinalIgnoreCase);
+            }
             try
             {
                 return ParseMirrorValidatedValues(File.ReadAllText(sidecarPath));
@@ -466,45 +619,14 @@ namespace ToEE_World_Builder
         {
             string sidecarPath = GetMirrorValidatedValuesPath(allocatorPath);
             string content = FormatMirrorValidatedValues(values);
-            string probeError;
-            bool exists = ProbeFileExists(sidecarPath, out probeError);
-            if (probeError != null)
-                throw new IOException("Could not inspect the SARC mirror value list at '" + sidecarPath + "': " + probeError);
-            if (content.Length == 0)
-            {
-                if (!exists)
-                    return;
-                try
-                {
-                    File.Delete(sidecarPath);
-                }
-                catch (Exception ex)
-                {
-                    throw new IOException("Could not remove the SARC mirror value list at '" + sidecarPath + "': " + ex.Message, ex);
-                }
-                return;
-            }
             string tempPath = GetFixedSiblingPath(sidecarPath, ".toee-wb-sar-mirror-values.tmp", ".mirror-values.tmp", "mirror value list temporary");
-            try
-            {
-                File.WriteAllText(tempPath, content);
-                if (exists)
-                    File.Replace(tempPath, sidecarPath, null);
-                else
-                    File.Move(tempPath, sidecarPath);
-            }
-            catch (Exception ex)
-            {
-                try
-                {
-                    if (File.Exists(tempPath))
-                        File.Delete(tempPath);
-                }
-                catch (Exception)
-                {
-                }
-                throw new IOException("Could not update the SARC mirror value list at '" + sidecarPath + "': " + ex.Message, ex);
-            }
+            string backupPath = GetMirrorValidatedValuesBackupPath(allocatorPath);
+            WriteTextFileWithBackup(sidecarPath, content, tempPath, backupPath, "SARC mirror value list", null);
+        }
+
+        public static string GetMirrorValidatedValuesBackupPath(string allocatorPath)
+        {
+            return GetFixedSiblingPath(allocatorPath, ".toee-wb-sar.mirror-values.bak", ".mirror-values.bak", "mirror value list backup");
         }
 
         public static Hashtable MergeMirrorValidatedValues(Hashtable localDefaults, Hashtable persisted)
@@ -548,8 +670,6 @@ namespace ToEE_World_Builder
         // cannot cause SARC=5729 to overwrite or bury the previous allocator.
         public static void EnsureDefaultAllocator(string allocatorPath, string defaultContent, SarcAllocatorFileValidator validator)
         {
-            if (string.IsNullOrEmpty(allocatorPath))
-                throw new IOException("The SARC allocator path is empty.");
             using (Mutex allocatorLock = new Mutex(false, MutexName))
             {
                 bool lockTaken = false;
@@ -557,57 +677,66 @@ namespace ToEE_World_Builder
                 {
                     try { lockTaken = allocatorLock.WaitOne(); }
                     catch (AbandonedMutexException) { lockTaken = true; }
-                    string allocatorProbeError;
-                    if (ProbeFileExists(allocatorPath, out allocatorProbeError))
-                    {
-                        string existingValidationError = null;
-                        if (validator != null && !validator(allocatorPath, out existingValidationError))
-                            throw new IOException("The existing SARC allocator at '" + allocatorPath + "' is invalid; startup will not replace it. " + (existingValidationError ?? ""));
-                        return;
-                    }
-                    if (allocatorProbeError != null)
-                        throw new IOException("Could not inspect the SARC allocator at '" + allocatorPath + "': " + allocatorProbeError);
-                    string backupPath = GetBackupPath(allocatorPath);
-                    string backupProbeError;
-                    if (ProbeFileExists(backupPath, out backupProbeError))
-                    {
-                        string validationError = null;
-                        if (validator != null && !validator(backupPath, out validationError))
-                            throw new IOException("The previous SARC allocator backup at '" + backupPath + "' is invalid; startup will not create a default allocator. " + (validationError ?? ""));
-                        try
-                        {
-                            File.Move(backupPath, allocatorPath);
-                        }
-                        catch (Exception ex)
-                        {
-                            throw new IOException("The previous SARC allocator backup at '" + backupPath + "' could not be restored to '" + allocatorPath + "'; startup will not create a default allocator. " + ex.Message, ex);
-                        }
-                        return;
-                    }
-                    if (backupProbeError != null)
-                        throw new IOException("Could not inspect the previous SARC allocator backup at '" + backupPath + "': " + backupProbeError);
-                    string tempPath = GetDefaultTempPath(allocatorPath);
-                    try
-                    {
-                        File.WriteAllText(tempPath, defaultContent);
-                        if (File.Exists(allocatorPath))
-                            return;
-                        File.Move(tempPath, allocatorPath);
-                        tempPath = null;
-                    }
-                    finally
-                    {
-                        if (tempPath != null)
-                        {
-                            try { File.Delete(tempPath); }
-                            catch (Exception) { }
-                        }
-                    }
+                    EnsureDefaultAllocatorLocked(allocatorPath, defaultContent, validator);
                 }
                 finally
                 {
                     if (lockTaken)
                         allocatorLock.ReleaseMutex();
+                }
+            }
+        }
+
+        // Same as EnsureDefaultAllocator for callers that already hold the
+        // shared allocator mutex; does not re-acquire it.
+        public static void EnsureDefaultAllocatorLocked(string allocatorPath, string defaultContent, SarcAllocatorFileValidator validator)
+        {
+            if (string.IsNullOrEmpty(allocatorPath))
+                throw new IOException("The SARC allocator path is empty.");
+            string allocatorProbeError;
+            if (ProbeFileExists(allocatorPath, out allocatorProbeError))
+            {
+                string existingValidationError = null;
+                if (validator != null && !validator(allocatorPath, out existingValidationError))
+                    throw new IOException("The existing SARC allocator at '" + allocatorPath + "' is invalid; startup will not replace it. " + (existingValidationError ?? ""));
+                return;
+            }
+            if (allocatorProbeError != null)
+                throw new IOException("Could not inspect the SARC allocator at '" + allocatorPath + "': " + allocatorProbeError);
+            string backupPath = GetBackupPath(allocatorPath);
+            string backupProbeError;
+            if (ProbeFileExists(backupPath, out backupProbeError))
+            {
+                string validationError = null;
+                if (validator != null && !validator(backupPath, out validationError))
+                    throw new IOException("The previous SARC allocator backup at '" + backupPath + "' is invalid; startup will not create a default allocator. " + (validationError ?? ""));
+                try
+                {
+                    File.Move(backupPath, allocatorPath);
+                }
+                catch (Exception ex)
+                {
+                    throw new IOException("The previous SARC allocator backup at '" + backupPath + "' could not be restored to '" + allocatorPath + "'; startup will not create a default allocator. " + ex.Message, ex);
+                }
+                return;
+            }
+            if (backupProbeError != null)
+                throw new IOException("Could not inspect the previous SARC allocator backup at '" + backupPath + "': " + backupProbeError);
+            string tempPath = GetDefaultTempPath(allocatorPath);
+            try
+            {
+                File.WriteAllText(tempPath, defaultContent);
+                if (File.Exists(allocatorPath))
+                    return;
+                File.Move(tempPath, allocatorPath);
+                tempPath = null;
+            }
+            finally
+            {
+                if (tempPath != null)
+                {
+                    try { File.Delete(tempPath); }
+                    catch (Exception) { }
                 }
             }
         }

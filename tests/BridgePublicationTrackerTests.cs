@@ -673,6 +673,43 @@ public static class BridgePublicationTrackerTests
             catch (IOException) { unreadableThrew = true; }
             Assert(unreadableThrew,
                 "registered mirror that cannot be read must fail closed instead of being dropped");
+
+            // Merging registered mirrors must preserve InspectionFailed rather
+            // than collapsing it to an unapproved entry that is silently skipped.
+            bool mergeMissingExeThrew = false;
+            try { SarcAllocator.MergeMirrorPaths(new ArrayList(), missingExeRegistry, allocatorPath); }
+            catch (IOException) { mergeMissingExeThrew = true; }
+            Assert(mergeMissingExeThrew,
+                "merge must fail closed when a registered mirror's expected executable is missing");
+            bool mergeUnreadableThrew = false;
+            try { SarcAllocator.MergeMirrorPaths(new ArrayList(), unreadableRegistry, allocatorPath); }
+            catch (IOException) { mergeUnreadableThrew = true; }
+            Assert(mergeUnreadableThrew,
+                "merge must fail closed when a registered mirror cannot be inspected");
+            ArrayList rejectedRegistry = new ArrayList();
+            rejectedRegistry.Add(evilMirror);
+            rejectedRegistry.Add(wrongName);
+            Assert(SarcAllocator.MergeMirrorPaths(new ArrayList(), rejectedRegistry, allocatorPath).Count == 0,
+                "merge must still skip Rejected registered entries");
+            ArrayList cachedUnverifiable = new ArrayList();
+            cachedUnverifiable.Add(existingNoExeMirror);
+            ArrayList cachedMerged = SarcAllocator.MergeMirrorPaths(cachedUnverifiable, new ArrayList(), allocatorPath);
+            Assert(cachedMerged.Count == 1 && (string)cachedMerged[0] == Path.GetFullPath(existingNoExeMirror),
+                "cached mirrors must keep existing behavior during merge");
+
+            // Launch mirror admission must mirror registry admission at startup.
+            Assert(SarcAllocator.IsAdmissibleLaunchMirror(launchMirror, allocatorPath, true),
+                "launch mirror in a World Builder launch directory should be admissible");
+            Assert(!SarcAllocator.IsAdmissibleLaunchMirror(launchMirror, allocatorPath, false),
+                "launch mirror must not be admissible when launch and install directories match");
+            Assert(!SarcAllocator.IsAdmissibleLaunchMirror(existingNoExeMirror, allocatorPath, true),
+                "launch mirror in a directory without the executable must be skipped");
+            Assert(!SarcAllocator.IsAdmissibleLaunchMirror(evilMirror, allocatorPath, true),
+                "arbitrary-destination launch mirror must remain rejected");
+            Assert(!SarcAllocator.IsAdmissibleLaunchMirror(wrongName, allocatorPath, true),
+                "launch mirror with the wrong filename must remain rejected");
+            Assert(!SarcAllocator.IsAdmissibleLaunchMirror(allocatorPath, allocatorPath, true),
+                "authoritative allocator must never be admitted as a launch mirror");
         }
         finally
         {
@@ -1080,6 +1117,58 @@ public static class BridgePublicationTrackerTests
             try { SarcAllocator.WriteMirrorRegistry(directoryPath, updated); }
             catch (IOException) { threw = true; }
             Assert(threw, "unwritable registry path should throw IOException");
+
+            // Missing registry with a pending backup must fail closed instead of
+            // returning an empty first-run registry that loses registrations.
+            string backupPath = SarcAllocator.GetMirrorRegistryBackupPath(allocatorPath);
+            Assert(Path.GetDirectoryName(backupPath) == dir, "registry backup should be a sibling of the allocator");
+            Assert(backupPath != registryPath, "registry backup must not collide with the registry");
+            Assert(!File.Exists(backupPath), "successful registry writes must not leave a backup");
+            File.WriteAllText(backupPath, firstMirror + Environment.NewLine);
+            threw = false;
+            try { SarcAllocator.ReadMirrorRegistry(registryPath); }
+            catch (IOException) { threw = true; }
+            Assert(threw, "missing registry with a pending backup must throw IOException");
+            File.Delete(backupPath);
+            Assert(SarcAllocator.ReadMirrorRegistry(registryPath).Count == 0,
+                "missing registry without a backup is first-run initialization");
+
+            // A failed replacement that leaves the previous file at the backup
+            // location must restore it to the registry path and clean the temp.
+            SarcAllocator.WriteMirrorRegistry(registryPath, parsed);
+            string backupAfterWrite = SarcAllocator.GetMirrorRegistryBackupPath(allocatorPath);
+            bool injected = false;
+            threw = false;
+            try
+            {
+                SarcAllocator.WriteMirrorRegistry(registryPath, updated, delegate(string source, string destination, string backup)
+                {
+                    File.Move(destination, backup);
+                    if (File.Exists(source))
+                        File.Delete(source);
+                    injected = true;
+                    throw new IOException("simulated registry replace failure");
+                });
+            }
+            catch (IOException) { threw = true; }
+            Assert(injected, "registry replacement failure must be injected");
+            Assert(threw, "registry replacement failure must throw IOException");
+            Assert(File.Exists(registryPath), "registry backup must be restored to the registry path");
+            ArrayList restored = SarcAllocator.ReadMirrorRegistry(registryPath);
+            Assert(restored.Count == 2 && (string)restored[0] == firstMirror,
+                "restored registry must preserve the previous registrations");
+            Assert(!File.Exists(backupAfterWrite), "restored registry backup should be consumed");
+            string tempPath = Path.Combine(dir, ".toee-wb-sar-mirrors.tmp");
+            Assert(!File.Exists(tempPath), "failed registry replacement must clean the temp file");
+
+            // A stale backup next to a missing registry blocks creation.
+            File.Delete(registryPath);
+            File.WriteAllText(backupAfterWrite, firstMirror + Environment.NewLine);
+            threw = false;
+            try { SarcAllocator.WriteMirrorRegistry(registryPath, updated); }
+            catch (IOException) { threw = true; }
+            Assert(threw, "creating a registry over a stale backup must throw IOException");
+            File.Delete(backupAfterWrite);
         }
         finally
         {
@@ -1540,12 +1629,36 @@ public static class BridgePublicationTrackerTests
             Assert(threw, "writing to a directory mirror value list path should throw IOException");
             Directory.Delete(sidecarPath, true);
 
+            string sidecarBackupPath = SarcAllocator.GetMirrorValidatedValuesBackupPath(allocatorPath);
             SarcAllocator.WriteMirrorValidatedValues(allocatorPath, BuildMirrorValues(firstMirror, 6000));
             Assert(File.Exists(sidecarPath), "writing mirror values should create the sidecar");
+            Assert(!File.Exists(sidecarBackupPath), "successful sidecar writes must not leave a backup");
+            File.Delete(sidecarPath);
+            File.WriteAllText(sidecarBackupPath, GetMirrorValueLine(firstMirror, 6000));
+            threw = false;
+            try { SarcAllocator.WriteMirrorValidatedValues(allocatorPath, BuildMirrorValues(firstMirror, 6001)); }
+            catch (IOException) { threw = true; }
+            Assert(threw, "creating a sidecar over a stale backup must fail closed");
+            Assert(!File.Exists(sidecarPath), "stale backup failure must not create the sidecar");
+            File.Delete(sidecarBackupPath);
+            SarcAllocator.WriteMirrorValidatedValues(allocatorPath, BuildMirrorValues(firstMirror, 6000));
             SarcAllocator.WriteMirrorValidatedValues(allocatorPath, new Hashtable());
             Assert(!File.Exists(sidecarPath), "writing an empty mirror value list should delete the sidecar");
             SarcAllocator.WriteMirrorValidatedValues(allocatorPath, new Hashtable());
             Assert(!File.Exists(sidecarPath), "removing a missing mirror value list should be a no-op");
+
+            // Sidecar uses the same recoverable backup pattern: a missing sidecar
+            // with a pending backup must fail closed rather than read as empty.
+            string sidecarBackup = SarcAllocator.GetMirrorValidatedValuesBackupPath(allocatorPath);
+            Assert(Path.GetDirectoryName(sidecarBackup) == dir, "mirror value backup should be a sibling of the allocator");
+            File.WriteAllText(sidecarBackup, GetMirrorValueLine(firstMirror, 6000));
+            threw = false;
+            try { SarcAllocator.ReadMirrorValidatedValues(allocatorPath); }
+            catch (IOException) { threw = true; }
+            Assert(threw, "missing mirror value list with a pending backup must throw IOException");
+            File.Delete(sidecarBackup);
+            Assert(SarcAllocator.ReadMirrorValidatedValues(allocatorPath).Count == 0,
+                "missing mirror value list without a backup should read as empty");
         }
         finally
         {
@@ -1634,6 +1747,11 @@ public static class BridgePublicationTrackerTests
         {
             try { Directory.Delete(dir, true); } catch (Exception) { }
         }
+    }
+
+    private static string GetMirrorValueLine(string mirrorPath, uint value)
+    {
+        return value.ToString() + ((char)9).ToString() + mirrorPath + Environment.NewLine;
     }
 
     private static Hashtable BuildMirrorValues(string firstPath, uint firstValue, params object[] rest)
