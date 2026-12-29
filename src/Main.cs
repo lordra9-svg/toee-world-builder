@@ -23151,13 +23151,13 @@ namespace ToEE_World_Builder
 							{
 								if (svbStream.Length < 2304L * 8)
 									throw new Exception("The SVB file is truncated.");
-								string svbBitmap = "";
+								System.Text.StringBuilder SVB_Builder = new System.Text.StringBuilder(2304 * 64);
 								using (BinaryReader r_svb = new BinaryReader(svbStream))
 								{
 									for (int i = 0; i < 2304; i++)
-										svbBitmap += Helper.GEN_UInt64_To_Bitmap(r_svb.ReadUInt64());
+										SVB_Builder.Append(Helper.GEN_UInt64_To_Bitmap(r_svb.ReadUInt64()));
 								}
-								loadedSvbBitmap = svbBitmap;
+								loadedSvbBitmap = SVB_Builder.ToString();
 							}
 						}
 
