@@ -18,6 +18,7 @@
 using System;
 using System.Collections;
 using System.IO;
+using System.Security.Cryptography;
 
 namespace ToEE_World_Builder
 {
@@ -53,10 +54,661 @@ namespace ToEE_World_Builder
     {
         public Helper() { }
 
+        // Cryptographic RNG used to seed System.Random for identifier generation.
+        // A default-seeded System.Random only uses the clock tick as seed, so two
+        // instances created within the same tick yield identical sequences.
+        private static readonly RNGCryptoServiceProvider CryptoRng = new RNGCryptoServiceProvider();
+
+        // Returns a System.Random seeded from the OS cryptographic RNG.
+        public static Random NewRandom()
+        {
+            byte[] seed = new byte[4];
+            CryptoRng.GetBytes(seed);
+            return new Random(BitConverter.ToInt32(seed, 0));
+        }
+
+        // Returns true when the value is a plain file name (no directory separators,
+        // no invalid file name characters and not a relative path segment).
+        public static bool IsSafeFileName(string name)
+        {
+            if (name == null || name.Length == 0)
+                return false;
+
+            if (name == "." || name == "..")
+                return false;
+
+            if (name.IndexOf('\\') >= 0 || name.IndexOf('/') >= 0)
+                return false;
+
+            if (name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+                return false;
+
+            return true;
+        }
+
         // v1.7.5s1: For Cerulean the Blue: a string of last opened MOB file
         public static string LastOpenedMOB = "";
 
         public static string InteropPath = "C:\\wb200_il.lri"; // interoperability support for v2.0.0
+        public static bool InteropPollingEnabled = true;
+        public static bool InteropDeleteWarningShown = false;
+        public static Hashtable InteropDeleteRetryAfterByPath = new Hashtable(StringComparer.OrdinalIgnoreCase);
+        public static BridgeMailboxCoordinator BridgeMailbox = new BridgeMailboxCoordinator();
+        public static string SarcAllocatorPath = "ToEE World Builder.sar";
+        private static ArrayList SarcMirrorPaths = new ArrayList();
+        private static Hashtable SarcMirrorValidatedValues = new Hashtable(StringComparer.OrdinalIgnoreCase);
+        private static ArrayList ReclaimedBridgeClaims = new ArrayList();
+        private static ArrayList ReplacementBridgeClaims = new ArrayList();
+        private static ArrayList InvalidBridgeClaims = new ArrayList();
+        private static Hashtable UnclassifiedBridgeClaims = new Hashtable(StringComparer.Ordinal);
+        private static Hashtable UnclassifiedBridgeClaimObjectKeys = new Hashtable(StringComparer.Ordinal);
+        private static Hashtable ReplacementBridgeClaimObjectKeys = new Hashtable(StringComparer.Ordinal);
+        private static long BridgeDocumentGenerationCounter = 0;
+
+        public delegate string WaypointBridgeObjectKeyProvider();
+        public static WaypointBridgeObjectKeyProvider WaypointObjectKeyProvider;
+
+        private static string GetClaimTimeWaypointObjectKey()
+        {
+            try
+            {
+                WaypointBridgeObjectKeyProvider provider = WaypointObjectKeyProvider;
+                if (provider == null)
+                    return null;
+                return provider();
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        public static void SetSarcMirrors(ArrayList mirrorPaths, uint validatedValue)
+        {
+            ArrayList normalized = new ArrayList();
+            Hashtable validated = new Hashtable(StringComparer.OrdinalIgnoreCase);
+            Hashtable seen = new Hashtable(StringComparer.OrdinalIgnoreCase);
+            if (mirrorPaths != null)
+            {
+                foreach (object entry in mirrorPaths)
+                {
+                    string path = entry as string;
+                    if (path == null)
+                        continue;
+                    path = path.Trim();
+                    if (path.Length == 0)
+                        continue;
+                    string normalizedPath = path;
+                    try { normalizedPath = Path.GetFullPath(path); }
+                    catch (Exception) { }
+                    if (seen.ContainsKey(normalizedPath))
+                        continue;
+                    seen[normalizedPath] = true;
+                    normalized.Add(normalizedPath);
+                    validated[normalizedPath] = validatedValue;
+                }
+            }
+            SarcMirrorPaths = normalized;
+            SarcMirrorValidatedValues = validated;
+        }
+
+        public static long NextBridgeDocumentGeneration()
+        {
+            BridgeDocumentGenerationCounter++;
+            return BridgeDocumentGenerationCounter;
+        }
+
+        public static long GetInteropMailboxConsumedVersion()
+        {
+            return BridgeMailbox.ConsumedVersion;
+        }
+
+        private static void AcknowledgeInteropMailboxConsumption()
+        {
+            BridgeMailbox.AcknowledgeConsumption();
+        }
+
+        public static bool RecordPresentedInteropConsumption(string publicationKey)
+        {
+            return BridgeMailbox.TryAcknowledgePresentedConsumption(publicationKey);
+        }
+
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        private struct BridgeFileTime
+        {
+            public uint Low;
+            public uint High;
+        }
+
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        private struct BridgeFileInformation
+        {
+            public uint Attributes;
+            public BridgeFileTime CreationTime;
+            public BridgeFileTime LastAccessTime;
+            public BridgeFileTime LastWriteTime;
+            public uint VolumeSerialNumber;
+            public uint SizeHigh;
+            public uint SizeLow;
+            public uint NumberOfLinks;
+            public uint FileIndexHigh;
+            public uint FileIndexLow;
+        }
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        private static extern IntPtr CreateFile(string fileName, uint desiredAccess, uint shareMode, IntPtr securityAttributes, uint creationDisposition, uint flagsAndAttributes, IntPtr templateFile);
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetFileInformationByHandle(IntPtr fileHandle, out BridgeFileInformation fileInformation);
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool CloseHandle(IntPtr handle);
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool ReadFile(IntPtr fileHandle, byte[] buffer, uint bytesToRead, out uint bytesRead, IntPtr overlapped);
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        private static extern bool CreateHardLink(string fileName, string existingFileName, IntPtr securityAttributes);
+
+        public static bool TryCreateHardLink(string existingPath, string newPath)
+        {
+            try { return CreateHardLink(newPath, existingPath, IntPtr.Zero); }
+            catch (Exception) { return false; }
+        }
+
+        private static string BuildPublicationKey(BridgeFileInformation info, string message)
+        {
+            long writeTime = ((long)info.LastWriteTime.High << 32) | info.LastWriteTime.Low;
+            long size = ((long)info.SizeHigh << 32) | info.SizeLow;
+            return "fh:" + info.VolumeSerialNumber.ToString("X8") + ":" + info.FileIndexHigh.ToString("X8") + ":" + info.FileIndexLow.ToString("X8") + ":" + writeTime.ToString() + ":" + size.ToString() + ":" + (message ?? "");
+        }
+
+        public static string TryReadFileIdentityKey(string path)
+        {
+            if (string.IsNullOrEmpty(path))
+                return null;
+            IntPtr handle = IntPtr.Zero;
+            try
+            {
+                handle = CreateFile(path, 0, 7, IntPtr.Zero, 3, 0, IntPtr.Zero);
+                if (handle == IntPtr.Zero || handle == new IntPtr(-1))
+                    return null;
+                BridgeFileInformation info;
+                if (!GetFileInformationByHandle(handle, out info))
+                    return null;
+                long writeTime = ((long)info.LastWriteTime.High << 32) | info.LastWriteTime.Low;
+                long size = ((long)info.SizeHigh << 32) | info.SizeLow;
+                return "id:" + info.VolumeSerialNumber.ToString("X8") + ":" + info.FileIndexHigh.ToString("X8") + ":" + info.FileIndexLow.ToString("X8") + ":" + writeTime.ToString() + ":" + size.ToString();
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+            finally
+            {
+                if (handle != IntPtr.Zero && handle != new IntPtr(-1))
+                {
+                    try { CloseHandle(handle); }
+                    catch (Exception) { }
+                }
+            }
+        }
+
+        // Reads the command line and its physical publication identity from one
+        // open handle. Fails safely (returns false) when Win32 file identity is
+        // unavailable instead of guessing from ambiguous metadata.
+        private static bool TryReadInteropPublicationFromPath(string path, out string message, out string publicationKey)
+        {
+            bool terminalRejected;
+            return TryReadInteropPublicationFromPath(path, out message, out publicationKey, out terminalRejected);
+        }
+
+        private static bool TryReadInteropPublicationFromPath(string path, out string message, out string publicationKey, out bool terminalRejected)
+        {
+            message = null;
+            publicationKey = null;
+            terminalRejected = false;
+            try
+            {
+                // Share read+delete (not write): allows mailbox replacement/delete
+                // while excluding an in-progress writer from exposing a partial command.
+                IntPtr handle = CreateFile(path, 0x80000000, 5, IntPtr.Zero, 3, 0, IntPtr.Zero);
+                if (handle == IntPtr.Zero || handle == new IntPtr(-1))
+                    return false;
+                try
+                {
+                    BridgeFileInformation info;
+                    if (!GetFileInformationByHandle(handle, out info))
+                        return false;
+                    byte[] buffer = new byte[4096];
+                    uint bytesRead;
+                    if (!ReadFile(handle, buffer, (uint)buffer.Length, out bytesRead, IntPtr.Zero))
+                        return false;
+                    int lineLength = 0;
+                    while (lineLength < bytesRead && buffer[lineLength] != 13 && buffer[lineLength] != 10)
+                        lineLength++;
+                    if (lineLength == bytesRead && bytesRead == (uint)buffer.Length)
+                    {
+                        terminalRejected = true;
+                        return false; // reject an overlong/truncated first line terminally
+                    }
+                    message = System.Text.Encoding.UTF8.GetString(buffer, 0, lineLength);
+                    if (message.Length > 0 && message[0] == '﻿')
+                        message = message.Substring(1);
+                    publicationKey = BuildPublicationKey(info, message);
+                    return true;
+                }
+                finally
+                {
+                    CloseHandle(handle);
+                }
+            }
+            catch (Exception)
+            {
+                message = null;
+                publicationKey = null;
+                return false;
+            }
+        }
+
+        public static bool TryReadInteropPublicationText(string path, out string message, out bool terminalRejected)
+        {
+            string publicationKey;
+            return TryReadInteropPublicationFromPath(path, out message, out publicationKey, out terminalRejected);
+        }
+
+        public static bool TryReadInteropPublication(out string message, out string publicationKey)
+        {
+            return TryReadInteropPublicationFromPath(InteropPath, out message, out publicationKey);
+        }
+
+        private static string ReadInteropPublication(string path, out string message)
+        {
+            string key;
+            if (!TryReadInteropPublicationFromPath(path, out message, out key))
+            {
+                message = null;
+                return null;
+            }
+            return key;
+        }
+
+        public static bool TryReadAcceptedInteropPublication(out string message, out string publicationKey)
+        {
+            return BridgeMailboxFileOps.TryReadAcceptedPublication(InteropPath, ReadInteropPublication, BridgeMailbox, out message, out publicationKey);
+        }
+
+        public static string GetInteropPublicationKey(string path)
+        {
+            bool terminalRejected;
+            return GetInteropPublicationKey(path, out terminalRejected);
+        }
+
+        public static string GetInteropPublicationKey(string path, out bool terminalRejected)
+        {
+            string message;
+            string key;
+            terminalRejected = false;
+            if (!TryReadInteropPublicationFromPath(path, out message, out key, out terminalRejected))
+                return null;
+            return key;
+        }
+
+        // Returns the logical Bridge publication identity for a physical key.
+        // Physical mailbox ownership checks must keep using the physical key.
+        public static string ResolveBridgePublicationIdentity(string publicationKey)
+        {
+            return BridgePublicationAliases.Resolve(publicationKey);
+        }
+
+        // Registers a verified copied presentation as an alias of the original
+        // private claim's logical identity. Returns false if the alias conflicts.
+        public static bool RegisterCopiedBridgePublication(string sourcePhysicalKey, string copyPhysicalKey)
+        {
+            return BridgePublicationAliases.RegisterCopy(sourcePhysicalKey, copyPhysicalKey);
+        }
+
+        // If an editor closes while Main has presented its restore, move that
+        // exact publication back to a private claim so Main can re-queue it.
+        public static void ReclaimPresentedInteropPublication(string closingRecipient)
+        {
+            if (!BridgeMailbox.AwaitingConsumption)
+                return;
+            string expectedRecipient = BridgeMailbox.AwaitingRecipient;
+            if (string.IsNullOrEmpty(expectedRecipient)
+                || !string.Equals(expectedRecipient, closingRecipient, StringComparison.OrdinalIgnoreCase))
+                return;
+            string expectedKey = BridgeMailbox.AwaitingPublicationKey;
+            if (string.IsNullOrEmpty(expectedKey) || !File.Exists(InteropPath))
+                return;
+            string currentKey = GetInteropPublicationKey(InteropPath);
+            if (!string.Equals(currentKey, expectedKey, StringComparison.Ordinal))
+                return;
+            string claimPath;
+            try
+            {
+                claimPath = BridgeClaimRecovery.CreateClaimPath(InteropPath);
+                File.Move(InteropPath, claimPath);
+            }
+            catch (Exception)
+            {
+                // Keep presentation state so Main retries while recipient is inactive.
+                return;
+            }
+            string claimTimeObjectKey = GetClaimTimeWaypointObjectKey();
+            string movedKey = GetInteropPublicationKey(claimPath);
+            if (movedKey == null)
+            {
+                // Identity unavailable: retain unclassified until priority can be determined.
+                UnclassifiedBridgeClaims[claimPath] = expectedKey;
+                if (claimTimeObjectKey != null)
+                    UnclassifiedBridgeClaimObjectKeys[claimPath] = claimTimeObjectKey;
+                else
+                    UnclassifiedBridgeClaimObjectKeys.Remove(claimPath);
+                BridgeMailbox.PendingRestoreCount++;
+                BridgeMailbox.ClearPresentation();
+                return;
+            }
+            if (!string.Equals(movedKey, expectedKey, StringComparison.Ordinal))
+            {
+                BridgeMailbox.ClearPresentation();
+                if (TryReturnClaimToMailbox(claimPath))
+                    return;
+                // Confirmed replacement: preserve behind existing restores, not as
+                // the exact presented restore's front-priority recovery claim.
+                ReplacementBridgeClaims.Add(claimPath);
+                if (claimTimeObjectKey != null)
+                    ReplacementBridgeClaimObjectKeys[claimPath] = claimTimeObjectKey;
+                else
+                    ReplacementBridgeClaimObjectKeys.Remove(claimPath);
+                BridgeMailbox.PendingRestoreCount++;
+                System.Windows.Forms.MessageBox.Show("A Bridge publication replaced the presented restore during editor close and could not be returned to the mailbox automatically. It was preserved and queued behind existing restores at:" + Environment.NewLine + Environment.NewLine + claimPath, "Bridge command preserved", System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Warning);
+                return;
+            }
+            ReclaimedBridgeClaims.Add(claimPath);
+            BridgeMailbox.PendingRestoreCount++;
+            BridgeMailbox.ClearPresentation();
+        }
+
+        public static void ReclassifyUnclassifiedBridgeClaims()
+        {
+            if (UnclassifiedBridgeClaims.Count == 0)
+                return;
+            ArrayList paths = new ArrayList(UnclassifiedBridgeClaims.Keys);
+            foreach (string path in paths)
+            {
+                string expectedKey = UnclassifiedBridgeClaims[path] as string;
+                bool claimExists;
+                string probeError;
+                if (!TryProbeInteropFile(path, out claimExists, out probeError))
+                    continue;
+                if (!claimExists)
+                {
+                    UnclassifiedBridgeClaims.Remove(path);
+                    UnclassifiedBridgeClaimObjectKeys.Remove(path);
+                    if (BridgeMailbox.PendingRestoreCount > 0)
+                        BridgeMailbox.PendingRestoreCount--;
+                    continue;
+                }
+                string actualMessage;
+                string actualKey;
+                bool terminalRejected;
+                if (!TryReadInteropPublicationFromPath(path, out actualMessage, out actualKey, out terminalRejected))
+                {
+                    if (!terminalRejected)
+                        continue;
+                    UnclassifiedBridgeClaims.Remove(path);
+                    UnclassifiedBridgeClaimObjectKeys.Remove(path);
+                    InvalidBridgeClaims.Add(path);
+                    if (BridgeMailbox.PendingRestoreCount > 0)
+                        BridgeMailbox.PendingRestoreCount--;
+                    continue;
+                }
+                UnclassifiedBridgeClaims.Remove(path);
+                string claimTimeObjectKey = UnclassifiedBridgeClaimObjectKeys[path] as string;
+                UnclassifiedBridgeClaimObjectKeys.Remove(path);
+                if (string.Equals(actualKey, expectedKey, StringComparison.Ordinal))
+                    ReclaimedBridgeClaims.Add(path);
+                else
+                {
+                    ReplacementBridgeClaims.Add(path);
+                    if (claimTimeObjectKey != null)
+                        ReplacementBridgeClaimObjectKeys[path] = claimTimeObjectKey;
+                    else
+                        ReplacementBridgeClaimObjectKeys.Remove(path);
+                }
+            }
+        }
+
+        public static int PendingReclaimedClaimCount()
+        {
+            return ReclaimedBridgeClaims.Count + ReplacementBridgeClaims.Count + UnclassifiedBridgeClaims.Count;
+        }
+
+        public static ArrayList TakeReclaimedBridgeClaims()
+        {
+            ArrayList result = ReclaimedBridgeClaims;
+            ReclaimedBridgeClaims = new ArrayList();
+            return result;
+        }
+
+        public static void RequeueReclaimedBridgeClaims(ArrayList claims)
+        {
+            if (claims == null || claims.Count == 0)
+                return;
+            ArrayList merged = new ArrayList();
+            foreach (object claim in claims)
+                merged.Add(claim);
+            foreach (object existing in ReclaimedBridgeClaims)
+                merged.Add(existing);
+            ReclaimedBridgeClaims = merged;
+        }
+
+        public static ArrayList TakeReplacementBridgeClaims()
+        {
+            ArrayList result = ReplacementBridgeClaims;
+            ReplacementBridgeClaims = new ArrayList();
+            return result;
+        }
+
+        public static string TakeReplacementBridgeClaimObjectKey(string path)
+        {
+            string objectKey = ReplacementBridgeClaimObjectKeys[path] as string;
+            ReplacementBridgeClaimObjectKeys.Remove(path);
+            return objectKey;
+        }
+
+        public static ArrayList TakeInvalidReclaimedBridgeClaims()
+        {
+            ArrayList result = InvalidBridgeClaims;
+            InvalidBridgeClaims = new ArrayList();
+            return result;
+        }
+
+        public static bool TryProbeInteropFile(string path, out bool exists, out string error)
+        {
+            exists = false;
+            error = null;
+            try
+            {
+                File.GetAttributes(path);
+                exists = true;
+                return true;
+            }
+            catch (FileNotFoundException) { return true; }
+            catch (DirectoryNotFoundException) { return true; }
+            catch (Exception ex) { error = ex.Message; return false; }
+        }
+
+        public static bool TryDeleteInteropFile()
+        {
+            return TryDeleteInteropFile(InteropPath);
+        }
+
+        public static bool TryDeleteInteropFile(string path)
+        {
+            if (string.IsNullOrEmpty(path))
+                return true;
+            object retryObj = InteropDeleteRetryAfterByPath[path];
+            if (retryObj is DateTime && DateTime.UtcNow < (DateTime)retryObj)
+                return false;
+            try
+            {
+                File.Delete(path);
+                InteropDeleteRetryAfterByPath.Remove(path);
+                if (string.Equals(path, InteropPath, StringComparison.OrdinalIgnoreCase))
+                    AcknowledgeInteropMailboxConsumption();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                InteropDeleteRetryAfterByPath[path] = DateTime.UtcNow.AddSeconds(1);
+                if (!InteropDeleteWarningShown)
+                {
+                    InteropDeleteWarningShown = true;
+                    System.Windows.Forms.MessageBox.Show("The ToEE-to-WB Bridge file could not be cleared:\n\n" + path + "\n\n" + ex.Message + "\n\nThe pending message was left in place. Bridge polling remains enabled and will retry automatically once the file can be cleared.", "Bridge cleanup failed", System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Warning);
+                }
+                return false;
+            }
+        }
+
+        // Atomically claim and verify the public mailbox publication before
+        // deleting it, so a replacement that arrives after the editor's read is
+        // never deleted as though it were the checked command.
+        public static bool TryDeleteInteropPublication(string expectedPublicationKey)
+        {
+            if (string.IsNullOrEmpty(expectedPublicationKey))
+                return false;
+            object retryObj = InteropDeleteRetryAfterByPath[InteropPath];
+            if (retryObj is DateTime && DateTime.UtcNow < (DateTime)retryObj)
+                return false;
+            string claimPath;
+            try
+            {
+                claimPath = BridgeClaimRecovery.CreateClaimPath(InteropPath);
+                File.Move(InteropPath, claimPath);
+            }
+            catch (FileNotFoundException)
+            {
+                return false;
+            }
+            catch (DirectoryNotFoundException)
+            {
+                return false;
+            }
+            catch (Exception ex)
+            {
+                InteropDeleteRetryAfterByPath[InteropPath] = DateTime.UtcNow.AddSeconds(1);
+                if (!InteropDeleteWarningShown)
+                {
+                    InteropDeleteWarningShown = true;
+                    System.Windows.Forms.MessageBox.Show("The ToEE-to-WB Bridge publication could not be claimed for processing." + Environment.NewLine + Environment.NewLine + InteropPath + Environment.NewLine + Environment.NewLine + ex.Message, "Bridge cleanup failed", System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Warning);
+                }
+                return false;
+            }
+            string movedKey = GetInteropPublicationKey(claimPath);
+            bool matches = string.Equals(movedKey, expectedPublicationKey, StringComparison.Ordinal);
+            if (!matches)
+            {
+                if (TryReturnClaimToMailbox(claimPath))
+                    return false;
+                ReportUnrecoverableInteropClaim(claimPath, "The moved publication did not match the checked command and the mailbox was occupied by another publication.");
+                return false;
+            }
+            try
+            {
+                File.Delete(claimPath);
+                InteropDeleteRetryAfterByPath.Remove(claimPath);
+                InteropDeleteRetryAfterByPath.Remove(InteropPath);
+                AcknowledgeInteropMailboxConsumption();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                if (TryReturnClaimToMailbox(claimPath))
+                {
+                    InteropDeleteRetryAfterByPath[InteropPath] = DateTime.UtcNow.AddSeconds(1);
+                    if (!InteropDeleteWarningShown)
+                    {
+                        InteropDeleteWarningShown = true;
+                        System.Windows.Forms.MessageBox.Show("The checked ToEE-to-WB Bridge publication could not be cleared." + Environment.NewLine + Environment.NewLine + InteropPath + Environment.NewLine + Environment.NewLine + ex.Message, "Bridge cleanup failed", System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Warning);
+                    }
+                    return false;
+                }
+                ReportUnrecoverableInteropClaim(claimPath, "The checked publication could not be deleted: " + ex.Message);
+                return false;
+            }
+        }
+
+        private static bool TryReturnClaimToMailbox(string claimPath)
+        {
+            try
+            {
+                if (!File.Exists(InteropPath))
+                {
+                    File.Move(claimPath, InteropPath);
+                    return true;
+                }
+            }
+            catch (Exception)
+            {
+            }
+            return false;
+        }
+
+        private static void ReportUnrecoverableInteropClaim(string claimPath, string reason)
+        {
+            InteropPollingEnabled = false;
+            System.Windows.Forms.MessageBox.Show("A ToEE-to-WB Bridge publication could not be returned to the mailbox automatically." + Environment.NewLine + Environment.NewLine + claimPath + Environment.NewLine + Environment.NewLine + reason + Environment.NewLine + Environment.NewLine + "Bridge polling has been disabled. Recover or remove that file manually before re-enabling polling.", "Bridge command recovery required", System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Warning);
+        }
+
+        // Build a short fixed-length sibling path so staging, backup, and claim
+        // names stay within the legacy framework path budget, including the extension.
+        public static string GetSiblingTempPath(string targetPath, string extension)
+        {
+            string directory = Path.GetDirectoryName(targetPath);
+            if (string.IsNullOrEmpty(directory))
+                directory = ".";
+            string fullDirectory = Path.GetFullPath(directory);
+            string rootDirectory = Path.GetPathRoot(fullDirectory);
+            if (string.IsNullOrEmpty(rootDirectory))
+                rootDirectory = Path.DirectorySeparatorChar.ToString();
+            if (fullDirectory.Length > rootDirectory.Length)
+                fullDirectory = fullDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (fullDirectory.Length == 0)
+                fullDirectory = Path.DirectorySeparatorChar.ToString();
+            int maxPathLength = 259; // legacy .NET Framework limit leaves room for the terminating null
+            int separatorLength = fullDirectory.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal) ? 0 : 1;
+            int availableForName = maxPathLength - (fullDirectory.Length + separatorLength);
+            int maxTokenLength = availableForName - extension.Length;
+            if (maxTokenLength < 1)
+                throw new IOException("Could not allocate a temporary sibling path for '" + targetPath + "'.");
+            int tokenLength = Math.Min(8, maxTokenLength);
+            for (int attempt = 0; attempt < 1000; attempt++)
+            {
+                string token = Guid.NewGuid().ToString("N").Substring(0, tokenLength);
+                string candidate = Path.Combine(fullDirectory, token + extension);
+                if (!File.Exists(candidate) && !Directory.Exists(candidate))
+                    return candidate;
+            }
+            throw new IOException("Could not allocate a temporary sibling path for '" + targetPath + "'.");
+        }
+
+        // Move the mailbox file out of the polling path to preserve a command
+        // that cannot be applied to the current editor target.
+        public static string PreserveInteropFile(out string error)
+        {
+            bool mailboxChanged;
+            return BridgeMailboxFileOps.PreserveInteropFile(InteropPath, null, null, GetInteropPublicationKey, BridgeMailbox, out error, out mailboxChanged);
+        }
+
+        // Preserve the mailbox file only when it still contains expectedMessage
+        // and has expectedPublicationKey. Successful preservation acknowledges
+        // mailbox consumption just like deletion.
+        public static string PreserveInteropFile(string expectedMessage, string expectedPublicationKey, out string error, out bool mailboxChanged)
+        {
+            return BridgeMailboxFileOps.PreserveInteropFile(InteropPath, expectedMessage, expectedPublicationKey, GetInteropPublicationKey, BridgeMailbox, out error, out mailboxChanged);
+        }
 
         public static Hashtable Proto_By_ID = new Hashtable();
         public static string SectorName = "NOT_DETECTED";
@@ -64,7 +716,6 @@ namespace ToEE_World_Builder
 
         public static void MOB_GenerateGUID(out string s_GUID, out byte[] GUID)
         {
-            Random r = new Random();
             byte[] generator = new byte[16];
             GUID = new byte[24];
 
@@ -78,7 +729,7 @@ namespace ToEE_World_Builder
             GUID[6] = 0x00;
             GUID[7] = 0x00;
 
-            r.NextBytes(generator);
+            CryptoRng.GetBytes(generator);
 
             GUID[11] = generator[0];
             GUID[10] = generator[1];
@@ -399,7 +1050,7 @@ namespace ToEE_World_Builder
         public static byte[] MOB_GenerateObjID(byte[] header)
         {
             byte[] header_with_objid = header;
-            Random r = new Random();
+            Random r = NewRandom();
             int objid_mod_1 = r.Next(0x00010101, 0x00FFFFFF);
             int objid_mod_2 = r.Next(0x00010101, 0x00FFFFFF);
             short objid_mod_pre = (short)r.Next(short.MinValue, short.MaxValue);
@@ -455,39 +1106,91 @@ namespace ToEE_World_Builder
         {
             if (s_mode)
             {
-                // we have to generate the SARC data
-
-                UInt32 sa_mem_index = 0;
-                string sa_str = "";
-                string[] sa_str_arr = null;
-
-                StreamReader sr = new StreamReader("ToEE World Builder.sar");
-                while ((sa_str = sr.ReadLine()) != "[END INTERNAL PATCH]")
+                using (System.Threading.Mutex allocatorLock = new System.Threading.Mutex(false, "ToEE World Builder SARC Allocator"))
                 {
-                    if (sa_str.Trim() == "")
-                        continue;
-
-                    if (sa_str.Substring(0, 2) == "//") // comment
-                        continue;
-
-                    sa_str_arr = sa_str.Split('=');
-                    sa_mem_index = UInt32.Parse(sa_str_arr[1]);
+                    bool lockTaken = false;
+                    ArrayList mirrorGuards = new ArrayList();
+                    try
+                    {
+                        try { lockTaken = allocatorLock.WaitOne(10000, false); }
+                        catch (System.Threading.AbandonedMutexException) { lockTaken = true; }
+                        if (!lockTaken)
+                            throw new IOException("Timed out waiting for another World Builder session to update the SARC allocator.");
+                        // Read-modify-write on the single authoritative allocator
+                        // path under the shared mutex so sessions cannot issue or
+                        // roll back the same allocation history.
+                        string allocatorPath = string.IsNullOrEmpty(SarcAllocatorPath) ? "ToEE World Builder.sar" : SarcAllocatorPath;
+                        UInt32 sa_mem_index = SarcAllocator.ReadAllocatorValue(allocatorPath);
+                        ArrayList registeredMirrors = SarcAllocator.FilterRegistryMirrorPaths(SarcAllocator.ReadMirrorRegistry(SarcAllocator.GetMirrorRegistryPath(allocatorPath)), allocatorPath);
+                        ArrayList activeMirrors = SarcAllocator.MergeMirrorPaths(SarcMirrorPaths, registeredMirrors, allocatorPath);
+                        SarcMirrorPaths = activeMirrors;
+                        // Merge the session's cached snapshots with the shared on-disk
+                        // mirror value list so a validated stale mirror written by another
+                        // session is not mistaken for an independently changed one.
+                        Hashtable validatedMirrorValues = SarcAllocator.MergeMirrorValidatedValues(SarcMirrorValidatedValues, SarcAllocator.ReadMirrorValidatedValues(allocatorPath));
+                        // Open share-deny-write guards for every existing mirror
+                        // before validation and hold them through replacement so an
+                        // older editor cannot advance a mirror in between.
+                        Hashtable guardedMirrors = new Hashtable(StringComparer.OrdinalIgnoreCase);
+                        foreach (object entry in activeMirrors)
+                        {
+                            string mirrorPath = (string)entry;
+                            string mirrorProbeError;
+                            bool mirrorExists = SarcAllocator.ProbeFileExists(mirrorPath, out mirrorProbeError);
+                            if (mirrorProbeError != null)
+                                throw new IOException("Could not inspect the SARC allocator mirror at '" + mirrorPath + "': " + mirrorProbeError);
+                            if (!mirrorExists)
+                                continue;
+                            FileStream mirrorGuard = SarcAllocator.OpenMirrorReadGuard(mirrorPath);
+                            mirrorGuards.Add(mirrorGuard);
+                            guardedMirrors[mirrorPath] = mirrorGuard;
+                        }
+                        foreach (object entry in activeMirrors)
+                        {
+                            string mirrorPath = (string)entry;
+                            if (!guardedMirrors.ContainsKey(mirrorPath))
+                                continue;
+                            UInt32 mirrorValue = SarcAllocator.ReadAllocatorValue(mirrorPath);
+                            SarcMirrorSyncState mirrorState = SarcAllocator.ClassifyMirrorState(validatedMirrorValues, mirrorPath, sa_mem_index, mirrorValue);
+                            if (mirrorState == SarcMirrorSyncState.Divergent)
+                                throw new IOException("The SARC allocator mirror at '" + mirrorPath + "' has SARC=" + mirrorValue.ToString() + " but the active allocator at '" + allocatorPath + "' has SARC=" + sa_mem_index.ToString() + "; the mirror changed independently of the active allocation history, refusing to allocate.");
+                            // Record the accepted value before the allocator advances so a
+                            // failed mirror write can be recovered as a validated stale
+                            // snapshot on the next allocation instead of looking divergent.
+                            SarcAllocator.RecordValidatedMirrorValue(validatedMirrorValues, mirrorPath, mirrorValue);
+                        }
+                        UInt32 sa_mem_indexA = SarcAllocator.NextIndex(sa_mem_index, NewRandom().Next(5, 8));
+                        string sarcContent = "// FOR THE SAKE OF YOUR OWN SANITY, DO **NOT** MODIFY THIS FILE!!!" + Environment.NewLine +
+                            "// MODIFYING THIS FILE CAN CAUSE FATAL ERRORS WHILE SAVING BACK MOBILE OBJECTS !" + Environment.NewLine +
+                            Environment.NewLine + "SARC=" + sa_mem_indexA.ToString() + Environment.NewLine + "[END INTERNAL PATCH]" + Environment.NewLine;
+                        string allocatorTemp = GetSiblingTempPath(allocatorPath, ".tmp");
+                        string allocatorBackup = SarcAllocator.GetBackupPath(allocatorPath);
+                        // Persist the accepted snapshots before the authoritative allocator
+                        // advances so a later session can recognize a failed mirror write as
+                        // a validated stale mirror rather than an independent divergence.
+                        SarcAllocator.WriteMirrorValidatedValues(allocatorPath, validatedMirrorValues);
+                        SarcAllocator.WriteAllocatorFile(allocatorPath, sarcContent, allocatorTemp, allocatorBackup, null);
+                        foreach (object entry in activeMirrors)
+                        {
+                            string mirrorPath = (string)entry;
+                            string mirrorTemp = GetSiblingTempPath(mirrorPath, ".tmp");
+                            SarcAllocator.WriteMirrorAllocatorFile(mirrorPath, sarcContent, mirrorTemp);
+                            SarcAllocator.RecordValidatedMirrorValue(validatedMirrorValues, mirrorPath, sa_mem_indexA);
+                        }
+                        SarcMirrorValidatedValues = validatedMirrorValues;
+                        return sa_mem_index;
+                    }
+                    finally
+                    {
+                        foreach (object guardEntry in mirrorGuards)
+                        {
+                            try { ((FileStream)guardEntry).Close(); }
+                            catch (Exception) { }
+                        }
+                        if (lockTaken)
+                            allocatorLock.ReleaseMutex();
+                    }
                 }
-                sr.Close();
-
-                // modify and write back
-                UInt32 sa_mem_indexA = sa_mem_index + (UInt32)(new Random().Next(5, 8));
-                if (sa_mem_indexA > 0x1BFF) sa_mem_indexA = 0x1661;
-
-                StreamWriter sw = new StreamWriter("ToEE World Builder.sar");
-                sw.WriteLine("// FOR THE SAKE OF YOUR OWN SANITY, DO **NOT** MODIFY THIS FILE!!!");
-                sw.WriteLine("// MODIFYING THIS FILE CAN CAUSE FATAL ERRORS WHILE SAVING BACK MOBILE OBJECTS !");
-                sw.WriteLine("");
-                sw.WriteLine("SARC=" + sa_mem_indexA.ToString());
-                sw.WriteLine("[END INTERNAL PATCH]");
-                sw.Close();
-
-                return sa_mem_index;
             }
             else
             {
@@ -644,9 +1347,29 @@ namespace ToEE_World_Builder
                 w_sec.Write((byte)0);
         }
 
+        public static bool TryParseSectorId(string sectorName, out uint sectorId)
+        {
+            sectorId = 0;
+            long parsed;
+            if (string.IsNullOrEmpty(sectorName) || !long.TryParse(sectorName, out parsed))
+                return false;
+            if (parsed < int.MinValue || parsed > uint.MaxValue)
+                return false;
+            sectorId = unchecked((uint)parsed);
+            return true;
+        }
+
+        private static string GetSectorHexId(string sectorName)
+        {
+            uint sectorId;
+            if (!TryParseSectorId(sectorName, out sectorId))
+                throw new FormatException("Invalid sector id: " + sectorName);
+            return sectorId.ToString("X").PadLeft(8, '0');
+        }
+
         public static void SEC_GetXY(string sectorName, ref int X, ref int Y)
         {
-            string sectorNameX = int.Parse(sectorName).ToString("X").PadLeft(8, '0');
+            string sectorNameX = GetSectorHexId(sectorName);
             string sectorX = sectorNameX.Substring(0, 2);
             string sectorY = sectorNameX.Substring(6, 2);
 
@@ -660,7 +1383,7 @@ namespace ToEE_World_Builder
         // maxX and maxY... sorry
         public static void Sec_GetMinMax(string sectorName, ref int minX, ref int maxX, ref int minY, ref int maxY)
         {
-            string sectorNameX = int.Parse(sectorName).ToString("X").PadLeft(8, '0');
+            string sectorNameX = GetSectorHexId(sectorName);
             string sectorX = sectorNameX.Substring(0, 2);
             string sectorY = sectorNameX.Substring(6, 2);
 
@@ -822,7 +1545,7 @@ namespace ToEE_World_Builder
         {
             byte[] HSD = new byte[36864];
 
-            for (int i = 0; i < HSD.GetUpperBound(0); i++)
+            for (int i = 0; i < HSD.Length; i++)
                 HSD[i] = 0x00; // initialize
 
             return HSD;
@@ -830,7 +1553,7 @@ namespace ToEE_World_Builder
 
         public static bool HSD_CheckIsSaveNecessary()
         {
-            for (int i = 0; i < HSD_Tiles.GetUpperBound(0); i++)
+            for (int i = 0; i < HSD_Tiles.Length; i++)
             {
                 if (HSD_Tiles[i] != 0x00) // it's necessary to save
                     return true;

@@ -82,6 +82,9 @@ namespace ToEE_World_Builder
         private ToolStripMenuItem experimentalToolStripMenuItem;
         private IContainer components;
         private static Hashtable m_blockedTileCache = null;
+        private long pndDocumentGeneration = 0;
+        private string pendingBridgePublicationKey = null;
+        private static BridgePublicationTracker bridgeCommandTracker = new BridgePublicationTracker();
 
 		public PathNodeGen()
 		{
@@ -108,6 +111,14 @@ namespace ToEE_World_Builder
 				}
 			}
 			base.Dispose( disposing );
+		}
+
+		protected override void OnFormClosed(FormClosedEventArgs e)
+		{
+			Helper.BridgeMailbox.SetRecipientActive("PATHNODE", false);
+            Helper.ReclaimPresentedInteropPublication("PATHNODE");
+			tmrPND.Stop();
+			base.OnFormClosed(e);
 		}
 
 		#region Windows Form Designer generated code
@@ -624,6 +635,8 @@ namespace ToEE_World_Builder
 		{
 			if (OpenPND.ShowDialog() == DialogResult.OK)
 			{
+				pndDocumentGeneration = Helper.NextBridgeDocumentGeneration();
+				Helper.BridgeMailbox.SetRecipientActive("PATHNODE", true);
 				PNDHelper.CURRENT_TOP_ID = 0;
 				lstNodes.Items.Clear();
 				lstLinks.Items.Clear();
@@ -725,6 +738,8 @@ namespace ToEE_World_Builder
 					return;
 			}
 
+			pndDocumentGeneration = Helper.NextBridgeDocumentGeneration();
+			Helper.BridgeMailbox.SetRecipientActive("PATHNODE", true);
 			PNDHelper.CURRENT_TOP_ID = 0;
 			lstNodes.Items.Clear();
 			lstLinks.Items.Clear();
@@ -1030,9 +1045,11 @@ namespace ToEE_World_Builder
             PathNodeAutoGen pWnd = new PathNodeAutoGen();
             if (pWnd.ShowDialog() == DialogResult.OK)
             {
-                if (pWnd.r_Step == -1)
+                if (pWnd.r_Step <= 0)
                     return;
 
+                pndDocumentGeneration = Helper.NextBridgeDocumentGeneration();
+                Helper.BridgeMailbox.SetRecipientActive("PATHNODE", true);
                 // New PND file
                 PNDHelper.CURRENT_TOP_ID = 0;
                 lstNodes.Items.Clear();
@@ -1306,20 +1323,70 @@ namespace ToEE_World_Builder
             return blocked_tiles;
         }
 
+        private string GetBridgeTargetKey()
+        {
+            return pndDocumentGeneration.ToString();
+        }
+
+        private bool TryBindBridgeCommand(string message, string publicationKey)
+        {
+            string targetKey = GetBridgeTargetKey();
+            string boundTarget;
+            string logicalPublicationKey = Helper.ResolveBridgePublicationIdentity(publicationKey);
+            pendingBridgePublicationKey = logicalPublicationKey;
+            if (bridgeCommandTracker.TryBind(logicalPublicationKey, targetKey, out boundTarget))
+                return true;
+
+            string preserveError;
+            bool mailboxChanged;
+            string preservedPath = Helper.PreserveInteropFile(message, publicationKey, out preserveError, out mailboxChanged);
+            if (preservedPath != null)
+                bridgeCommandTracker.Remove(logicalPublicationKey);
+            pendingBridgePublicationKey = null;
+            if (preservedPath != null)
+                MessageBox.Show("A pending ToEE-to-WB Bridge command was not applied because the active path-node document changed before the mailbox file could be cleared.\n\nThe command was preserved outside the polling mailbox at:\n\n" + preservedPath, "Bridge command preserved", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            else if (!mailboxChanged)
+            {
+                Helper.InteropPollingEnabled = false;
+                MessageBox.Show("A pending ToEE-to-WB Bridge command was not applied because the active path-node document changed before the mailbox file could be cleared.\n\nPreserving the mailbox file failed: " + (preserveError ?? "The mailbox path could not be updated.") + "\n\nBridge polling has been disabled; the pending message will not be applied to the new target.", "Bridge command not applied", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            return false;
+        }
+
+        private void ClearPendingBridgeCommand()
+        {
+            if (pendingBridgePublicationKey != null)
+                bridgeCommandTracker.Remove(pendingBridgePublicationKey);
+            pendingBridgePublicationKey = null;
+        }
+
+        private void ClearAllPendingBridgeCommands()
+        {
+            bridgeCommandTracker.Clear();
+            pendingBridgePublicationKey = null;
+        }
+
         private void tmrPND_Tick(object sender, EventArgs e)
         {
             // v2.0.0: Interoperability with ToEE console support
-            if (File.Exists(Helper.InteropPath))
+            if (Helper.InteropPollingEnabled)
             {
-                string wbl_data = "";
+                bool interopExists;
+                string interopProbeError;
+                if (!Helper.TryProbeInteropFile(Helper.InteropPath, out interopExists, out interopProbeError))
+                    return;
+                if (!interopExists && Helper.BridgeMailbox.PendingRestoreCount == 0)
+                    ClearAllPendingBridgeCommands();
+            }
+            if (!Helper.InteropPollingEnabled)
+                return;
+            string bridgeMessage;
+            string bridgePublicationKey;
+            if (!Helper.TryReadAcceptedInteropPublication(out bridgeMessage, out bridgePublicationKey))
+                return;
+            {
+                string wbl_data = bridgeMessage;
                 bool DATA_PASS_ON = false;
-                try
-                {
-                    StreamReader sr = new StreamReader(Helper.InteropPath);
-                    wbl_data = sr.ReadLine();
-                    sr.Close();
-                }
-                catch (Exception) { }
                 if (wbl_data != "")
                 {
                     string[] wbl_data_arr = wbl_data.Split(' ');
@@ -1327,9 +1394,13 @@ namespace ToEE_World_Builder
                     switch (wbl_data_arr[0])
                     {
                         case "PNDLOC": // location -> created path node
+                            if (!TryBindBridgeCommand(bridgeMessage, bridgePublicationKey))
+                                return;
                             if (btnAddNode.Enabled)
                             {
-                                File.Delete(Helper.InteropPath);
+                                if (!Helper.TryDeleteInteropPublication(bridgePublicationKey))
+                                    return;
+                                ClearPendingBridgeCommand();
                                 NodeX.Text = wbl_data_arr[1];
                                 NodeY.Text = wbl_data_arr[2];
                                 btnAddNode_Click(null, null);
@@ -1337,7 +1408,9 @@ namespace ToEE_World_Builder
                             }
                             else
                             {
-                                File.Delete(Helper.InteropPath);
+                                if (!Helper.TryDeleteInteropPublication(bridgePublicationKey))
+                                    return;
+                                ClearPendingBridgeCommand();
                                 MessageBox.Show("Please create a path node file first! (e.g. click 'New' or 'Open')", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                                 return;
                             }
@@ -1348,7 +1421,7 @@ namespace ToEE_World_Builder
                     }
 
                     if (!DATA_PASS_ON)
-                        File.Delete(Helper.InteropPath);
+                        Helper.TryDeleteInteropPublication(bridgePublicationKey);
                 }
             }
         }
