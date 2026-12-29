@@ -1048,6 +1048,12 @@ namespace ToEE_World_Builder
                 if (pWnd.r_Step <= 0)
                     return;
 
+                if (pWnd.r_FX < 0 || pWnd.r_FY < 0 || pWnd.r_TX < pWnd.r_FX || pWnd.r_TY < pWnd.r_FY || pWnd.r_TX > 16383 || pWnd.r_TY > 4095)
+                {
+                    MessageBox.Show("The requested generation range is outside the supported world bounds (X: 0-16383, Y: 0-4095). Please enter a range within these limits.", "Invalid generation range", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
+
                 pndDocumentGeneration = Helper.NextBridgeDocumentGeneration();
                 Helper.BridgeMailbox.SetRecipientActive("PATHNODE", true);
                 // New PND file
@@ -1070,9 +1076,11 @@ namespace ToEE_World_Builder
                 try
                 {
                 // Generate automated path nodes
-                for (int x = pWnd.r_FX; x <= pWnd.r_TX; x += pWnd.r_Step)
-                    for (int y = pWnd.r_FY; y <= pWnd.r_TY; y += pWnd.r_Step)
+                for (long genX = pWnd.r_FX; genX <= pWnd.r_TX; genX += pWnd.r_Step)
+                    for (long genY = pWnd.r_FY; genY <= pWnd.r_TY; genY += pWnd.r_Step)
                     {
+                        int x = (int)genX;
+                        int y = (int)genY;
                         bool blocked = GetBlockedXY(ref blocked_so_far, ref pnd_on_subgrid, ref exists, x, y);
 
                         if (exists && !blocked)
