@@ -139,8 +139,16 @@ namespace WorldBuilder.Forms
 					else
 					{
 						string bridgeDir = tWBBridge.Text;
-						if (!Path.IsPathRooted(bridgeDir) && !string.IsNullOrEmpty(Program.StartupDirectory))
-							bridgeDir = Path.Combine(Program.StartupDirectory, bridgeDir);
+						if (!Path.IsPathRooted(bridgeDir))
+						{
+							// Resolve relative bridge folders against the installation folder
+							// rather than the launch working directory.
+							string baseDir = Path.GetDirectoryName(Application.ExecutablePath);
+							if (string.IsNullOrEmpty(baseDir))
+								baseDir = Program.StartupDirectory;
+							if (!string.IsNullOrEmpty(baseDir))
+								bridgeDir = Path.Combine(baseDir, bridgeDir);
+						}
 						MobHelper.InteropPath = Path.Combine(bridgeDir, "wb200_il.lri");
 					}
 				}
@@ -744,8 +752,8 @@ namespace WorldBuilder.Forms
 				__MOB_OVERRIDE_NAME = "";
 			}
 
-			string temp_target = target + "." + Guid.NewGuid().ToString("N") + ".tmp";
-			string backup_target = target + "." + Guid.NewGuid().ToString("N") + ".bak";
+			string temp_target = Helper.GetSiblingTempPath(target, ".tmp");
+			string backup_target = Helper.GetSiblingTempPath(target, ".bak");
 			bool targetExisted = File.Exists(target);
 
 			try
@@ -846,7 +854,9 @@ namespace WorldBuilder.Forms
 
 				try
 				{
-					if (File.Exists(temp_target))
+					// Keep the staged copy when the destination is missing and no backup
+					// could be restored, so the mob file remains recoverable.
+					if (File.Exists(temp_target) && File.Exists(target))
 						File.Delete(temp_target);
 				}
 				catch (Exception)
@@ -4749,6 +4759,7 @@ namespace WorldBuilder.Forms
 
 			bool useChestInvSlot = pChestInvSlot.Checked;
 			bool attemptedChildWrite = false;
+			bool childCreated = false;
 			string mob_target = null;
 
 			try
@@ -4818,7 +4829,10 @@ namespace WorldBuilder.Forms
 				}
 
 				mob_target = Path.Combine("Mobiles", ITEM_GUID + ".mob");
-				string temp_target = mob_target + "." + Guid.NewGuid().ToString("N") + ".tmp";
+				bool childExisted = File.Exists(mob_target);
+				string temp_target = Helper.GetSiblingTempPath(mob_target, ".tmp");
+				string backup_target = null;
+				bool childReplaceAttempted = false;
 				attemptedChildWrite = true;
 				try
 				{
@@ -4827,16 +4841,57 @@ namespace WorldBuilder.Forms
 						mob.Write(itemData, 0, itemData.Length);
 						mob.Flush();
 					}
-					if (File.Exists(mob_target))
-						File.Replace(temp_target, mob_target, null);
+					if (childExisted)
+					{
+						// Use a backup name so an existing child mob can be restored if
+						// ReplaceFile fails after moving the destination.
+						backup_target = Helper.GetSiblingTempPath(mob_target, ".bak");
+						childReplaceAttempted = true;
+						File.Replace(temp_target, mob_target, backup_target);
+						try
+						{
+							if (File.Exists(backup_target))
+								File.Delete(backup_target);
+						}
+						catch (Exception)
+						{
+						}
+					}
 					else
+					{
+						childReplaceAttempted = true;
 						File.Move(temp_target, mob_target);
+						// Track only a file this operation created; a pre-existing child
+						// must never be deleted because a later step failed.
+						childCreated = true;
+					}
 				}
 				catch (Exception)
 				{
+					if (childExisted)
+					{
+						try
+						{
+							if (!File.Exists(mob_target))
+							{
+								if (backup_target != null && File.Exists(backup_target))
+									File.Move(backup_target, mob_target);
+							}
+							else if (backup_target != null && File.Exists(backup_target))
+							{
+								// The replacement is complete; the backup only holds the old copy.
+								File.Delete(backup_target);
+							}
+						}
+						catch (Exception)
+						{
+						}
+					}
 					try
 					{
-						if (File.Exists(temp_target))
+						// Keep the staged copy when a failed replace left the destination
+						// missing and no backup could be restored.
+						if (File.Exists(temp_target) && (!childReplaceAttempted || File.Exists(mob_target)))
 							File.Delete(temp_target);
 					}
 					catch (Exception)
@@ -4851,13 +4906,18 @@ namespace WorldBuilder.Forms
 				if (!SaveMOB())
 				{
 					vChestInv.Items.RemoveAt(vChestInv.Items.Count - 1);
-					try
+					if (childCreated)
 					{
-						if (File.Exists(mob_target))
-							File.Delete(mob_target);
-					}
-					catch (Exception)
-					{
+						// Only remove the child mob this operation created; an existing
+						// original must survive a failed container save.
+						try
+						{
+							if (File.Exists(mob_target))
+								File.Delete(mob_target);
+						}
+						catch (Exception)
+						{
+						}
 					}
 					return InventoryAddResult.Failed;
 				}
@@ -4868,8 +4928,10 @@ namespace WorldBuilder.Forms
 			}
 			catch (Exception)
 			{
-				if (attemptedChildWrite && mob_target != null)
+				if (attemptedChildWrite && mob_target != null && childCreated)
 				{
+					// Only delete the child mob this operation created; a pre-existing
+					// child that was restored (or left intact) must not be removed.
 					try
 					{
 						if (File.Exists(mob_target))
@@ -5157,6 +5219,7 @@ namespace WorldBuilder.Forms
 
 			bool useNpcInvSlot = pNpcInvSlot.Checked;
 			bool attemptedChildWrite = false;
+			bool childCreated = false;
 			string mob_target = null;
 
 			try
@@ -5226,7 +5289,10 @@ namespace WorldBuilder.Forms
 				}
 
 				mob_target = Path.Combine("Mobiles", ITEM_GUID + ".mob");
-				string temp_target = mob_target + "." + Guid.NewGuid().ToString("N") + ".tmp";
+				bool childExisted = File.Exists(mob_target);
+				string temp_target = Helper.GetSiblingTempPath(mob_target, ".tmp");
+				string backup_target = null;
+				bool childReplaceAttempted = false;
 				attemptedChildWrite = true;
 				try
 				{
@@ -5235,16 +5301,57 @@ namespace WorldBuilder.Forms
 						mob.Write(itemData, 0, itemData.Length);
 						mob.Flush();
 					}
-					if (File.Exists(mob_target))
-						File.Replace(temp_target, mob_target, null);
+					if (childExisted)
+					{
+						// Use a backup name so an existing child mob can be restored if
+						// ReplaceFile fails after moving the destination.
+						backup_target = Helper.GetSiblingTempPath(mob_target, ".bak");
+						childReplaceAttempted = true;
+						File.Replace(temp_target, mob_target, backup_target);
+						try
+						{
+							if (File.Exists(backup_target))
+								File.Delete(backup_target);
+						}
+						catch (Exception)
+						{
+						}
+					}
 					else
+					{
+						childReplaceAttempted = true;
 						File.Move(temp_target, mob_target);
+						// Track only a file this operation created; a pre-existing child
+						// must never be deleted because a later step failed.
+						childCreated = true;
+					}
 				}
 				catch (Exception)
 				{
+					if (childExisted)
+					{
+						try
+						{
+							if (!File.Exists(mob_target))
+							{
+								if (backup_target != null && File.Exists(backup_target))
+									File.Move(backup_target, mob_target);
+							}
+							else if (backup_target != null && File.Exists(backup_target))
+							{
+								// The replacement is complete; the backup only holds the old copy.
+								File.Delete(backup_target);
+							}
+						}
+						catch (Exception)
+						{
+						}
+					}
 					try
 					{
-						if (File.Exists(temp_target))
+						// Keep the staged copy when a failed replace left the destination
+						// missing and no backup could be restored.
+						if (File.Exists(temp_target) && (!childReplaceAttempted || File.Exists(mob_target)))
 							File.Delete(temp_target);
 					}
 					catch (Exception)
@@ -5259,13 +5366,18 @@ namespace WorldBuilder.Forms
 				if (!SaveMOB())
 				{
 					vNpcInv.Items.RemoveAt(vNpcInv.Items.Count - 1);
-					try
+					if (childCreated)
 					{
-						if (File.Exists(mob_target))
-							File.Delete(mob_target);
-					}
-					catch (Exception)
-					{
+						// Only remove the child mob this operation created; an existing
+						// original must survive a failed container save.
+						try
+						{
+							if (File.Exists(mob_target))
+								File.Delete(mob_target);
+						}
+						catch (Exception)
+						{
+						}
 					}
 					return InventoryAddResult.Failed;
 				}
@@ -5276,8 +5388,10 @@ namespace WorldBuilder.Forms
 			}
 			catch (Exception)
 			{
-				if (attemptedChildWrite && mob_target != null)
+				if (attemptedChildWrite && mob_target != null && childCreated)
 				{
+					// Only delete the child mob this operation created; a pre-existing
+					// child that was restored (or left intact) must not be removed.
 					try
 					{
 						if (File.Exists(mob_target))
@@ -8554,7 +8668,7 @@ namespace WorldBuilder.Forms
 		private static void SkipNPCStandpoints(byte[] data, ref int pos, int payloadEnd)
 		{
 			EnsureBytes(pos, 13, payloadEnd);
-			uint type = ReadUInt32LE(data, pos + 8);
+			uint type = ReadUInt32LE(data, pos + 5);
 			pos += 13;
 			EnsureBytes(pos, 160, payloadEnd); // day and night points
 			pos += 160;
@@ -8563,8 +8677,7 @@ namespace WorldBuilder.Forms
 				EnsureBytes(pos, 80, payloadEnd);
 				pos += 80;
 			}
-			EnsureBytes(pos, 12, payloadEnd);
-			pos += 12;
+			SkipComp2Ex(data, ref pos, payloadEnd);
 		}
 
 		private void ParseStaticObjectRecord(byte[] data, int payloadEnd, ref int pos, out short protoId, out uint xCoord, out uint yCoord, out string protoGuid)
@@ -9298,7 +9411,7 @@ namespace WorldBuilder.Forms
 		{
 			if (File.Exists(targetFile))
 			{
-				string backupFile = targetFile + "." + Guid.NewGuid().ToString("N") + ".bak";
+				string backupFile = Helper.GetSiblingTempPath(targetFile, ".bak");
 				try
 				{
 					File.Replace(tempFile, targetFile, backupFile);
@@ -9376,9 +9489,12 @@ namespace WorldBuilder.Forms
 			string SVBFile = Path.Combine("Sectors", sectorBase + ".svb");
 			string HSDFile = Path.Combine("Sectors", "hsd" + sectorBase + ".hsd");
 
-			string tempSec = SecFile + "." + Guid.NewGuid().ToString("N") + ".tmp";
-			string tempSvb = SVBFile + "." + Guid.NewGuid().ToString("N") + ".tmp";
-			string tempHsd = HSDFile + "." + Guid.NewGuid().ToString("N") + ".tmp";
+			string tempSec = Helper.GetSiblingTempPath(SecFile, ".tmp");
+			string tempSvb = Helper.GetSiblingTempPath(SVBFile, ".tmp");
+			string tempHsd = Helper.GetSiblingTempPath(HSDFile, ".tmp");
+			bool secReplaceAttempted = false;
+			bool svbReplaceAttempted = false;
+			bool hsdReplaceAttempted = false;
 
 			try
 			{
@@ -9405,6 +9521,7 @@ namespace WorldBuilder.Forms
 						w_sec.Write((byte) SecHelper.SectorObjects[i]); // write objects
 					w_sec.Flush();
 				}
+				secReplaceAttempted = true;
 				ReplaceFileAtomically(tempSec, SecFile);
 				// SEC replacement is on disk; invalidate cached blocked-tile maps before
 				// any sidecar operation can fail and return early.
@@ -9426,6 +9543,7 @@ namespace WorldBuilder.Forms
 							w_svb.Write((byte) block);
 						w_svb.Flush();
 					}
+					svbReplaceAttempted = true;
 					ReplaceFileAtomically(tempSvb, SVBFile);
 				}
 
@@ -9445,14 +9563,17 @@ namespace WorldBuilder.Forms
 							w_hsd.Write(hsd.Tiles[i]); // save the tile info
 						w_hsd.Flush();
 					}
+					hsdReplaceAttempted = true;
 					ReplaceFileAtomically(tempHsd, HSDFile);
 				}
 			}
 			catch (Exception)
 			{
-				try { if (File.Exists(tempSec)) File.Delete(tempSec); } catch (Exception) { }
-				try { if (File.Exists(tempSvb)) File.Delete(tempSvb); } catch (Exception) { }
-				try { if (File.Exists(tempHsd)) File.Delete(tempHsd); } catch (Exception) { }
+				// Only delete a staged file when its target exists after recovery (or the
+				// replace was never attempted); otherwise keep it as the recoverable copy.
+				try { if (File.Exists(tempSec) && (!secReplaceAttempted || File.Exists(SecFile))) File.Delete(tempSec); } catch (Exception) { }
+				try { if (File.Exists(tempSvb) && (!svbReplaceAttempted || File.Exists(SVBFile))) File.Delete(tempSvb); } catch (Exception) { }
+				try { if (File.Exists(tempHsd) && (!hsdReplaceAttempted || File.Exists(HSDFile))) File.Delete(tempHsd); } catch (Exception) { }
 				MessageBox.Show("Failed to save the sector file.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
 				return;
 			}

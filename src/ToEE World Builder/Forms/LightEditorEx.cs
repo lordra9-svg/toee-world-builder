@@ -583,7 +583,10 @@ namespace WorldBuilder.Forms
 			if (MessageBox.Show("Are you sure you want to save the sector file?", "Please confirm operation", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.No)
 				return;
 
-			string temp_file = cur_sector + "." + Guid.NewGuid().ToString("N") + ".tmp";
+			bool targetExisted = File.Exists(cur_sector);
+			string temp_file = Helper.GetSiblingTempPath(cur_sector, ".tmp");
+			string backup_file = null;
+			bool replaceAttempted = false;
 			try
 			{
 				using (var bw = new BinaryWriter(new FileStream(temp_file, FileMode.CreateNew, FileAccess.Write, FileShare.None)))
@@ -592,16 +595,54 @@ namespace WorldBuilder.Forms
 					bw.Flush();
 				}
 
-				if (File.Exists(cur_sector))
-					File.Replace(temp_file, cur_sector, null);
+				if (targetExisted)
+				{
+					// Use a backup name so the original can be restored if ReplaceFile
+					// fails after moving the destination (e.g. ERROR_UNABLE_TO_MOVE_REPLACEMENT).
+					backup_file = Helper.GetSiblingTempPath(cur_sector, ".bak");
+					replaceAttempted = true;
+					File.Replace(temp_file, cur_sector, backup_file);
+					try
+					{
+						if (File.Exists(backup_file))
+							File.Delete(backup_file);
+					}
+					catch (Exception)
+					{
+					}
+				}
 				else
+				{
+					replaceAttempted = true;
 					File.Move(temp_file, cur_sector);
+				}
 			}
 			catch (Exception)
 			{
+				if (targetExisted)
+				{
+					try
+					{
+						if (!File.Exists(cur_sector))
+						{
+							if (backup_file != null && File.Exists(backup_file))
+								File.Move(backup_file, cur_sector);
+						}
+						else if (backup_file != null && File.Exists(backup_file))
+						{
+							// The replacement is complete; the backup only holds the old copy.
+							File.Delete(backup_file);
+						}
+					}
+					catch (Exception)
+					{
+					}
+				}
 				try
 				{
-					if (File.Exists(temp_file))
+					// Keep the staged copy when a failed replace left the destination
+					// missing and no backup could be restored, so the file is recoverable.
+					if (File.Exists(temp_file) && (!replaceAttempted || File.Exists(cur_sector)))
 						File.Delete(temp_file);
 				}
 				catch (Exception)
@@ -766,8 +807,6 @@ namespace WorldBuilder.Forms
 		private void ConsumeBridgeMessage(string rawMessage)
 		{
 			MobHelper.CompleteInteropMessage(rawMessage);
-			if (MobHelper.InteropStaleMessage != null)
-				tmrLGT.Enabled = false;
 		}
 
 		private void tmrLGT_Tick(object sender, EventArgs e)

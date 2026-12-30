@@ -207,9 +207,10 @@ namespace WorldBuilder
 		{
 			lock (theDoor)
 			{
-				string temp_file = filename + "." + Guid.NewGuid().ToString("N") + ".tmp";
-				string backup_file = filename + "." + Guid.NewGuid().ToString("N") + ".bak";
+				string temp_file = Helper.GetSiblingTempPath(filename, ".tmp");
+				string backup_file = Helper.GetSiblingTempPath(filename, ".bak");
 				bool targetExisted = File.Exists(filename);
+				bool replaceAttempted = false;
 				try
 				{
 					using (var writer = new BinaryWriter(new FileStream(temp_file, FileMode.CreateNew, FileAccess.Write, FileShare.None)))
@@ -230,6 +231,7 @@ namespace WorldBuilder
 
 					if (targetExisted)
 					{
+						replaceAttempted = true;
 						File.Replace(temp_file, filename, backup_file);
 						try
 						{
@@ -242,6 +244,7 @@ namespace WorldBuilder
 					}
 					else
 					{
+						replaceAttempted = true;
 						File.Move(temp_file, filename);
 					}
 				}
@@ -267,7 +270,9 @@ namespace WorldBuilder
 					}
 					try
 					{
-						if (File.Exists(temp_file))
+						// Keep the staged copy when a failed replace left the destination
+						// missing and no backup could be restored.
+						if (File.Exists(temp_file) && (!replaceAttempted || File.Exists(filename)))
 							File.Delete(temp_file);
 					}
 					catch (Exception)

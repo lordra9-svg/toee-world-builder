@@ -151,7 +151,10 @@ namespace WorldBuilder.Forms
 			if (MessageBox.Show("Are you sure you want to save the transitions file?", "Please confirm operation", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.No)
 				return;
 
-			string temp_file = nxd_file + "." + Guid.NewGuid().ToString("N") + ".tmp";
+			bool targetExisted = File.Exists(nxd_file);
+			string temp_file = Helper.GetSiblingTempPath(nxd_file, ".tmp");
+			string backup_file = null;
+			bool replaceAttempted = false;
 			try
 			{
 				using (var bw = new BinaryWriter(new FileStream(temp_file, FileMode.CreateNew, FileAccess.Write, FileShare.None)))
@@ -160,16 +163,54 @@ namespace WorldBuilder.Forms
 					bw.Flush();
 				}
 
-				if (File.Exists(nxd_file))
-					File.Replace(temp_file, nxd_file, null);
+				if (targetExisted)
+				{
+					// Use a backup name so the original can be restored if ReplaceFile
+					// fails after moving the destination (e.g. ERROR_UNABLE_TO_MOVE_REPLACEMENT).
+					backup_file = Helper.GetSiblingTempPath(nxd_file, ".bak");
+					replaceAttempted = true;
+					File.Replace(temp_file, nxd_file, backup_file);
+					try
+					{
+						if (File.Exists(backup_file))
+							File.Delete(backup_file);
+					}
+					catch (Exception)
+					{
+					}
+				}
 				else
+				{
+					replaceAttempted = true;
 					File.Move(temp_file, nxd_file);
+				}
 			}
 			catch (Exception)
 			{
+				if (targetExisted)
+				{
+					try
+					{
+						if (!File.Exists(nxd_file))
+						{
+							if (backup_file != null && File.Exists(backup_file))
+								File.Move(backup_file, nxd_file);
+						}
+						else if (backup_file != null && File.Exists(backup_file))
+						{
+							// The replacement is complete; the backup only holds the old copy.
+							File.Delete(backup_file);
+						}
+					}
+					catch (Exception)
+					{
+					}
+				}
 				try
 				{
-					if (File.Exists(temp_file))
+					// Keep the staged copy when a failed replace left the destination
+					// missing and no backup could be restored, so the file is recoverable.
+					if (File.Exists(temp_file) && (!replaceAttempted || File.Exists(nxd_file)))
 						File.Delete(temp_file);
 				}
 				catch (Exception)
@@ -264,8 +305,6 @@ namespace WorldBuilder.Forms
 		private void ConsumeBridgeMessage(string rawMessage)
 		{
 			MobHelper.CompleteInteropMessage(rawMessage);
-			if (MobHelper.InteropStaleMessage != null)
-				tmrDNE.Enabled = false;
 		}
 
 		private void tmrDNE_Tick(object sender, EventArgs e)

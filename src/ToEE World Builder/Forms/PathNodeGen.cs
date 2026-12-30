@@ -322,8 +322,6 @@ namespace WorldBuilder.Forms
 		private void ConsumeBridgeMessage(string rawMessage)
 		{
 			MobHelper.CompleteInteropMessage(rawMessage);
-			if (MobHelper.InteropStaleMessage != null)
-				timer.Enabled = false;
 		}
 
 		private void OnTimerTick(object sender, EventArgs e)

@@ -445,15 +445,16 @@ namespace WorldBuilder.Helpers
 			}
 
 			if (!found)
-				return 0;
+				throw new InvalidDataException("SARC counter not found or not parseable: " + sarc_path);
 
 			// modify and write back atomically
 			uint sa_mem_indexA = sa_mem_index + (uint) Helper.NewRandom().Next(5, 8);
 			if (sa_mem_indexA > 0x1BFF) sa_mem_indexA = 0x1661;
 
-			string temp_path = sarc_path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-			string backup_path = sarc_path + "." + Guid.NewGuid().ToString("N") + ".bak";
+			string temp_path = Helper.GetSiblingTempPath(sarc_path, ".tmp");
+			string backup_path = Helper.GetSiblingTempPath(sarc_path, ".bak");
 			bool targetExisted = File.Exists(sarc_path);
+			bool replaceAttempted = false;
 			try
 			{
 				using (var sw = new StreamWriter(temp_path))
@@ -468,6 +469,7 @@ namespace WorldBuilder.Helpers
 
 				if (targetExisted)
 				{
+					replaceAttempted = true;
 					File.Replace(temp_path, sarc_path, backup_path);
 					try
 					{
@@ -480,6 +482,7 @@ namespace WorldBuilder.Helpers
 				}
 				else
 				{
+					replaceAttempted = true;
 					File.Move(temp_path, sarc_path);
 				}
 			}
@@ -505,7 +508,9 @@ namespace WorldBuilder.Helpers
 				}
 				try
 				{
-					if (File.Exists(temp_path))
+					// Keep the staged copy when a failed replace left the destination
+					// missing and no backup could be restored.
+					if (File.Exists(temp_path) && (!replaceAttempted || File.Exists(sarc_path)))
 						File.Delete(temp_path);
 				}
 				catch (Exception)
