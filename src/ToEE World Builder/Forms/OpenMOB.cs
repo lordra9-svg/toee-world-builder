@@ -146,8 +146,16 @@ namespace WorldBuilder.Forms
 				return;
 
 			string FileToDel = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "Mobiles", mobName + ".mob");
-			MOB_LIST.Items.Remove(MOB_LIST.Items[MOB_LIST.SelectedIndex]);
-			File.Delete(FileToDel);
+			try
+			{
+				File.Delete(FileToDel);
+			}
+			catch (Exception ex)
+			{
+				MessageBox.Show("Could not delete " + mobName + ".mob.\n\n" + ex.Message, "Delete failed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+				return;
+			}
+			MOB_LIST.Items.RemoveAt(MOB_LIST.SelectedIndex);
 		}
 
 		private bool MatchesSearch(string mob_entry)
