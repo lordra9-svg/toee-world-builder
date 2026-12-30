@@ -8714,6 +8714,14 @@ namespace WorldBuilder.Forms
 			SkipComp2Ex(data, ref pos, payloadEnd);
 		}
 
+		private sealed class UnsupportedStaticObjectPropertyException : Exception
+		{
+			public UnsupportedStaticObjectPropertyException(int propertyId)
+				: base("Unsupported static object property: " + propertyId)
+			{
+			}
+		}
+
 		private void ParseStaticObjectRecord(byte[] data, int payloadEnd, ref int pos, out short protoId, out uint xCoord, out uint yCoord, out string protoGuid)
 		{
 			int start = pos;
@@ -8878,7 +8886,7 @@ namespace WorldBuilder.Forms
 						pos += 4;
 						break;
 					default:
-						throw new Exception("Unsupported static object property.");
+						throw new UnsupportedStaticObjectPropertyException(prop);
 				}
 			}
 
@@ -8916,6 +8924,7 @@ namespace WorldBuilder.Forms
 
 				int payloadEnd = objectCount - 4;
 				int pos = 0;
+				bool hasUnsupportedObjects = false;
 				while (pos < payloadEnd)
 				{
 					if ((uint)static_objranges.Count >= declaredCount)
@@ -8926,7 +8935,15 @@ namespace WorldBuilder.Forms
 					uint xCoord;
 					uint yCoord;
 					string protoGuid;
-					ParseStaticObjectRecord(data, payloadEnd, ref pos, out protoId, out xCoord, out yCoord, out protoGuid);
+					try
+					{
+						ParseStaticObjectRecord(data, payloadEnd, ref pos, out protoId, out xCoord, out yCoord, out protoGuid);
+					}
+					catch (UnsupportedStaticObjectPropertyException)
+					{
+						hasUnsupportedObjects = true;
+						break;
+					}
 
 					string proto_name;
 					if (!MobHelper.ProtoById.TryGetValue(protoId, out proto_name))
@@ -8944,10 +8961,19 @@ namespace WorldBuilder.Forms
 					SecObjList.Items.Add(string.Format("{0}:\t({1},{2})\t\t\t{3}", rowIndex, xCoord, yCoord, proto_name));
 				}
 
-				if (pos != payloadEnd)
-					throw new Exception("Object payload has trailing bytes.");
-				if ((uint)static_objranges.Count != declaredCount)
-					throw new Exception("Parsed object count does not match trailer count.");
+				if (hasUnsupportedObjects)
+				{
+					ClearStaticObjectLists();
+					SecObjList.Items.Clear();
+					SetStaticObjInterfaceState(false);
+				}
+				else
+				{
+					if (pos != payloadEnd)
+						throw new Exception("Object payload has trailing bytes.");
+					if ((uint)static_objranges.Count != declaredCount)
+						throw new Exception("Parsed object count does not match trailer count.");
+				}
 
 				result = true;
 			}

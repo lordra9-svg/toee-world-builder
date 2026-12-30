@@ -41,13 +41,24 @@ namespace WorldBuilder.Forms
 			if (OpenPND.ShowDialog() != DialogResult.OK) return;
 
 			EnableInterface(false);
-			lstNodes.Items.Clear();
-			lstLinks.Items.Clear();
-			nodeCollection = PathNodeCollection.Read(OpenPND.FileName);
-			generationIncomplete = false;
-			foreach (PathNode node in nodeCollection.SortedValues)
-				lstNodes.Items.Add(node);
-			EnableInterface(true);
+			try
+			{
+				PathNodeCollection loaded = PathNodeCollection.Read(OpenPND.FileName);
+				nodeCollection = loaded;
+				generationIncomplete = false;
+				lstNodes.Items.Clear();
+				lstLinks.Items.Clear();
+				foreach (PathNode node in nodeCollection.SortedValues)
+					lstNodes.Items.Add(node);
+			}
+			catch (Exception ex)
+			{
+				MessageBox.Show("Failed to open the path node file.\n\n" + ex.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+			}
+			finally
+			{
+				EnableInterface(true);
+			}
 		}
 
 		private void OnSavePndFileClick(object sender, EventArgs e)
