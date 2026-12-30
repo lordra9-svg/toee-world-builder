@@ -87,6 +87,12 @@ namespace WorldBuilder.Forms
 			fields = MOB_LIST.Items[MOB_LIST.SelectedIndex].ToString().Split('\t');
 			if (fields.Length < 5 || !Helper.IsSafeFileName(fields[0]))
 				return false;
+			if (fields.Length > 5)
+			{
+				short protoId;
+				if (short.TryParse(fields[5].Trim('(', ')'), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out protoId))
+					return MobHelper.ProtoById.ContainsKey(protoId);
+			}
 			return fields[4] != "(UNKNOWN)";
 		}
 

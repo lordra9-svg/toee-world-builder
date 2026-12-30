@@ -819,7 +819,10 @@ namespace WorldBuilder.Forms
 				if (!MobHelper.InteropPollingEnabled)
 					return;
 				if (!File.Exists(MobHelper.InteropPath))
+				{
+					MobHelper.InteropStaleMessage = null;
 					return;
+				}
 
 				string wbl_data = "";
 				try

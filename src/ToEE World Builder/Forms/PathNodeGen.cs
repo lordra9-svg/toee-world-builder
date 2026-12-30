@@ -332,7 +332,11 @@ namespace WorldBuilder.Forms
 			{
 				// v2.0.0: Interoperability with ToEE console support
 				if (!MobHelper.InteropPollingEnabled) return;
-				if (!File.Exists(MobHelper.InteropPath)) return;
+				if (!File.Exists(MobHelper.InteropPath))
+				{
+					MobHelper.InteropStaleMessage = null;
+					return;
+				}
 
 				string worldBuilderLogData = null;
 				try { worldBuilderLogData = File.ReadLines(MobHelper.InteropPath).FirstOrDefault(); } catch { }

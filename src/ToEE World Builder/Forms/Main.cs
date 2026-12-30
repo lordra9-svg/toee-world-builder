@@ -4733,6 +4733,12 @@ namespace WorldBuilder.Forms
 				string[] parts = inv_add.FullString.Split('\t');
 				if (parts.Length == 0 || inv_add.GUID == "")
 					return;
+				string canonicalGuid = GenHelper.ConvertBytesToStringGuid(inv_add.LinkGUID);
+				if (!string.Equals(inv_add.GUID, canonicalGuid, StringComparison.OrdinalIgnoreCase))
+				{
+					MessageBox.Show("The selected mobile object file name does not match the GUID stored inside it:\n\n" + inv_add.GUID + ".mob (expected " + canonicalGuid + ".mob)\n\nRestore the original file name and reopen the parent before adding it to an inventory.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+					return;
+				}
 				string ProtoName = parts[parts.Length - 1];
 				ProtoName += "\t\t\t\t" + inv_add.GUID;
 
@@ -5196,6 +5202,12 @@ namespace WorldBuilder.Forms
 				string[] parts = inv_add.FullString.Split('\t');
 				if (parts.Length == 0 || inv_add.GUID == "")
 					return;
+				string canonicalGuid = GenHelper.ConvertBytesToStringGuid(inv_add.LinkGUID);
+				if (!string.Equals(inv_add.GUID, canonicalGuid, StringComparison.OrdinalIgnoreCase))
+				{
+					MessageBox.Show("The selected mobile object file name does not match the GUID stored inside it:\n\n" + inv_add.GUID + ".mob (expected " + canonicalGuid + ".mob)\n\nRestore the original file name and reopen the parent before adding it to an inventory.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+					return;
+				}
 				string ProtoName = parts[parts.Length - 1];
 				ProtoName += "\t\t\t\t" + inv_add.GUID;
 
@@ -10881,10 +10893,16 @@ namespace WorldBuilder.Forms
 		private void WM_SysMsg_Tick(object sender, EventArgs e)
 		{
 			// v2.0.0: Interoperability with ToEE console support
-			if (MobHelper.InteropPollingEnabled && File.Exists(MobHelper.InteropPath) && MobHelper.TryEnterInteropTick())
+			if (MobHelper.InteropPollingEnabled && MobHelper.TryEnterInteropTick())
 			{
 				try
 				{
+					if (!File.Exists(MobHelper.InteropPath))
+					{
+						MobHelper.InteropStaleMessage = null;
+					}
+					else
+					{
 					bool DATA_PASS_ON = false;
 					string wbl_data = "";
 					try
@@ -11043,6 +11061,7 @@ namespace WorldBuilder.Forms
 							MobHelper.CompleteInteropMessage(rawInteropMessage);
 						}
 						}
+					}
 					}
 				}
 				finally
