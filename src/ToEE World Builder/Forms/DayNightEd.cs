@@ -309,78 +309,87 @@ namespace WorldBuilder.Forms
 
 		private void tmrDNE_Tick(object sender, EventArgs e)
 		{
-			// v2.0.0: Interoperability with ToEE console support
-			if (!MobHelper.InteropPollingEnabled)
+			if (!MobHelper.TryEnterInteropTick())
 				return;
-			if (!File.Exists(MobHelper.InteropPath))
-				return;
-
-			string wbl_data = "";
 			try
 			{
-				using (var sr = new StreamReader(MobHelper.InteropPath))
-					wbl_data = sr.ReadLine();
-			}
-			catch (Exception)
-			{
-			}
-			if (string.IsNullOrEmpty(wbl_data))
-				return;
-			if (MobHelper.IsStaleInteropMessage(wbl_data))
-				return;
+				// v2.0.0: Interoperability with ToEE console support
+				if (!MobHelper.InteropPollingEnabled)
+					return;
+				if (!File.Exists(MobHelper.InteropPath))
+					return;
 
-			string rawMessage = wbl_data;
-			string[] wbl_data_arr = rawMessage.Split(' ');
-			bool DATA_PASS_ON = false;
-			switch (wbl_data_arr[0])
-			{
-				case "DAYLOC": // location -> day node
-					if (wbl_data_arr.Length >= 4)
-					{
-						if (DayX.Enabled)
-						{
-							ConsumeBridgeMessage(rawMessage);
-							DayX.Text = wbl_data_arr[1];
-							DayY.Text = wbl_data_arr[2];
-							DayMap.Text = wbl_data_arr[3];
-							return;
-						}
-						else
-						{
-							ConsumeBridgeMessage(rawMessage);
-							MessageBox.Show("Please open a transition file first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-							return;
-						}
-					}
-					DATA_PASS_ON = true;
-					break;
-				case "NGTLOC": // location -> night node
-					if (wbl_data_arr.Length >= 4)
-					{
-						if (NightX.Enabled)
-						{
-							ConsumeBridgeMessage(rawMessage);
-							NightX.Text = wbl_data_arr[1];
-							NightY.Text = wbl_data_arr[2];
-							NightMap.Text = wbl_data_arr[3];
-							return;
-						}
-						else
-						{
-							ConsumeBridgeMessage(rawMessage);
-							MessageBox.Show("Please open a transition file first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-							return;
-						}
-					}
-					DATA_PASS_ON = true;
-					break;
-				default:
-					DATA_PASS_ON = true;
-					break;
-			}
+				string wbl_data = "";
+				try
+				{
+					using (var sr = new StreamReader(MobHelper.InteropPath))
+						wbl_data = sr.ReadLine();
+				}
+				catch (Exception)
+				{
+				}
+				if (string.IsNullOrEmpty(wbl_data))
+					return;
+				if (MobHelper.IsStaleInteropMessage(wbl_data))
+					return;
 
-			if (!DATA_PASS_ON)
-				ConsumeBridgeMessage(rawMessage);
+				string rawMessage = wbl_data;
+				string[] wbl_data_arr = rawMessage.Split(' ');
+				bool DATA_PASS_ON = false;
+				switch (wbl_data_arr[0])
+				{
+					case "DAYLOC": // location -> day node
+						if (wbl_data_arr.Length >= 4)
+						{
+							if (DayX.Enabled)
+							{
+								ConsumeBridgeMessage(rawMessage);
+								DayX.Text = wbl_data_arr[1];
+								DayY.Text = wbl_data_arr[2];
+								DayMap.Text = wbl_data_arr[3];
+								return;
+							}
+							else
+							{
+								ConsumeBridgeMessage(rawMessage);
+								MessageBox.Show("Please open a transition file first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+								return;
+							}
+						}
+						DATA_PASS_ON = true;
+						break;
+					case "NGTLOC": // location -> night node
+						if (wbl_data_arr.Length >= 4)
+						{
+							if (NightX.Enabled)
+							{
+								ConsumeBridgeMessage(rawMessage);
+								NightX.Text = wbl_data_arr[1];
+								NightY.Text = wbl_data_arr[2];
+								NightMap.Text = wbl_data_arr[3];
+								return;
+							}
+							else
+							{
+								ConsumeBridgeMessage(rawMessage);
+								MessageBox.Show("Please open a transition file first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+								return;
+							}
+						}
+						DATA_PASS_ON = true;
+						break;
+					default:
+						DATA_PASS_ON = true;
+						break;
+				}
+
+				if (!DATA_PASS_ON)
+					ConsumeBridgeMessage(rawMessage);
+			}
+			finally
+			{
+				MobHelper.ExitInteropTick();
+			}
 		}
 
 		private void DayNightEd_Load(object sender, EventArgs e)

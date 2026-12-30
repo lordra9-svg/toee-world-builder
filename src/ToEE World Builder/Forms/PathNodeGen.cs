@@ -326,34 +326,43 @@ namespace WorldBuilder.Forms
 
 		private void OnTimerTick(object sender, EventArgs e)
 		{
-			// v2.0.0: Interoperability with ToEE console support
-			if (!MobHelper.InteropPollingEnabled) return;
-			if (!File.Exists(MobHelper.InteropPath)) return;
-
-			string worldBuilderLogData = null;
-			try { worldBuilderLogData = File.ReadLines(MobHelper.InteropPath).FirstOrDefault(); } catch { }
-			if (string.IsNullOrEmpty(worldBuilderLogData)) return;
-			if (MobHelper.IsStaleInteropMessage(worldBuilderLogData)) return;
-
-			string rawMessage = worldBuilderLogData;
-			string[] logPart = rawMessage.Split(' ');
-			switch (logPart[0])
+			if (!MobHelper.TryEnterInteropTick())
+				return;
+			try
 			{
-				case "PNDLOC": // location -> created path node
-					if (logPart.Length >= 3)
-					{
-						if (btnAddNode.Enabled)
+				// v2.0.0: Interoperability with ToEE console support
+				if (!MobHelper.InteropPollingEnabled) return;
+				if (!File.Exists(MobHelper.InteropPath)) return;
+
+				string worldBuilderLogData = null;
+				try { worldBuilderLogData = File.ReadLines(MobHelper.InteropPath).FirstOrDefault(); } catch { }
+				if (string.IsNullOrEmpty(worldBuilderLogData)) return;
+				if (MobHelper.IsStaleInteropMessage(worldBuilderLogData)) return;
+
+				string rawMessage = worldBuilderLogData;
+				string[] logPart = rawMessage.Split(' ');
+				switch (logPart[0])
+				{
+					case "PNDLOC": // location -> created path node
+						if (logPart.Length >= 3)
 						{
-							NodeX.Text = logPart[1];
-							NodeY.Text = logPart[2];
-							OnAddNodeClick(null, null);
+							if (btnAddNode.Enabled)
+							{
+								NodeX.Text = logPart[1];
+								NodeY.Text = logPart[2];
+								OnAddNodeClick(null, null);
+							}
+							else
+								MessageBox.Show("Please create a path node file first! (e.g. click 'New' or 'Open')",
+												"Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
 						}
-						else
-							MessageBox.Show("Please create a path node file first! (e.g. click 'New' or 'Open')",
-											"Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-					}
-					ConsumeBridgeMessage(rawMessage);
-					return;
+						ConsumeBridgeMessage(rawMessage);
+						return;
+				}
+			}
+			finally
+			{
+				MobHelper.ExitInteropTick();
 			}
 		}
 

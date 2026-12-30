@@ -4660,6 +4660,26 @@ namespace WorldBuilder.Forms
 			return false;
 		}
 
+		private bool IsCurrentParentObject(string mobObject)
+		{
+			if (!Helper.IsSafeFileName(mobObject))
+				return false;
+
+			try
+			{
+				string childPath = Path.GetFullPath(Path.Combine("Mobiles", mobObject + ".mob"));
+				string parentPath = __MOB_OVERRIDE_NAME == ""
+					? Path.GetFullPath(Path.Combine("Mobiles", MobileName.Text + ".mob"))
+					: Path.GetFullPath(__MOB_OVERRIDE_NAME);
+				return string.Equals(childPath, parentPath, StringComparison.OrdinalIgnoreCase);
+			}
+			catch (Exception)
+			{
+				return __MOB_OVERRIDE_NAME == "" &&
+					string.Equals(mobObject, MobileName.Text, StringComparison.OrdinalIgnoreCase);
+			}
+		}
+
 		private void btnRemoveChestInv_Click(object sender, EventArgs e)
 		{
 			if (vChestInv.SelectedIndex == -1)
@@ -4689,7 +4709,8 @@ namespace WorldBuilder.Forms
 
 			if (pChestInvDel.Checked && Helper.IsSafeFileName(MOB_OBJECT) &&
 				!InventoryReferencesObject(vChestInv.Items, MOB_OBJECT) &&
-				!IsMobReferencedByOtherParent(MOB_OBJECT))
+				!IsMobReferencedByOtherParent(MOB_OBJECT) &&
+				!IsCurrentParentObject(MOB_OBJECT))
 			{
 				string child = Path.Combine("Mobiles", MOB_OBJECT + ".mob");
 				try
@@ -5151,7 +5172,8 @@ namespace WorldBuilder.Forms
 
 			if (pNpcInvDel.Checked && Helper.IsSafeFileName(MOB_OBJECT) &&
 				!InventoryReferencesObject(vNpcInv.Items, MOB_OBJECT) &&
-				!IsMobReferencedByOtherParent(MOB_OBJECT))
+				!IsMobReferencedByOtherParent(MOB_OBJECT) &&
+				!IsCurrentParentObject(MOB_OBJECT))
 			{
 				string child = Path.Combine("Mobiles", MOB_OBJECT + ".mob");
 				try
@@ -10859,166 +10881,173 @@ namespace WorldBuilder.Forms
 		private void WM_SysMsg_Tick(object sender, EventArgs e)
 		{
 			// v2.0.0: Interoperability with ToEE console support
-			if (MobHelper.InteropPollingEnabled && File.Exists(MobHelper.InteropPath))
+			if (MobHelper.InteropPollingEnabled && File.Exists(MobHelper.InteropPath) && MobHelper.TryEnterInteropTick())
 			{
-				bool DATA_PASS_ON = false;
-				string wbl_data = "";
 				try
 				{
-					using (var sr = new StreamReader(MobHelper.InteropPath))
-					{
-						wbl_data = sr.ReadLine();
-					}
-				}
-				catch (Exception)
-				{
-				}
-				if (!string.IsNullOrEmpty(wbl_data))
-				{
-					string rawInteropMessage = wbl_data;
-					if (!MobHelper.IsStaleInteropMessage(rawInteropMessage))
-					{
-					string[] wbl_data_arr = wbl_data.Split(' ');
-					wbl_data = "";
+					bool DATA_PASS_ON = false;
+					string wbl_data = "";
 					try
 					{
-					switch (wbl_data_arr[0])
-					{
-						case "OBJLOC": // location -> object editor
-							if (LocationX.Enabled)
-							{
-								LocationX.Value = decimal.Parse(wbl_data_arr[1]);
-								LocationY.Value = decimal.Parse(wbl_data_arr[2]);
-							}
-							else
-							{
-								MobHelper.CompleteInteropMessage(rawInteropMessage);
-								MessageBox.Show("Please create or open an object first! (e.g. click 'New' or 'Open')", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-								return;
-							}
-							break;
-						case "OBJLOCR": // location -> object editor (with rotation)
-							if (LocationX.Enabled)
-							{
-								LocationX.Value = decimal.Parse(wbl_data_arr[1]);
-								LocationY.Value = decimal.Parse(wbl_data_arr[2]);
-								pRotation.Checked = true;
-								wbl_data_arr[3] = wbl_data_arr[3].Replace(".", NumberFormatInfo.CurrentInfo.CurrencyDecimalSeparator);
-								vRotation.Text = wbl_data_arr[3];
-							}
-							else
-							{
-								MobHelper.CompleteInteropMessage(rawInteropMessage);
-								MessageBox.Show("Please create or open an object first! (e.g. click 'New' or 'Open')", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-								return;
-							}
-							break;
-						case "WAYLOC": // location -> object editor waypoint
-							if (vWayX.Enabled)
-							{
-								vWayX.Text = wbl_data_arr[1];
-								vWayY.Text = wbl_data_arr[2];
-								btnWayAdd_Click(null, null);
-							}
-							else
-							{
-								MobHelper.CompleteInteropMessage(rawInteropMessage);
-								MessageBox.Show("Please create a waypoints entry first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-								return;
-							}
-							break;
-						case "WAYLOCR": // location -> object editor waypoint with rotation
-							if (vWayX.Enabled)
-							{
-								vWayX.Text = wbl_data_arr[1];
-								vWayY.Text = wbl_data_arr[2];
-								wbl_data_arr[3] = wbl_data_arr[3].Replace(".", NumberFormatInfo.CurrentInfo.CurrencyDecimalSeparator);
-								vWayRot.Text = wbl_data_arr[3];
-								cRotWpt.Checked = true;
-								btnWayAdd_Click(null, null);
-								cRotWpt.Checked = false;
-								vWayRot.Text = "0";
-							}
-							else
-							{
-								MobHelper.CompleteInteropMessage(rawInteropMessage);
-								MessageBox.Show("Please create a waypoints entry first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-								return;
-							}
-							break;
-
-						case "STDDLOC": // location -> object editor day standpoint
-							if (vDayX.Enabled)
-							{
-								vDayX.Text = wbl_data_arr[1];
-								vDayY.Text = wbl_data_arr[2];
-								vDayMap.Text = wbl_data_arr[3];
-							}
-							else
-							{
-								MobHelper.CompleteInteropMessage(rawInteropMessage);
-								MessageBox.Show("Please create a standpoints entry first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-								return;
-							}
-							break;
-						case "STDNLOC": // location -> object editor night standpoint
-							if (vNightX.Enabled)
-							{
-								vNightX.Text = wbl_data_arr[1];
-								vNightY.Text = wbl_data_arr[2];
-								vNightMap.Text = wbl_data_arr[3];
-							}
-							else
-							{
-								MobHelper.CompleteInteropMessage(rawInteropMessage);
-								MessageBox.Show("Please create a standpoints entry first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-								return;
-							}
-							break;
-						case "STDSLOC": // location -> object editor scout standpoint
-							if (vScoutX.Enabled)
-							{
-								vScoutX.Text = wbl_data_arr[1];
-								vScoutY.Text = wbl_data_arr[2];
-								vScoutMap.Text = wbl_data_arr[3];
-							}
-							else
-							{
-								MobHelper.CompleteInteropMessage(rawInteropMessage);
-								MessageBox.Show("Please create a scout standpoint entry first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-								return;
-							}
-							break;
-						case "SECLOC": // location -> sector editor
-							TX.Value = decimal.Parse(wbl_data_arr[1]);
-							TY.Value = decimal.Parse(wbl_data_arr[2]);
-							break;
-						case "JMPLOC": // location -> jump point editor
-							if (JPX.Enabled)
-							{
-								JPX.Text = wbl_data_arr[1];
-								JPY.Text = wbl_data_arr[2];
-								JPMap.Text = wbl_data_arr[3];
-							}
-							else
-							{
-								MobHelper.CompleteInteropMessage(rawInteropMessage);
-								MessageBox.Show("Please open a jump point file first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-								return;
-							}
-							break;
-						default:
-							DATA_PASS_ON = true;
-							break;
-					}
-					if (!DATA_PASS_ON)
-						MobHelper.CompleteInteropMessage(rawInteropMessage);
+						using (var sr = new StreamReader(MobHelper.InteropPath))
+						{
+							wbl_data = sr.ReadLine();
+						}
 					}
 					catch (Exception)
 					{
-						MobHelper.CompleteInteropMessage(rawInteropMessage);
 					}
+					if (!string.IsNullOrEmpty(wbl_data))
+					{
+						string rawInteropMessage = wbl_data;
+						if (!MobHelper.IsStaleInteropMessage(rawInteropMessage))
+						{
+						string[] wbl_data_arr = wbl_data.Split(' ');
+						wbl_data = "";
+						try
+						{
+						switch (wbl_data_arr[0])
+						{
+							case "OBJLOC": // location -> object editor
+								if (LocationX.Enabled)
+								{
+									LocationX.Value = decimal.Parse(wbl_data_arr[1]);
+									LocationY.Value = decimal.Parse(wbl_data_arr[2]);
+								}
+								else
+								{
+									MobHelper.CompleteInteropMessage(rawInteropMessage);
+									MessageBox.Show("Please create or open an object first! (e.g. click 'New' or 'Open')", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+									return;
+								}
+								break;
+							case "OBJLOCR": // location -> object editor (with rotation)
+								if (LocationX.Enabled)
+								{
+									LocationX.Value = decimal.Parse(wbl_data_arr[1]);
+									LocationY.Value = decimal.Parse(wbl_data_arr[2]);
+									pRotation.Checked = true;
+									wbl_data_arr[3] = wbl_data_arr[3].Replace(".", NumberFormatInfo.CurrentInfo.CurrencyDecimalSeparator);
+									vRotation.Text = wbl_data_arr[3];
+								}
+								else
+								{
+									MobHelper.CompleteInteropMessage(rawInteropMessage);
+									MessageBox.Show("Please create or open an object first! (e.g. click 'New' or 'Open')", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+									return;
+								}
+								break;
+							case "WAYLOC": // location -> object editor waypoint
+								if (vWayX.Enabled)
+								{
+									vWayX.Text = wbl_data_arr[1];
+									vWayY.Text = wbl_data_arr[2];
+									btnWayAdd_Click(null, null);
+								}
+								else
+								{
+									MobHelper.CompleteInteropMessage(rawInteropMessage);
+									MessageBox.Show("Please create a waypoints entry first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+									return;
+								}
+								break;
+							case "WAYLOCR": // location -> object editor waypoint with rotation
+								if (vWayX.Enabled)
+								{
+									vWayX.Text = wbl_data_arr[1];
+									vWayY.Text = wbl_data_arr[2];
+									wbl_data_arr[3] = wbl_data_arr[3].Replace(".", NumberFormatInfo.CurrentInfo.CurrencyDecimalSeparator);
+									vWayRot.Text = wbl_data_arr[3];
+									cRotWpt.Checked = true;
+									btnWayAdd_Click(null, null);
+									cRotWpt.Checked = false;
+									vWayRot.Text = "0";
+								}
+								else
+								{
+									MobHelper.CompleteInteropMessage(rawInteropMessage);
+									MessageBox.Show("Please create a waypoints entry first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+									return;
+								}
+								break;
+
+							case "STDDLOC": // location -> object editor day standpoint
+								if (vDayX.Enabled)
+								{
+									vDayX.Text = wbl_data_arr[1];
+									vDayY.Text = wbl_data_arr[2];
+									vDayMap.Text = wbl_data_arr[3];
+								}
+								else
+								{
+									MobHelper.CompleteInteropMessage(rawInteropMessage);
+									MessageBox.Show("Please create a standpoints entry first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+									return;
+								}
+								break;
+							case "STDNLOC": // location -> object editor night standpoint
+								if (vNightX.Enabled)
+								{
+									vNightX.Text = wbl_data_arr[1];
+									vNightY.Text = wbl_data_arr[2];
+									vNightMap.Text = wbl_data_arr[3];
+								}
+								else
+								{
+									MobHelper.CompleteInteropMessage(rawInteropMessage);
+									MessageBox.Show("Please create a standpoints entry first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+									return;
+								}
+								break;
+							case "STDSLOC": // location -> object editor scout standpoint
+								if (vScoutX.Enabled)
+								{
+									vScoutX.Text = wbl_data_arr[1];
+									vScoutY.Text = wbl_data_arr[2];
+									vScoutMap.Text = wbl_data_arr[3];
+								}
+								else
+								{
+									MobHelper.CompleteInteropMessage(rawInteropMessage);
+									MessageBox.Show("Please create a scout standpoint entry first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+									return;
+								}
+								break;
+							case "SECLOC": // location -> sector editor
+								TX.Value = decimal.Parse(wbl_data_arr[1]);
+								TY.Value = decimal.Parse(wbl_data_arr[2]);
+								break;
+							case "JMPLOC": // location -> jump point editor
+								if (JPX.Enabled)
+								{
+									JPX.Text = wbl_data_arr[1];
+									JPY.Text = wbl_data_arr[2];
+									JPMap.Text = wbl_data_arr[3];
+								}
+								else
+								{
+									MobHelper.CompleteInteropMessage(rawInteropMessage);
+									MessageBox.Show("Please open a jump point file first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+									return;
+								}
+								break;
+							default:
+								DATA_PASS_ON = true;
+								break;
+						}
+						if (!DATA_PASS_ON)
+							MobHelper.CompleteInteropMessage(rawInteropMessage);
+						}
+						catch (Exception)
+						{
+							MobHelper.CompleteInteropMessage(rawInteropMessage);
+						}
+						}
 					}
+				}
+				finally
+				{
+					MobHelper.ExitInteropTick();
 				}
 			}
 

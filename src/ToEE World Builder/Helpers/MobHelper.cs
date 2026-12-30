@@ -12,9 +12,24 @@ namespace WorldBuilder.Helpers
 		public static bool InteropPollingEnabled = true;
 		public static bool InteropCleanupWarningShown = false;
 		public static string InteropStaleMessage = null;
+		public static bool InteropTickInProgress = false;
 
-		public static bool TryDeleteInteropFile()
+		public static bool TryEnterInteropTick()
 		{
+			if (InteropTickInProgress)
+				return false;
+			InteropTickInProgress = true;
+			return true;
+		}
+
+		public static void ExitInteropTick()
+		{
+			InteropTickInProgress = false;
+		}
+
+		private static bool TryDeleteInteropFileCore(out Exception error)
+		{
+			error = null;
 			try
 			{
 				if (File.Exists(InteropPath))
@@ -23,18 +38,32 @@ namespace WorldBuilder.Helpers
 			}
 			catch (Exception ex)
 			{
-				if (!InteropCleanupWarningShown)
-				{
-					InteropCleanupWarningShown = true;
-					System.Windows.Forms.MessageBox.Show(
-						"The ToEE-to-WB Bridge file could not be removed:\n\n" + InteropPath +
-						"\n\nBridge message polling is limited or disabled until the file can be removed.\n\n" + ex.Message,
-						"Bridge cleanup failed",
-						System.Windows.Forms.MessageBoxButtons.OK,
-						System.Windows.Forms.MessageBoxIcon.Warning);
-				}
+				error = ex;
 				return false;
 			}
+		}
+
+		private static void ShowInteropCleanupWarning(Exception ex)
+		{
+			if (!InteropCleanupWarningShown)
+			{
+				InteropCleanupWarningShown = true;
+				System.Windows.Forms.MessageBox.Show(
+					"The ToEE-to-WB Bridge file could not be removed:\n\n" + InteropPath +
+					"\n\nBridge message polling is limited or disabled until the file can be removed.\n\n" + ex.Message,
+					"Bridge cleanup failed",
+					System.Windows.Forms.MessageBoxButtons.OK,
+					System.Windows.Forms.MessageBoxIcon.Warning);
+			}
+		}
+
+		public static bool TryDeleteInteropFile()
+		{
+			Exception error;
+			if (TryDeleteInteropFileCore(out error))
+				return true;
+			ShowInteropCleanupWarning(error);
+			return false;
 		}
 
 		public static bool IsStaleInteropMessage(string message)
@@ -48,14 +77,15 @@ namespace WorldBuilder.Helpers
 
 		public static void CompleteInteropMessage(string message)
 		{
-			if (TryDeleteInteropFile())
+			Exception error;
+			if (TryDeleteInteropFileCore(out error))
 			{
-				if (string.Equals(InteropStaleMessage, message, StringComparison.Ordinal))
-					InteropStaleMessage = null;
+				InteropStaleMessage = null;
 			}
 			else
 			{
 				InteropStaleMessage = message;
+				ShowInteropCleanupWarning(error);
 			}
 		}
 		public static readonly Dictionary<short, string> ProtoById = new Dictionary<short, string>();
@@ -433,6 +463,8 @@ namespace WorldBuilder.Helpers
 
 					string[] sa_str_arr = sa_str.Split('=');
 					if (sa_str_arr.Length < 2)
+						continue;
+					if (!string.Equals(sa_str_arr[0].Trim(), "SARC", StringComparison.Ordinal))
 						continue;
 
 					uint parsed;

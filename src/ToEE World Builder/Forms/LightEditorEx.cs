@@ -811,55 +811,64 @@ namespace WorldBuilder.Forms
 
 		private void tmrLGT_Tick(object sender, EventArgs e)
 		{
-			// v2.0.0: Interoperability with ToEE console support
-			if (!MobHelper.InteropPollingEnabled)
+			if (!MobHelper.TryEnterInteropTick())
 				return;
-			if (!File.Exists(MobHelper.InteropPath))
-				return;
-
-			string wbl_data = "";
 			try
 			{
-				using (var sr = new StreamReader(MobHelper.InteropPath))
-					wbl_data = sr.ReadLine();
-			}
-			catch (Exception)
-			{
-			}
-			if (string.IsNullOrEmpty(wbl_data))
-				return;
-			if (MobHelper.IsStaleInteropMessage(wbl_data))
-				return;
+				// v2.0.0: Interoperability with ToEE console support
+				if (!MobHelper.InteropPollingEnabled)
+					return;
+				if (!File.Exists(MobHelper.InteropPath))
+					return;
 
-			string rawMessage = wbl_data;
-			string[] wbl_data_arr = rawMessage.Split(' ');
-			bool DATA_PASS_ON = false;
-			if (wbl_data_arr.Length >= 1 && wbl_data_arr[0] == "LGTLOC")
-			{
-				if (wbl_data_arr.Length >= 3)
+				string wbl_data = "";
+				try
 				{
-					if (PriX.Enabled)
+					using (var sr = new StreamReader(MobHelper.InteropPath))
+						wbl_data = sr.ReadLine();
+				}
+				catch (Exception)
+				{
+				}
+				if (string.IsNullOrEmpty(wbl_data))
+					return;
+				if (MobHelper.IsStaleInteropMessage(wbl_data))
+					return;
+
+				string rawMessage = wbl_data;
+				string[] wbl_data_arr = rawMessage.Split(' ');
+				bool DATA_PASS_ON = false;
+				if (wbl_data_arr.Length >= 1 && wbl_data_arr[0] == "LGTLOC")
+				{
+					if (wbl_data_arr.Length >= 3)
 					{
-						ConsumeBridgeMessage(rawMessage);
-						PriX.Text = wbl_data_arr[1];
-						PriY.Text = wbl_data_arr[2];
-						return;
-					}
-					else
-					{
-						ConsumeBridgeMessage(rawMessage);
-						MessageBox.Show("Please open a sector file in the light editor first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-						return;
+						if (PriX.Enabled)
+						{
+							ConsumeBridgeMessage(rawMessage);
+							PriX.Text = wbl_data_arr[1];
+							PriY.Text = wbl_data_arr[2];
+							return;
+						}
+						else
+						{
+							ConsumeBridgeMessage(rawMessage);
+							MessageBox.Show("Please open a sector file in the light editor first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+							return;
+						}
 					}
 				}
-			}
-			else
-			{
-				DATA_PASS_ON = true;
-			}
+				else
+				{
+					DATA_PASS_ON = true;
+				}
 
-			if (!DATA_PASS_ON)
-				ConsumeBridgeMessage(rawMessage);
+				if (!DATA_PASS_ON)
+					ConsumeBridgeMessage(rawMessage);
+			}
+			finally
+			{
+				MobHelper.ExitInteropTick();
+			}
 		}
 	}
 }
