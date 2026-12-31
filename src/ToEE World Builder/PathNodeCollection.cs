@@ -140,6 +140,7 @@ namespace WorldBuilder
 										Tuple.Create(x - 3, y + 3),
 									}
 						.Where(t => t.Item1 >= 0 && t.Item1 <= 0x3fff && t.Item2 >= 0 && t.Item2 <= 0x0fff)
+						.Where(t => result[(uint) t.Item1, (uint) t.Item2] == null)
 						.FirstOrDefault(n => PathNodeHelper.IsAvailableTile(n.Item1, n.Item2));
 					if (tile != null)
 					{

@@ -152,11 +152,12 @@ namespace WorldBuilder.Forms
 				return;
 
 			bool targetExisted = File.Exists(nxd_file);
-			string temp_file = Helper.GetSiblingTempPath(nxd_file, ".tmp");
+			string temp_file = null;
 			string backup_file = null;
 			bool replaceAttempted = false;
 			try
 			{
+				temp_file = Helper.GetSiblingTempPath(nxd_file, ".tmp");
 				using (var bw = new BinaryWriter(new FileStream(temp_file, FileMode.CreateNew, FileAccess.Write, FileShare.None)))
 				{
 					SaveAllNodes(bw);
@@ -210,7 +211,7 @@ namespace WorldBuilder.Forms
 				{
 					// Keep the staged copy when a failed replace left the destination
 					// missing and no backup could be restored, so the file is recoverable.
-					if (File.Exists(temp_file) && (!replaceAttempted || File.Exists(nxd_file)))
+					if (temp_file != null && File.Exists(temp_file) && (!replaceAttempted || File.Exists(nxd_file)))
 						File.Delete(temp_file);
 				}
 				catch (Exception)
