@@ -10951,8 +10951,10 @@ namespace WorldBuilder.Forms
 					{
 					bool DATA_PASS_ON = false;
 					string wbl_data = "";
+					DateTime interopWriteUtc = DateTime.MinValue;
 					try
 					{
+						interopWriteUtc = File.GetLastWriteTimeUtc(MobHelper.InteropPath);
 						using (var sr = new StreamReader(MobHelper.InteropPath))
 						{
 							wbl_data = sr.ReadLine();
@@ -10964,7 +10966,7 @@ namespace WorldBuilder.Forms
 					if (!string.IsNullOrEmpty(wbl_data))
 					{
 						string rawInteropMessage = wbl_data;
-						if (!MobHelper.IsStaleInteropMessage(rawInteropMessage))
+						if (!MobHelper.IsStaleInteropMessage(rawInteropMessage, interopWriteUtc))
 						{
 						string[] wbl_data_arr = wbl_data.Split(' ');
 						wbl_data = "";
@@ -10980,7 +10982,7 @@ namespace WorldBuilder.Forms
 								}
 								else
 								{
-									MobHelper.CompleteInteropMessage(rawInteropMessage);
+									MobHelper.CompleteInteropMessage(rawInteropMessage, interopWriteUtc);
 									MessageBox.Show("Please create or open an object first! (e.g. click 'New' or 'Open')", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 									return;
 								}
@@ -10996,7 +10998,7 @@ namespace WorldBuilder.Forms
 								}
 								else
 								{
-									MobHelper.CompleteInteropMessage(rawInteropMessage);
+									MobHelper.CompleteInteropMessage(rawInteropMessage, interopWriteUtc);
 									MessageBox.Show("Please create or open an object first! (e.g. click 'New' or 'Open')", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 									return;
 								}
@@ -11010,7 +11012,7 @@ namespace WorldBuilder.Forms
 								}
 								else
 								{
-									MobHelper.CompleteInteropMessage(rawInteropMessage);
+									MobHelper.CompleteInteropMessage(rawInteropMessage, interopWriteUtc);
 									MessageBox.Show("Please create a waypoints entry first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 									return;
 								}
@@ -11029,7 +11031,7 @@ namespace WorldBuilder.Forms
 								}
 								else
 								{
-									MobHelper.CompleteInteropMessage(rawInteropMessage);
+									MobHelper.CompleteInteropMessage(rawInteropMessage, interopWriteUtc);
 									MessageBox.Show("Please create a waypoints entry first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 									return;
 								}
@@ -11044,7 +11046,7 @@ namespace WorldBuilder.Forms
 								}
 								else
 								{
-									MobHelper.CompleteInteropMessage(rawInteropMessage);
+									MobHelper.CompleteInteropMessage(rawInteropMessage, interopWriteUtc);
 									MessageBox.Show("Please create a standpoints entry first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 									return;
 								}
@@ -11058,7 +11060,7 @@ namespace WorldBuilder.Forms
 								}
 								else
 								{
-									MobHelper.CompleteInteropMessage(rawInteropMessage);
+									MobHelper.CompleteInteropMessage(rawInteropMessage, interopWriteUtc);
 									MessageBox.Show("Please create a standpoints entry first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 									return;
 								}
@@ -11072,7 +11074,7 @@ namespace WorldBuilder.Forms
 								}
 								else
 								{
-									MobHelper.CompleteInteropMessage(rawInteropMessage);
+									MobHelper.CompleteInteropMessage(rawInteropMessage, interopWriteUtc);
 									MessageBox.Show("Please create a scout standpoint entry first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 									return;
 								}
@@ -11090,7 +11092,7 @@ namespace WorldBuilder.Forms
 								}
 								else
 								{
-									MobHelper.CompleteInteropMessage(rawInteropMessage);
+									MobHelper.CompleteInteropMessage(rawInteropMessage, interopWriteUtc);
 									MessageBox.Show("Please open a jump point file first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 									return;
 								}
@@ -11100,11 +11102,11 @@ namespace WorldBuilder.Forms
 								break;
 						}
 						if (!DATA_PASS_ON)
-							MobHelper.CompleteInteropMessage(rawInteropMessage);
+							MobHelper.CompleteInteropMessage(rawInteropMessage, interopWriteUtc);
 						}
 						catch (Exception)
 						{
-							MobHelper.CompleteInteropMessage(rawInteropMessage);
+							MobHelper.CompleteInteropMessage(rawInteropMessage, interopWriteUtc);
 						}
 						}
 					}

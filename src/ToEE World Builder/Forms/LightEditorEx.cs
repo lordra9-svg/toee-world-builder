@@ -805,9 +805,9 @@ namespace WorldBuilder.Forms
 			}
 		}
 
-		private void ConsumeBridgeMessage(string rawMessage)
+		private void ConsumeBridgeMessage(string rawMessage, DateTime lastWriteTimeUtc)
 		{
-			MobHelper.CompleteInteropMessage(rawMessage);
+			MobHelper.CompleteInteropMessage(rawMessage, lastWriteTimeUtc);
 		}
 
 		private void tmrLGT_Tick(object sender, EventArgs e)
@@ -826,8 +826,10 @@ namespace WorldBuilder.Forms
 				}
 
 				string wbl_data = "";
+				DateTime interopWriteUtc = DateTime.MinValue;
 				try
 				{
+					interopWriteUtc = File.GetLastWriteTimeUtc(MobHelper.InteropPath);
 					using (var sr = new StreamReader(MobHelper.InteropPath))
 						wbl_data = sr.ReadLine();
 				}
@@ -836,7 +838,7 @@ namespace WorldBuilder.Forms
 				}
 				if (string.IsNullOrEmpty(wbl_data))
 					return;
-				if (MobHelper.IsStaleInteropMessage(wbl_data))
+				if (MobHelper.IsStaleInteropMessage(wbl_data, interopWriteUtc))
 					return;
 
 				string rawMessage = wbl_data;
@@ -848,14 +850,14 @@ namespace WorldBuilder.Forms
 					{
 						if (PriX.Enabled)
 						{
-							ConsumeBridgeMessage(rawMessage);
+							ConsumeBridgeMessage(rawMessage, interopWriteUtc);
 							PriX.Text = wbl_data_arr[1];
 							PriY.Text = wbl_data_arr[2];
 							return;
 						}
 						else
 						{
-							ConsumeBridgeMessage(rawMessage);
+							ConsumeBridgeMessage(rawMessage, interopWriteUtc);
 							MessageBox.Show("Please open a sector file in the light editor first!", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 							return;
 						}
@@ -867,7 +869,7 @@ namespace WorldBuilder.Forms
 				}
 
 				if (!DATA_PASS_ON)
-					ConsumeBridgeMessage(rawMessage);
+					ConsumeBridgeMessage(rawMessage, interopWriteUtc);
 			}
 			finally
 			{

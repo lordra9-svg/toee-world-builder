@@ -12,6 +12,7 @@ namespace WorldBuilder.Helpers
 		public static bool InteropPollingEnabled = true;
 		public static bool InteropCleanupWarningShown = false;
 		public static string InteropStaleMessage = null;
+		public static DateTime InteropStaleWriteTimeUtc = DateTime.MinValue;
 		public static bool InteropTickInProgress = false;
 
 		public static bool TryEnterInteropTick()
@@ -66,16 +67,16 @@ namespace WorldBuilder.Helpers
 			return false;
 		}
 
-		public static bool IsStaleInteropMessage(string message)
+		public static bool IsStaleInteropMessage(string message, DateTime lastWriteTimeUtc)
 		{
-			if (InteropStaleMessage == null || !string.Equals(InteropStaleMessage, message, StringComparison.Ordinal))
+			if (InteropStaleMessage == null || !string.Equals(InteropStaleMessage, message, StringComparison.Ordinal) || InteropStaleWriteTimeUtc != lastWriteTimeUtc)
 				return false;
 			if (TryDeleteInteropFile())
 				InteropStaleMessage = null;
 			return true;
 		}
 
-		public static void CompleteInteropMessage(string message)
+		public static void CompleteInteropMessage(string message, DateTime lastWriteTimeUtc)
 		{
 			Exception error;
 			if (TryDeleteInteropFileCore(out error))
@@ -85,6 +86,7 @@ namespace WorldBuilder.Helpers
 			else
 			{
 				InteropStaleMessage = message;
+				InteropStaleWriteTimeUtc = lastWriteTimeUtc;
 				ShowInteropCleanupWarning(error);
 			}
 		}

@@ -337,9 +337,9 @@ namespace WorldBuilder.Forms
 			}
 		}
 
-		private void ConsumeBridgeMessage(string rawMessage)
+		private void ConsumeBridgeMessage(string rawMessage, DateTime lastWriteTimeUtc)
 		{
-			MobHelper.CompleteInteropMessage(rawMessage);
+			MobHelper.CompleteInteropMessage(rawMessage, lastWriteTimeUtc);
 		}
 
 		private void OnTimerTick(object sender, EventArgs e)
@@ -357,9 +357,15 @@ namespace WorldBuilder.Forms
 				}
 
 				string worldBuilderLogData = null;
-				try { worldBuilderLogData = File.ReadLines(MobHelper.InteropPath).FirstOrDefault(); } catch { }
+				DateTime interopWriteUtc = DateTime.MinValue;
+				try
+				{
+					interopWriteUtc = File.GetLastWriteTimeUtc(MobHelper.InteropPath);
+					worldBuilderLogData = File.ReadLines(MobHelper.InteropPath).FirstOrDefault();
+				}
+				catch { }
 				if (string.IsNullOrEmpty(worldBuilderLogData)) return;
-				if (MobHelper.IsStaleInteropMessage(worldBuilderLogData)) return;
+				if (MobHelper.IsStaleInteropMessage(worldBuilderLogData, interopWriteUtc)) return;
 
 				string rawMessage = worldBuilderLogData;
 				string[] logPart = rawMessage.Split(' ');
@@ -378,7 +384,7 @@ namespace WorldBuilder.Forms
 								MessageBox.Show("Please create a path node file first! (e.g. click 'New' or 'Open')",
 												"Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
 						}
-						ConsumeBridgeMessage(rawMessage);
+						ConsumeBridgeMessage(rawMessage, interopWriteUtc);
 						return;
 				}
 			}
