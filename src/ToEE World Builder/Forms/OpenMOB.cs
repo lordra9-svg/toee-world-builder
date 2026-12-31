@@ -141,7 +141,8 @@ namespace WorldBuilder.Forms
 								MessageBoxIcon.Question) == DialogResult.No)
 				return;
 
-			string mobName = MOB_LIST.Items[MOB_LIST.SelectedIndex].ToString().Split('\t')[0];
+			string selectedEntry = MOB_LIST.Items[MOB_LIST.SelectedIndex].ToString();
+			string mobName = selectedEntry.Split('\t')[0];
 			if (!Helper.IsSafeFileName(mobName))
 				return;
 
@@ -156,6 +157,7 @@ namespace WorldBuilder.Forms
 				return;
 			}
 			MOB_LIST.Items.RemoveAt(MOB_LIST.SelectedIndex);
+			mobListMemory.Remove(selectedEntry);
 		}
 
 		private bool MatchesSearch(string mob_entry)

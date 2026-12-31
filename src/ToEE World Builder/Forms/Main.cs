@@ -5741,6 +5741,8 @@ namespace WorldBuilder.Forms
 				}
 
 				string tempobj = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "temp.obj");
+				string tempSector = null;
+				bool replaceAttempted = false;
 				try
 				{
 					// If the sector doesn't exist yet, create an empty one
@@ -5773,11 +5775,17 @@ namespace WorldBuilder.Forms
 					}
 					CURRENT_NUM_OF_OBJS++; // increase the number of object entries
 
-					// Phase 3: write the temporary object data to the sector file
+					// Phase 3: build the updated sector in a sibling temp file, then swap it in
+					tempSector = Helper.GetSiblingTempPath(sectorFile, ".tmp");
 					using (var r_obj = new BinaryReader(new FileStream(tempobj, FileMode.Open, FileAccess.Read, FileShare.Read)))
-					using (var w_embed = new BinaryWriter(new FileStream(sectorFile, FileMode.Open, FileAccess.Write, FileShare.None)))
+					using (var r_sec = new BinaryReader(new FileStream(sectorFile, FileMode.Open, FileAccess.Read, FileShare.Read)))
+					using (var w_embed = new BinaryWriter(new FileStream(tempSector, FileMode.CreateNew, FileAccess.Write, FileShare.None)))
 					{
-						w_embed.BaseStream.Seek(-4, SeekOrigin.End);
+						if (r_sec.BaseStream.Length < 4)
+							throw new InvalidDataException("The sector file is truncated or corrupt.");
+						// Copy the original sector without its 4-byte object-count trailer
+						for (long remaining = r_sec.BaseStream.Length - 4; remaining > 0; remaining--)
+							w_embed.Write(r_sec.ReadByte());
 
 						while (r_obj.BaseStream.Position < r_obj.BaseStream.Length)
 							w_embed.Write(r_obj.ReadByte());
@@ -5785,6 +5793,8 @@ namespace WorldBuilder.Forms
 						w_embed.Write(CURRENT_NUM_OF_OBJS); // write the number of objects
 						w_embed.Flush();
 					}
+					replaceAttempted = true;
+					ReplaceFileAtomically(tempSector, sectorFile);
 
 					// Phase 4: delete the temporary object data file after the append succeeded.
 					// Cleanup failure must not report the already-committed embed as failed.
@@ -5803,6 +5813,9 @@ namespace WorldBuilder.Forms
 				catch (Exception)
 				{
 					try { if (File.Exists(tempobj)) File.Delete(tempobj); } catch (Exception) { }
+					// Only delete a staged file when the target exists after recovery (or the
+					// replace was never attempted); otherwise keep it as the recoverable copy.
+					try { if (tempSector != null && File.Exists(tempSector) && (!replaceAttempted || File.Exists(sectorFile))) File.Delete(tempSector); } catch (Exception) { }
 					MessageBox.Show("Failed to embed the object into the sector file.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
 				}
 			}
@@ -10672,25 +10685,18 @@ namespace WorldBuilder.Forms
 			{
 				if (
 					MessageBox.Show("Warning: the MOB file with the following GUID already exists:\n" + guid + ".mob" + "\n\nAre you sure you want to extract the new MOB, thus overwriting the old one?",
-									"The MOB Target Already Exists", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
-				{
-					try
-					{
-						File.Delete(mob_target); // delete the old MOB target
-					}
-					catch (Exception)
-					{
-						MessageBox.Show("Failed to overwrite the existing MOB file.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-						return;
-					}
-				}
-				else
+									"The MOB Target Already Exists", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
 					return;
 			}
 
+			// Stage the extracted MOB in a sibling temp file and swap it in atomically
+			// so a failed write never loses the existing MOB.
+			string tempMob = null;
+			bool replaceAttempted = false;
 			try
 			{
-				using (var mob_ex = new BinaryWriter(new FileStream(mob_target, FileMode.Create)))
+				tempMob = Helper.GetSiblingTempPath(mob_target, ".tmp");
+				using (var mob_ex = new BinaryWriter(new FileStream(tempMob, FileMode.CreateNew, FileAccess.Write, FileShare.None)))
 				{
 					for (long ptr = ptr_start; ptr < ptr_end; ptr++)
 					{
@@ -10698,9 +10704,14 @@ namespace WorldBuilder.Forms
 					}
 					mob_ex.Flush();
 				}
+				replaceAttempted = true;
+				ReplaceFileAtomically(tempMob, mob_target);
 			}
 			catch (Exception)
 			{
+				// Only delete a staged file when the target exists after recovery (or the
+				// replace was never attempted); otherwise keep it as the recoverable copy.
+				try { if (tempMob != null && File.Exists(tempMob) && (!replaceAttempted || File.Exists(mob_target))) File.Delete(tempMob); } catch (Exception) { }
 				MessageBox.Show("Failed to write the extracted MOB file.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
 				return;
 			}
