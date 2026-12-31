@@ -752,13 +752,15 @@ namespace WorldBuilder.Forms
 				__MOB_OVERRIDE_NAME = "";
 			}
 
-			string temp_target = Helper.GetSiblingTempPath(target, ".tmp");
-			string backup_target = Helper.GetSiblingTempPath(target, ".bak");
+			string temp_target = null;
+			string backup_target = null;
 			bool targetExisted = File.Exists(target);
 			bool replaceAttempted = false;
 
 			try
 			{
+				temp_target = Helper.GetSiblingTempPath(target, ".tmp");
+				backup_target = Helper.GetSiblingTempPath(target, ".bak");
 				TestFloats();
 
 				string[] protoParts = Prototype.Text.Split('#');
@@ -841,10 +843,10 @@ namespace WorldBuilder.Forms
 					{
 						if (!File.Exists(target))
 						{
-							if (File.Exists(backup_target))
+							if (backup_target != null && File.Exists(backup_target))
 								File.Move(backup_target, target);
 						}
-						else if (File.Exists(backup_target))
+						else if (backup_target != null && File.Exists(backup_target))
 						{
 							// The replacement is complete; the backup only holds the old copy.
 							File.Delete(backup_target);
@@ -860,7 +862,7 @@ namespace WorldBuilder.Forms
 					// Delete incomplete staged files, and the temp copy once the destination
 					// exists. Keep the staged copy only when a failed replace or move left the
 					// destination missing and no backup could be restored.
-					if (File.Exists(temp_target) && (!replaceAttempted || File.Exists(target)))
+					if (temp_target != null && File.Exists(temp_target) && (!replaceAttempted || File.Exists(target)))
 						File.Delete(temp_target);
 				}
 				catch (Exception)
@@ -9566,15 +9568,18 @@ namespace WorldBuilder.Forms
 			string SVBFile = Path.Combine("Sectors", sectorBase + ".svb");
 			string HSDFile = Path.Combine("Sectors", "hsd" + sectorBase + ".hsd");
 
-			string tempSec = Helper.GetSiblingTempPath(SecFile, ".tmp");
-			string tempSvb = Helper.GetSiblingTempPath(SVBFile, ".tmp");
-			string tempHsd = Helper.GetSiblingTempPath(HSDFile, ".tmp");
+			string tempSec = null;
+			string tempSvb = null;
+			string tempHsd = null;
 			bool secReplaceAttempted = false;
 			bool svbReplaceAttempted = false;
 			bool hsdReplaceAttempted = false;
 
 			try
 			{
+				tempSec = Helper.GetSiblingTempPath(SecFile, ".tmp");
+				tempSvb = Helper.GetSiblingTempPath(SVBFile, ".tmp");
+				tempHsd = Helper.GetSiblingTempPath(HSDFile, ".tmp");
 				using (var w_sec = new BinaryWriter(new FileStream(tempSec, FileMode.CreateNew, FileAccess.Write, FileShare.None)))
 				{
 					if (SecHelper.SectorLightsChunk.Count == 0)
@@ -9648,9 +9653,9 @@ namespace WorldBuilder.Forms
 			{
 				// Only delete a staged file when its target exists after recovery (or the
 				// replace was never attempted); otherwise keep it as the recoverable copy.
-				try { if (File.Exists(tempSec) && (!secReplaceAttempted || File.Exists(SecFile))) File.Delete(tempSec); } catch (Exception) { }
-				try { if (File.Exists(tempSvb) && (!svbReplaceAttempted || File.Exists(SVBFile))) File.Delete(tempSvb); } catch (Exception) { }
-				try { if (File.Exists(tempHsd) && (!hsdReplaceAttempted || File.Exists(HSDFile))) File.Delete(tempHsd); } catch (Exception) { }
+				try { if (tempSec != null && File.Exists(tempSec) && (!secReplaceAttempted || File.Exists(SecFile))) File.Delete(tempSec); } catch (Exception) { }
+				try { if (tempSvb != null && File.Exists(tempSvb) && (!svbReplaceAttempted || File.Exists(SVBFile))) File.Delete(tempSvb); } catch (Exception) { }
+				try { if (tempHsd != null && File.Exists(tempHsd) && (!hsdReplaceAttempted || File.Exists(HSDFile))) File.Delete(tempHsd); } catch (Exception) { }
 				MessageBox.Show("Failed to save the sector file.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
 				return;
 			}

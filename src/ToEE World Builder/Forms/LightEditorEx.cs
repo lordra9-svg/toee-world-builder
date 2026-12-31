@@ -584,11 +584,12 @@ namespace WorldBuilder.Forms
 				return;
 
 			bool targetExisted = File.Exists(cur_sector);
-			string temp_file = Helper.GetSiblingTempPath(cur_sector, ".tmp");
+			string temp_file = null;
 			string backup_file = null;
 			bool replaceAttempted = false;
 			try
 			{
+				temp_file = Helper.GetSiblingTempPath(cur_sector, ".tmp");
 				using (var bw = new BinaryWriter(new FileStream(temp_file, FileMode.CreateNew, FileAccess.Write, FileShare.None)))
 				{
 					SaveSectorLightInfo(bw);
@@ -642,7 +643,7 @@ namespace WorldBuilder.Forms
 				{
 					// Keep the staged copy when a failed replace left the destination
 					// missing and no backup could be restored, so the file is recoverable.
-					if (File.Exists(temp_file) && (!replaceAttempted || File.Exists(cur_sector)))
+					if (temp_file != null && File.Exists(temp_file) && (!replaceAttempted || File.Exists(cur_sector)))
 						File.Delete(temp_file);
 				}
 				catch (Exception)
