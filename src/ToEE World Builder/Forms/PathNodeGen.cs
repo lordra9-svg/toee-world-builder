@@ -90,9 +90,16 @@ namespace WorldBuilder.Forms
 			SavePND.FileName = "pathnode.pnd";
 			if (SavePND.ShowDialog() != DialogResult.OK) return;
 
-			nodeCollection.Save(SavePND.FileName);
-			generationIncomplete = false;
-			MessageBox.Show("Path Node Data Saved.", "Done", MessageBoxButtons.OK, MessageBoxIcon.Information);
+			try
+			{
+				nodeCollection.Save(SavePND.FileName);
+				generationIncomplete = false;
+				MessageBox.Show("Path Node Data Saved.", "Done", MessageBoxButtons.OK, MessageBoxIcon.Information);
+			}
+			catch (Exception ex)
+			{
+				MessageBox.Show("Failed to save the path node file.\n\n" + ex.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+			}
 		}
 
 		private void OnNewPndFileClick(object sender, EventArgs e)
