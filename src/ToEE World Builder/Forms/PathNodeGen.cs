@@ -22,7 +22,7 @@ namespace WorldBuilder.Forms
 		{
 			InitializeComponent();
 			progressBar1.Maximum = progressBar1.Width;
-			controls = new Control[] {menuStrip1, btnAddNode, btnDelNode, btnGotoPND, NodeX, NodeY, NodeOfsX, NodeOfsY};
+			controls = new Control[] {menuStrip1, lstNodes, btnAddNode, btnDelNode, btnGotoPND, NodeX, NodeY, NodeOfsX, NodeOfsY};
 			vicinitySwitch = new[]
 								{
 									Tuple.Create(toleranceMenuItem1,  7d),
