@@ -755,6 +755,7 @@ namespace WorldBuilder.Forms
 			string temp_target = Helper.GetSiblingTempPath(target, ".tmp");
 			string backup_target = Helper.GetSiblingTempPath(target, ".bak");
 			bool targetExisted = File.Exists(target);
+			bool replaceAttempted = false;
 
 			try
 			{
@@ -811,6 +812,7 @@ namespace WorldBuilder.Forms
 				{
 					// Use a backup name so the original can be restored if ReplaceFile
 					// fails after moving the destination (e.g. ERROR_UNABLE_TO_MOVE_REPLACEMENT).
+					replaceAttempted = true;
 					File.Replace(temp_target, target, backup_target);
 					try
 					{
@@ -823,6 +825,7 @@ namespace WorldBuilder.Forms
 				}
 				else
 				{
+					replaceAttempted = true;
 					File.Move(temp_target, target);
 				}
 
@@ -854,9 +857,10 @@ namespace WorldBuilder.Forms
 
 				try
 				{
-					// Keep the staged copy when the destination is missing and no backup
-					// could be restored, so the mob file remains recoverable.
-					if (File.Exists(temp_target) && File.Exists(target))
+					// Delete incomplete staged files, and the temp copy once the destination
+					// exists. Keep the staged copy only when a failed replace or move left the
+					// destination missing and no backup could be restored.
+					if (File.Exists(temp_target) && (!replaceAttempted || File.Exists(target)))
 						File.Delete(temp_target);
 				}
 				catch (Exception)
