@@ -12,6 +12,7 @@ namespace WorldBuilder.Forms
 		private readonly ArrayList nxd_nodes = new ArrayList();
 		private byte[] MOB_GUID_BYTES = new byte[24];
 		private string nxd_file = "";
+		private bool nxdIncomplete = false;
 
 		public DayNightEd()
 		{
@@ -92,6 +93,7 @@ namespace WorldBuilder.Forms
 			{
 				nxd_nodes.Clear();
 				lstMOBs.Items.Clear();
+				nxdIncomplete = false;
 
 				try
 				{
@@ -106,7 +108,10 @@ namespace WorldBuilder.Forms
 						}
 
 						if (br.BaseStream.Length % NXD_SIZE != 0)
+						{
+							nxdIncomplete = true;
 							MessageBox.Show("Warning: the transition file has an incomplete trailing entry which was ignored.", "Warning", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+						}
 					}
 
 					nxd_file = openFileDialog1.FileName;
@@ -117,6 +122,7 @@ namespace WorldBuilder.Forms
 					nxd_nodes.Clear();
 					lstMOBs.Items.Clear();
 					nxd_file = "";
+					nxdIncomplete = false;
 					SetEditorEnabled(false);
 					MessageBox.Show("Failed to read the transition file. The file may be corrupt or inaccessible.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
 				}
@@ -151,6 +157,12 @@ namespace WorldBuilder.Forms
 			if (MessageBox.Show("Are you sure you want to save the transitions file?", "Please confirm operation", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.No)
 				return;
 
+			if (nxdIncomplete)
+			{
+				if (MessageBox.Show("The transition file has an incomplete trailing entry that was ignored when it was opened.\n\nSaving will permanently discard the remaining bytes of that entry. Save anyway?", "Incomplete transition file", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+					return;
+			}
+
 			bool targetExisted = File.Exists(nxd_file);
 			string temp_file = null;
 			string backup_file = null;
@@ -173,7 +185,8 @@ namespace WorldBuilder.Forms
 					File.Replace(temp_file, nxd_file, backup_file);
 					try
 					{
-						if (File.Exists(backup_file))
+						// Keep the backup when the original contained an incomplete trailing entry.
+						if (!nxdIncomplete && File.Exists(backup_file))
 							File.Delete(backup_file);
 					}
 					catch (Exception)
@@ -197,7 +210,7 @@ namespace WorldBuilder.Forms
 							if (backup_file != null && File.Exists(backup_file))
 								File.Move(backup_file, nxd_file);
 						}
-						else if (backup_file != null && File.Exists(backup_file))
+						else if (!nxdIncomplete && backup_file != null && File.Exists(backup_file))
 						{
 							// The replacement is complete; the backup only holds the old copy.
 							File.Delete(backup_file);
@@ -221,7 +234,11 @@ namespace WorldBuilder.Forms
 				return;
 			}
 
-			MessageBox.Show("Saved.", "Done", MessageBoxButtons.OK, MessageBoxIcon.Information);
+			if (nxdIncomplete && backup_file != null && File.Exists(backup_file))
+				MessageBox.Show("Saved.\n\nThe original file with the incomplete trailing entry was kept as:\n\n" + backup_file, "Done", MessageBoxButtons.OK, MessageBoxIcon.Information);
+			else
+				MessageBox.Show("Saved.", "Done", MessageBoxButtons.OK, MessageBoxIcon.Information);
+			nxdIncomplete = false;
 		}
 
 		private void btnUpdateNXD_Click(object sender, EventArgs e)

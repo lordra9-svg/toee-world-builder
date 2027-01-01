@@ -174,7 +174,7 @@ namespace WorldBuilder
 				if ((long) nodeCount * 24 > remaining - 4)
 					throw new InvalidDataException("The path node file has an invalid node count.");
 
-				var pendingGoals = new List<Tuple<uint, uint>>();
+				var pendingGoals = new Dictionary<uint, HashSet<uint>>();
 				for (int i = 0; i < nodeCount; i++)
 				{
 					PathNode node = reader.ReadPathNode();
@@ -191,14 +191,25 @@ namespace WorldBuilder
 					{
 						uint goalId = reader.ReadUInt32();
 						if (goalId == node.Id) continue;
-						pendingGoals.Add(Tuple.Create(node.Id, goalId));
+						HashSet<uint> pending;
+						if (!pendingGoals.TryGetValue(node.Id, out pending))
+						{
+							pending = new HashSet<uint>();
+							pendingGoals[node.Id] = pending;
+						}
+						pending.Add(goalId);
 					}
 				}
 
 				foreach (var pair in pendingGoals)
 				{
-					if (result.nodes.ContainsKey(pair.Item1) && result.nodes.ContainsKey(pair.Item2))
-						result.AddGoal(pair.Item1, pair.Item2);
+					if (!result.nodes.ContainsKey(pair.Key))
+						continue;
+					foreach (var goalId in pair.Value)
+					{
+						if (result.nodes.ContainsKey(goalId))
+							result.AddGoal(pair.Key, goalId);
+					}
 				}
 			}
 			return result;
