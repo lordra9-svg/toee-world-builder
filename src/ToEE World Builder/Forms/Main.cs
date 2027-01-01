@@ -4649,11 +4649,13 @@ namespace WorldBuilder.Forms
 
 				string[] mobFiles = Directory.GetFiles(mobilesDir, "*.mob");
 				string[] tempFiles = Directory.GetFiles(mobilesDir, "*.tmp");
-				if (tempFiles.Length > 0)
+				string[] backupFiles = Directory.GetFiles(mobilesDir, "*.bak");
+				if (tempFiles.Length > 0 || backupFiles.Length > 0)
 				{
-					string[] combined = new string[mobFiles.Length + tempFiles.Length];
+					string[] combined = new string[mobFiles.Length + tempFiles.Length + backupFiles.Length];
 					mobFiles.CopyTo(combined, 0);
 					tempFiles.CopyTo(combined, mobFiles.Length);
+					backupFiles.CopyTo(combined, mobFiles.Length + tempFiles.Length);
 					mobFiles = combined;
 				}
 				foreach (string mobFile in mobFiles)
