@@ -401,6 +401,7 @@ namespace WorldBuilder.Forms
 		private uint SAR_POS_STN; // SARC index for standpoints
 		private uint SAR_POS_WAY; // SARC index for waypoints
 		private string __MOB_OVERRIDE_NAME = "";
+		private bool mobSaveRetainedRecovery = false;
 		// - End MOB Fields -
 
 		private void btnNew_Click(object sender, EventArgs e)
@@ -736,6 +737,8 @@ namespace WorldBuilder.Forms
 		{
 			string target;
 
+			mobSaveRetainedRecovery = false;
+
 			if (__MOB_OVERRIDE_NAME == "")
 			{
 				if (!Helper.IsSafeFileName(MobileName.Text))
@@ -864,6 +867,8 @@ namespace WorldBuilder.Forms
 					// destination missing and no backup could be restored.
 					if (temp_target != null && File.Exists(temp_target) && (!replaceAttempted || File.Exists(target)))
 						File.Delete(temp_target);
+					else if (temp_target != null && File.Exists(temp_target))
+						mobSaveRetainedRecovery = true;
 				}
 				catch (Exception)
 				{
@@ -4939,10 +4944,11 @@ namespace WorldBuilder.Forms
 				if (!SaveMOB())
 				{
 					vChestInv.Items.RemoveAt(vChestInv.Items.Count - 1);
-					if (childCreated)
+					if (childCreated && !mobSaveRetainedRecovery)
 					{
 						// Only remove the child mob this operation created; an existing
-						// original must survive a failed container save.
+						// original must survive a failed container save, and a retained
+						// staged container file still references the new child.
 						try
 						{
 							if (File.Exists(mob_target))
@@ -5406,10 +5412,11 @@ namespace WorldBuilder.Forms
 				if (!SaveMOB())
 				{
 					vNpcInv.Items.RemoveAt(vNpcInv.Items.Count - 1);
-					if (childCreated)
+					if (childCreated && !mobSaveRetainedRecovery)
 					{
 						// Only remove the child mob this operation created; an existing
-						// original must survive a failed container save.
+						// original must survive a failed container save, and a retained
+						// staged container file still references the new child.
 						try
 						{
 							if (File.Exists(mob_target))
