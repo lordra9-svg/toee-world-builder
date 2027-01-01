@@ -9511,8 +9511,6 @@ namespace WorldBuilder.Forms
 						{
 							if (File.Exists(backupFile))
 								File.Move(backupFile, targetFile);
-							else if (File.Exists(tempFile))
-								File.Move(tempFile, targetFile);
 						}
 						else if (File.Exists(backupFile))
 						{
