@@ -4648,9 +4648,18 @@ namespace WorldBuilder.Forms
 				}
 
 				string[] mobFiles = Directory.GetFiles(mobilesDir, "*.mob");
+				string[] tempFiles = Directory.GetFiles(mobilesDir, "*.tmp");
+				if (tempFiles.Length > 0)
+				{
+					string[] combined = new string[mobFiles.Length + tempFiles.Length];
+					mobFiles.CopyTo(combined, 0);
+					tempFiles.CopyTo(combined, mobFiles.Length);
+					mobFiles = combined;
+				}
 				foreach (string mobFile in mobFiles)
 				{
-					if (string.Equals(Path.GetFileName(mobFile), mobObject + ".mob", StringComparison.OrdinalIgnoreCase))
+					if (mobFile.EndsWith(".mob", StringComparison.OrdinalIgnoreCase) &&
+						string.Equals(Path.GetFileName(mobFile), mobObject + ".mob", StringComparison.OrdinalIgnoreCase))
 						continue;
 					try
 					{
