@@ -42,14 +42,16 @@ namespace WorldBuilder.Helpers
 			while (!reader.EndOfStream)
 			{
 				var protoPatchName = reader.ReadLine();
-				if (protoPatchName == endOfListMarker || protoPatchName == null) break;
+				if (protoPatchName == null || protoPatchName == endOfListMarker) break;
 
 				protoPatchName = protoPatchName.Trim();
-				if (protoPatchName.Length == 0 || protoPatchName.Substring(0, 2) == "//") continue;
+				if (protoPatchName.Length == 0 || protoPatchName.StartsWith("//")) continue;
 
 				var protoPatchNameArr = protoPatchName.Split('=');
+				if (protoPatchNameArr.Length < 2) continue;
+
 				int idx;
-				if (!int.TryParse(protoPatchNameArr[0], out idx) || idx >= list.Length) continue;
+				if (!int.TryParse(protoPatchNameArr[0].Trim(), out idx) || idx < 0 || idx >= list.Length) continue;
 
 				list[idx] = protoPatchNameArr[1];
 			}

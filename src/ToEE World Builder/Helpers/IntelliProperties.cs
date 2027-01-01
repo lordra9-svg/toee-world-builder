@@ -826,24 +826,35 @@ namespace WorldBuilder.Helpers
 
 		private static string[] ReadFeats()
 		{
-			StreamReader reader;
-			if (File.Exists("ToEE World Builder.ftd"))
-				reader = new StreamReader("ToEE World Builder.ftd");
-			else
+			try
 			{
-				var stream = ResourceHelper.GetResourceStreamThatEndsWith(".ftd");
-				if (stream == null)
-					return Empty;
+				StreamReader reader;
+				if (File.Exists("ToEE World Builder.ftd"))
+					reader = new StreamReader("ToEE World Builder.ftd");
+				else
+				{
+					var stream = ResourceHelper.GetResourceStreamThatEndsWith(".ftd");
+					if (stream == null)
+						return Empty;
 
-				reader = new StreamReader(stream);
+					reader = new StreamReader(stream);
+				}
+				using (reader)
+				{
+					var result = new List<string>();
+					string str;
+					while ((str = reader.ReadLine()) != null)
+					{
+						string[] feat = str.Split('\t');
+						if (feat.Length >= 2)
+							result.Add(feat[1].Trim());
+					}
+					return result.ToArray();
+				}
 			}
-			using (reader)
+			catch (System.Exception)
 			{
-				var result = new List<string>();
-				string str;
-				while ((str = reader.ReadLine()) != null)
-					result.Add(str.Split('\t')[1].Trim());
-				return result.ToArray();
+				return Empty;
 			}
 		}
 	}

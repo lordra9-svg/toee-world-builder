@@ -32,8 +32,8 @@ namespace WorldBuilder.Forms
 		private void OnRefreshViewPortClick(object sender, EventArgs e)
 		{
 			CurPosXY.Text = string.Format("X={0}, Y={1}", MinX, MinY);
-			Graphics viewportGfx = viewport.CreateGraphics();
-
+			using (Graphics viewportGfx = viewport.CreateGraphics())
+			{
 			// Prepare the rectangles
 			//for (int X=0; X<64; X++)
 			//	for (int Y=0; Y<64; Y++)
@@ -167,6 +167,7 @@ namespace WorldBuilder.Forms
 				viewportGfx.DrawLine(Pens.Black, (float) X*10, 0F, (float) X*10, 640F);
 			for (int Y = 0; Y < 64; Y++)
 				viewportGfx.DrawLine(Pens.Black, 0F, (float) Y*10, 640F, (float) Y*10);
+			}
 		}
 
 		private void SectorAnalysis_Load(object sender, EventArgs e)
@@ -197,9 +198,11 @@ namespace WorldBuilder.Forms
 				// Set the properties
 
 				// Draw the dark gray rectangle ('painted')
-				Graphics ptr_vp = viewport.CreateGraphics();
-				ptr_vp.FillRectangle(Brushes.DarkGray, 10*X, 10*Y, 10, 10);
-				ptr_vp.DrawRectangle(Pens.Black, 10*X, 10*Y, 10, 10);
+				using (Graphics ptr_vp = viewport.CreateGraphics())
+				{
+					ptr_vp.FillRectangle(Brushes.DarkGray, 10*X, 10*Y, 10, 10);
+					ptr_vp.DrawRectangle(Pens.Black, 10*X, 10*Y, 10, 10);
+				}
 
 				// Send the system messages
 				if (SVB1_STATE)
@@ -312,8 +315,8 @@ namespace WorldBuilder.Forms
 
 		private void btnTotalRefreshSA_Click(object sender, EventArgs e)
 		{
-			Graphics ptr_vp = viewport.CreateGraphics();
-			ptr_vp.FillRectangle(Brushes.White, 0, 0, viewport.Width, viewport.Height);
+			using (Graphics ptr_vp = viewport.CreateGraphics())
+				ptr_vp.FillRectangle(Brushes.White, 0, 0, viewport.Width, viewport.Height);
 			OnRefreshViewPortClick(sender, e);
 		}
 
