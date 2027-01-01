@@ -334,24 +334,9 @@ namespace WorldBuilder.Forms
 				// v2.0.0: Interoperability with ToEE console support
 				if (!MobHelper.InteropPollingEnabled)
 					return;
-				if (!File.Exists(MobHelper.InteropPath))
-				{
-					MobHelper.InteropStaleMessage = null;
-					return;
-				}
-
-				string wbl_data = "";
-				DateTime interopWriteUtc = DateTime.MinValue;
-				try
-				{
-					interopWriteUtc = File.GetLastWriteTimeUtc(MobHelper.InteropPath);
-					using (var sr = new StreamReader(MobHelper.InteropPath))
-						wbl_data = sr.ReadLine();
-				}
-				catch (Exception)
-				{
-				}
-				if (string.IsNullOrEmpty(wbl_data))
+				string wbl_data;
+				DateTime interopWriteUtc;
+				if (!MobHelper.TryReadInteropSnapshot(out wbl_data, out interopWriteUtc))
 					return;
 				if (MobHelper.IsStaleInteropMessage(wbl_data, interopWriteUtc))
 					return;

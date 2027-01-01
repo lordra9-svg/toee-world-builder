@@ -28,6 +28,44 @@ namespace WorldBuilder.Helpers
 			InteropTickInProgress = false;
 		}
 
+		public static bool TryReadInteropSnapshot(out string message, out DateTime lastWriteTimeUtc)
+		{
+			message = null;
+			lastWriteTimeUtc = DateTime.MinValue;
+			try
+			{
+				if (!File.Exists(InteropPath))
+				{
+					InteropStaleMessage = null;
+					return false;
+				}
+				for (int attempt = 0; attempt < 3; attempt++)
+				{
+					DateTime before = File.GetLastWriteTimeUtc(InteropPath);
+					string text;
+					using (var fs = new FileStream(InteropPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+					using (var sr = new StreamReader(fs))
+					{
+						text = sr.ReadLine();
+					}
+					DateTime after = File.GetLastWriteTimeUtc(InteropPath);
+					if (before == after)
+					{
+						if (string.IsNullOrEmpty(text))
+							return false;
+						message = text;
+						lastWriteTimeUtc = before;
+						return true;
+					}
+				}
+				return false;
+			}
+			catch (Exception)
+			{
+				return false;
+			}
+		}
+
 		private static bool TryDeleteInteropFileCore(out Exception error)
 		{
 			error = null;

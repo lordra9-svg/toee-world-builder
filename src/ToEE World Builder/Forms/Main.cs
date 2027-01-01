@@ -10959,31 +10959,14 @@ namespace WorldBuilder.Forms
 			{
 				try
 				{
-					if (!File.Exists(MobHelper.InteropPath))
-					{
-						MobHelper.InteropStaleMessage = null;
-					}
-					else
+					string wbl_data;
+					DateTime interopWriteUtc;
+					if (MobHelper.TryReadInteropSnapshot(out wbl_data, out interopWriteUtc))
 					{
 					bool DATA_PASS_ON = false;
-					string wbl_data = "";
-					DateTime interopWriteUtc = DateTime.MinValue;
-					try
-					{
-						interopWriteUtc = File.GetLastWriteTimeUtc(MobHelper.InteropPath);
-						using (var sr = new StreamReader(MobHelper.InteropPath))
-						{
-							wbl_data = sr.ReadLine();
-						}
-					}
-					catch (Exception)
-					{
-					}
-					if (!string.IsNullOrEmpty(wbl_data))
+					if (!MobHelper.IsStaleInteropMessage(wbl_data, interopWriteUtc))
 					{
 						string rawInteropMessage = wbl_data;
-						if (!MobHelper.IsStaleInteropMessage(rawInteropMessage, interopWriteUtc))
-						{
 						string[] wbl_data_arr = wbl_data.Split(' ');
 						wbl_data = "";
 						try
@@ -11123,7 +11106,6 @@ namespace WorldBuilder.Forms
 						catch (Exception)
 						{
 							MobHelper.CompleteInteropMessage(rawInteropMessage, interopWriteUtc);
-						}
 						}
 					}
 					}
