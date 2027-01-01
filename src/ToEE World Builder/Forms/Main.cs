@@ -872,6 +872,8 @@ namespace WorldBuilder.Forms
 				}
 				catch (Exception)
 				{
+					if (replaceAttempted && temp_target != null && File.Exists(temp_target))
+						mobSaveRetainedRecovery = true;
 				}
 
 				if (ex is IOException || ex is UnauthorizedAccessException)
